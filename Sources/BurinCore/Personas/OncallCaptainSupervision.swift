@@ -106,10 +106,6 @@ public enum OncallCaptainSupervisionSink {
         fileManager: FileManager = .default
     ) throws -> [SupervisionEvent] {
         let url = eventsURL(projectRoot: projectRoot)
-        try fileManager.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
         let resolvedConfig = config
             ?? OncallCaptainConfigLoader.load(projectRoot: projectRoot, fileManager: fileManager)
         let baseEventID = highestEventID(in: url, fileManager: fileManager)
@@ -120,15 +116,7 @@ public enum OncallCaptainSupervisionSink {
         )
         let events = try projection.events(from: report)
         guard !events.isEmpty else { return [] }
-        let data = try ndjsonData(from: events)
-        if fileManager.fileExists(atPath: url.path) {
-            let handle = try FileHandle(forWritingTo: url)
-            defer { try? handle.close() }
-            try handle.seekToEnd()
-            try handle.write(contentsOf: data)
-        } else {
-            try data.write(to: url, options: .atomic)
-        }
+        try ProjectHousekeeping.append(ndjsonData(from: events), to: relativeEventsPath, in: projectRoot)
         return events
     }
 

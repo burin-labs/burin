@@ -1113,29 +1113,6 @@ fn assistant_messages_group_per_iteration_and_flush() {
 }
 
 #[test]
-fn escalation_receipt_last_write_wins() {
-    let mut acc = TurnAccumulator::default();
-    acc.apply(
-        agent_event(json!({
-            "sessionId": "sess",
-            "kind": "typed_checkpoint",
-            "checkpoint": { "schema": "burin.escalation_receipt.v1", "seq": 1 },
-        })),
-        None,
-    );
-    acc.apply(
-        agent_event(json!({
-            "sessionId": "sess",
-            "kind": "typed_checkpoint",
-            "checkpoint": { "schema": "burin.escalation_receipt.v1", "seq": 2 },
-        })),
-        None,
-    );
-    let receipt = acc.escalation_receipt.expect("captured");
-    assert_eq!(receipt["seq"], json!(2), "last write wins");
-}
-
-#[test]
 fn prompt_metadata_supplies_the_missing_terminal_without_overwriting_a_checkpoint() {
     let terminal = json!({"kind": "user_cancelled", "reason": "session/cancel", "owner": "user"});
     let result = json!({"stopReason": "cancelled", "_meta": {"harn": {"terminal": terminal}}});

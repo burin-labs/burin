@@ -89,15 +89,14 @@ extension ConversationManager {
         sitrepCard = nil
         PendingEditsManager.shared.beginReviewTurn()
 
-        let handoffReminders = pendingHandoffReminders
-        pendingHandoffReminders = []
-        let preSessionReminders = hookReminders + handoffReminders + siblingProjectReminders
+        let preSessionReminders = hookReminders + siblingProjectReminders
 
         agentTask = Task {
             // Host reminders flow into the next VM start via
             // `session/remind` so they land as lifecycle events instead
             // of mutating the user message.
             await runAgentLoop(preSessionReminders: preSessionReminders, userEntryID: userEntry.id)
+            await keepIfUnsent(userEntry.id)
             guard staged.conversationID == draftConversationID, staged.executionGeneration == executionGeneration else { return }
             isProcessing = false
             isCancelling = false

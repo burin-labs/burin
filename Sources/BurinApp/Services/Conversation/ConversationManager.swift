@@ -18,7 +18,7 @@ class ConversationManager: ObservableObject {
     let userDefaults: UserDefaults
     let workspaceTrustResolver: (String) -> WorkspaceTrustLevel
 
-    /// Tree-based conversation model supporting branching (retry creates siblings)
+    /// The entries of this chat.
     let tree = ConversationTree()
     /// Session-lived notice deduplication shared by every turn delegate.
     let guidanceNoticeTracker = GuidanceNoticeTracker()
@@ -77,7 +77,11 @@ class ConversationManager: ObservableObject {
     }
     /// `/goal set` and `/goal clear` typed while a turn holds the session's run,
     /// in order. They are written once the turn ends.
-    var deferredSessionGoalCommands: [[String]] = []
+    var deferredSessionGoalCommands: [SessionGoalCommand] = []
+    /// The latest goal written for each goal id, finished or not. A deletion waits for it.
+    static var sessionGoalWrites: [String: Task<Void, Never>] = [:]
+    /// Runs one goal command in Harn and returns its answer.
+    var sessionGoalRun = ConversationManager.runSessionGoal
 
     var canSteerActiveRun: Bool {
         guard isProcessing else { return false }
@@ -131,19 +135,17 @@ class ConversationManager: ObservableObject {
     }
     @Published var activeSessionGoal: ActiveSessionGoal?
     var currentRunRecordPath: String?
-    /// ACP session id reported by the active Harn VM. Side-chat forks use
-    /// this while the parent VM is still alive; persisted transcripts fall
-    /// back to a fresh session seeded from visible context.
-    var currentACPSessionId: String?
     /// Canonical session represented by this pane, independent of the global
     /// history picker and of whether its VM is currently running.
     var representedSessionID: String?
     /// A chat whose next read replaces the partial transcript shown here.
     var chatToShowWhole: UUID?
+    /// Which chat this pane shows. New each time it shows another one, also when
+    /// neither has a session or a saved row yet.
     var draftConversationID = UUID()
-    /// The saved chat last restored here or created for a message. Read
-    /// `savedChatID` instead, which also covers side chats.
-    var savedConversationID: UUID?
+    /// The saved chat this pane shows: restored here, or created for it. None
+    /// while it is blank and in a side chat, whatever chat is selected.
+    @Published var savedChatID: UUID?
     var conversationLogID: String?
     /// Canonical journal ownership survives an explicit working-directory reanchor.
     var companionStoreRoot: String?
@@ -154,7 +156,6 @@ class ConversationManager: ObservableObject {
     var pendingSideChatFork: HarnSessionForkRequest?
     var pendingSideChatParentRegistryId: String?
     var pendingSideChatForkEventIndex: Int?
-    var pendingHandoffReminders: [ReminderSpec] = []
     @Published var pendingReminderSteers: [PendingSteeringReminder] = []
     var usesChatHistorySessionGoal = true
     /// Model used by the currently loaded or active transcript.
@@ -183,10 +184,9 @@ class ConversationManager: ObservableObject {
 
     var plannerQuestionContinuation: CheckedContinuation<String?, Never>?
 
-    func requestPlannerQuestion(_ question: String, type: String, options: [String] = [], multiple: Bool = false) async -> String? {
+    func requestPlannerQuestion(_ request: AgentQuestionRequest) async -> String? {
         await withCheckedContinuation { continuation in
-            let request = AgentQuestionRequest(question: question, type: type, options: options, multiple: multiple)
-            var entry = ChatEntry(kind: .plannerQuestion, text: question, toolName: type)
+            var entry = ChatEntry(kind: .plannerQuestion, text: request.question, toolName: request.type)
             entry.toolInputJson = (try? JSONEncoder().encode(request)).flatMap { String(data: $0, encoding: .utf8) }
             entry.origin = .system
             entry.stream = .conversation
@@ -198,13 +198,15 @@ class ConversationManager: ObservableObject {
     }
 
     func submitPlannerAnswer(entryID: UUID, answer: String?) {
-        guard pendingPlannerQuestion?.id == entryID else { return }
-        pendingPlannerQuestion = nil
+        guard let request = pendingPlannerQuestion?.request, pendingPlannerQuestion?.id == entryID else { return }
         let trimmed = answer?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard request.accepts(trimmed ?? "") else { return }
+        pendingPlannerQuestion = nil
+        let given = trimmed?.isEmpty == false ? trimmed : nil
         tree.updateEntry(id: entryID) { entry in
-            entry.toolResult = trimmed?.isEmpty == false ? trimmed : "Skipped: whatever you think"
+            entry.toolResult = given ?? String(localized: "Skipped")
         }
-        plannerQuestionContinuation?.resume(returning: trimmed?.isEmpty == false ? trimmed : "whatever you think")
+        plannerQuestionContinuation?.resume(returning: given)
         plannerQuestionContinuation = nil
     }
 
@@ -395,9 +397,6 @@ class ConversationManager: ObservableObject {
     /// Final result text published through `host.runtime.set_result`.
     var pipelineResultText: String?
 
-    /// When retrying, new nodes are appended as children of this parent (creating a sibling branch)
-    var currentRetryParentId: UUID?
-
     /// Internal for testability (accessed via @testable import in tests)
     var messageHistory: [[String: Any]] = []
     var provider: LLMProviderInfo?
@@ -584,9 +583,8 @@ class ConversationManager: ObservableObject {
     nonisolated(unsafe) var markdownPlanHandoffObserverToken: NSObjectProtocol?
     /// Observer token for edits to an active markdown plan.
     nonisolated(unsafe) var markdownPlanEditObserverToken: NSObjectProtocol?
-    /// Observer token for `.reviewWithAI` posted by the GitHub PR detail
-    /// view's "Review with AI" button.
-    nonisolated(unsafe) var reviewWithAIObserverToken: NSObjectProtocol?
+    /// The window this conversation is in, for the commands it sends itself.
+    weak var windowServices: EditorServices?
     /// The latest Day Plan handed to this conversation. Kept after the run
     /// completes so reopening the sheet shows the final statuses.
     var activeDayPlan: DayPlan?
@@ -646,7 +644,6 @@ class ConversationManager: ObservableObject {
         startObservingDayPlanEdits()
         startObservingMarkdownPlanHandoff()
         startObservingMarkdownPlanEdits()
-        startObservingReviewWithAI()
         needsInputNotifier.install()
     }
 
@@ -680,9 +677,6 @@ class ConversationManager: ObservableObject {
             NotificationCenter.default.removeObserver(token)
         }
         if let token = markdownPlanEditObserverToken {
-            NotificationCenter.default.removeObserver(token)
-        }
-        if let token = reviewWithAIObserverToken {
             NotificationCenter.default.removeObserver(token)
         }
         // Release any approval continuation still parked when this manager is

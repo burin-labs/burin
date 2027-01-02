@@ -1,0 +1,10 @@
+Edit one workspace file. Ground the exact current target with a snapshot, `look`, `search`, or outline before changing existing code, then pick the NARROWEST action that fits. Every action requires `path`, on every call, including retries. Every call also requires an explicit `action`, except an `ops` batch; `anchor` + `content` alone is ambiguous. {{ wrong_action_guard }} {{ style_guidance }} {{ multiline_guidance }}
+
+Actions, each with its required fields:
+- `create`(content): new file. `overwrite: true` replaces an existing file with its full intended content; use that for files you broke with earlier edits instead of stacking line-range repairs. To remove a file use `delete`, never an empty overwrite.
+- `append`(content): at EOF; prefer `insert_after`/`exact_patch` in syntax-sensitive code.
+- `replace_body`(function_name, new_body): keeps signature and braces. NOT for classes/structs/enums/modules/test macros/whole files.
+- `replace_symbol`(symbol_name, new_text); `insert_function`(name, signature, body); `insert_method`(class, name, signature, body); `add_import`(import_statement); `remove_symbol`(function_name).
+- `replace_range`/`insert_after`/`insert_before`/`delete_range`(`anchor` or range_start, plus content): macro/test blocks, localized whole type/class rewrites, or uncertain symbol kind. `anchor` is safer than a guessed line number.
+- `exact_patch`(old_string, new_string): one unique current span, copied verbatim with enough context.
+- `ops`: several coordinated edits on the SAME `path`.

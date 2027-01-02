@@ -164,7 +164,6 @@ struct HookAuthoringSheetView: View {
                 filePattern: normalizedOptional(filePattern),
                 command: command.trimmingCharacters(in: .whitespacesAndNewlines)
             )
-            NotificationManager.shared.addNotification(.success("Saved hook"))
             dismiss()
         } catch {
             validationError = error.localizedDescription

@@ -82,7 +82,7 @@ extension EditorASTHelper {
             return nil
         }
 
-        let parsedTree = recordParseTime(language: lang.rawValue, byteCount: content.utf8.count) {
+        let parsedTree = recordParseTime(language: lang.rawValue, byteCount: content.utf8.count, isFull: true) {
             parser.parse(content)
         }
         guard let tree = parsedTree else { return nil }

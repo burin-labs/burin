@@ -11,7 +11,7 @@ final class TranscriptListTests: XCTestCase {
 
     override func setUp() async throws {
         try await super.setUp()
-        AccessibilityProbe.enable()
+        AccessibilityProbe.enable(for: self)
         continueAfterFailure = true
     }
 
@@ -284,13 +284,12 @@ final class TranscriptListTests: XCTestCase {
             pane.jump(to: pane.id(63))
             pane.wait()
             let before = pane.shown()[pane.id(63)] ?? .zero
-            for zoom in [8, 0] {
+            for zoom in [6, 0] {
                 ListPane.setZoom(zoom)
-                pane.chat.zoom = zoom
                 pane.wait()
                 let after = pane.shown()[pane.id(63)] ?? .zero
                 XCTAssertEqual(after.minY, before.minY, accuracy: 1.5, "\(setup), zoom \(zoom): \(pane.state())")
-                if zoom == 8 { XCTAssertGreaterThan(after.height, before.height * 1.2, "the text must have grown") }
+                if zoom == 6 { XCTAssertGreaterThan(after.height, before.height * 1.2, "the text must have grown") }
                 assertNoGap(pane, "\(setup), zoom \(zoom)")
             }
             pane.close()

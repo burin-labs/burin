@@ -1,0 +1,1 @@
+- A task no longer counts as verified when something other than the tests printed the passing result, or when the check changed the files it was checking. Results from nextest are now read.

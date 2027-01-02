@@ -38,10 +38,7 @@ extension ConversationManager {
     }
 
     func handleKeysCommand(_ trimmed: String) {
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            appendSystemConversationMessage(await renderKeysCommand(trimmed))
-        }
+        answer(from: { [self] in await renderKeysCommand(trimmed) }, show: appendSystemConversationMessage)
     }
 
     func renderModelCommand(_ trimmed: String) -> String {
@@ -66,7 +63,8 @@ extension ConversationManager {
         }
     }
 
-    func renderKeysCommand(_ trimmed: String) async -> String {
+    func renderKeysCommand(_ trimmed: String, credentials: BurinCredentialProviding? = nil) async -> String {
+        let credentials = credentials ?? BurinCredentialClient.shared
         let tokens = Self.slashTokens(trimmed)
         let action = (tokens.dropFirst().first ?? "list").lowercased()
 
@@ -85,7 +83,16 @@ extension ConversationManager {
             }
             let account = credentialAccount(for: tokens[2])
             let value = tokens.dropFirst(3).joined(separator: " ")
-            await BurinCredentialClient.shared.set(account, value: value)
+            switch await SavedKeyGuard.loss(of: account, whenSaving: value, in: credentials) {
+            case .savedKey:
+                return "A different key for \(account) is already saved, so nothing changed. "
+                    + "To replace it, run /keys delete \(account) first."
+            case .unknown:
+                return "Burin could not check for a saved \(account) key, so nothing changed. Try again."
+            case .none:
+                break
+            }
+            await credentials.set(account, value: value)
             return "Credential for \(account) saved. The value was not echoed."
         case "delete", "rm", "unset":
             guard let provider = tokens.dropFirst(2).first else {

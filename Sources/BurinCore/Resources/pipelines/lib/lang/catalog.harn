@@ -281,63 +281,6 @@ pub fn language_catalog_profile(harness: Harness, language: string) -> dict {
   return language_catalog_profile_for_extension(harness, normalized)
 }
 
-/** Data-only diagnostic category rules consumed by the Harn recurring-diagnostic fold. */
-pub fn profile_diagnostic_categories(profile: dict) -> dict {
-  const categories = profile?.diagnosticCategories ?? profile?.diagnostic_categories ?? {}
-  return type_of(categories) == "dict" ? categories : {}
-}
-
-/**
- * Canonical catalog language id for any language token OR file extension —
- * the single catalog-owned answer to "are `py`, `python`, and `.py` the same
- * language?". Consumers canonicalize once here instead of inlining
- * `x == "py" || x == "python"` alias ladders (the recurring per-language
- * extension-normalization smell). Resolves ids, `language` names, extensions,
- * and declared `aliases` (e.g. `golang` → `go`). Returns "" when the token
- * matches no resolved profile; the caller owns the miss fallback.
- */
-pub fn canonical_language_id(harness: Harness, language: string) -> string {
-  const profile = language_catalog_profile(harness, language)
-  return to_string(profile?.id ?? profile?.language ?? "").trim().lower()
-}
-
-/**
- * Ordered source-directory → test-directory rewrite conventions, evaluated
- * top-to-bottom to grow the candidate test-directory list for a source dir.
- * The single catalog owner of the build-layout conventions that were formerly
- * a per-language branch cluster in `inferred_test_directories`. Each rule:
- *   - `scope`: "contains" (substring replace) or "prefix" (leading replace).
- *   - `marker` / `replacement`: the substring/prefix and its replacement.
- *   - `languages` (optional): canonical ids the rule is gated on; absent means
- *     the convention applies regardless of language (the Maven
- *     `src/main/<lang>` layout and the Rails `app/` → `spec/` convention).
- *   - `projectSuffix` (optional, prefix scope): rename the first path segment
- *     after the prefix by swapping its trailing `.segment` for the suffix (or
- *     appending it), the .NET `src/Proj` → `tests/Proj.Tests` convention.
- * A new ecosystem earns test-path inference by adding a data row here — no
- * pipeline edit.
- */
-pub fn source_to_test_directory_conventions() -> list {
-  return [
-    {scope: "contains", marker: "/src/main/java/", replacement: "/src/test/java/"},
-    {scope: "contains", marker: "/src/main/kotlin/", replacement: "/src/test/kotlin/"},
-    {scope: "contains", marker: "/src/main/scala/", replacement: "/src/test/scala/"},
-    {scope: "prefix", marker: "app/", replacement: "spec/"},
-    {scope: "prefix", marker: "lib/", replacement: "test/", languages: ["elixir"]},
-    {scope: "contains", marker: "/src/", replacement: "/tests/", languages: ["python"]},
-    {scope: "prefix", marker: "src/", replacement: "tests/", languages: ["python"]},
-    {scope: "contains", marker: "/src/", replacement: "/tests/", languages: ["rust"]},
-    {scope: "prefix", marker: "src/", replacement: "tests/", languages: ["rust"]},
-    {
-      scope: "prefix",
-      marker: "src/",
-      replacement: "tests/",
-      languages: ["csharp"],
-      projectSuffix: ".Tests",
-    },
-  ]
-}
-
 /**
  * The test-declaration symbol convention for a language: the `prefix` a test
  * function name carries (`test_`, `Test`, `test`, or "") and the `case`
@@ -363,7 +306,7 @@ fn hash_comment_config_formats() -> list {
  * The single-line comment token for a language id or file extension — the
  * catalog owner of the fact that scaffold rendering formerly hardcoded
  * (`scaffold_comment_prefix`). Resolves the profile's `lineComment` (via
- * `canonical_language_id`, so `shell`/`bash`/`zsh`/`sh` all share the shell
+ * `language_catalog_profile`, so `shell`/`bash`/`zsh`/`sh` all share the shell
  * profile's `#`), then the non-profile config formats, then the `//` default.
  */
 pub fn line_comment_prefix(harness: Harness, language: string) -> string {
@@ -414,19 +357,6 @@ pub fn profile_missing_dependency_recovery_clause(profile: dict) -> string {
 /** Catalog-declared missing-dependency recovery clause for a language id or extension. */
 pub fn catalog_missing_dependency_recovery_clause(harness: Harness, language: string) -> string {
   return profile_missing_dependency_recovery_clause(language_catalog_profile(harness, language))
-}
-
-/** Catalog-declared strategy-switch advisory after repeated manifest dependency failures. */
-pub fn profile_manifest_build_thrash_advisory(profile: dict) -> string {
-  return to_string(
-    profile?.manifest_build_thrash_advisory ?? profile?.manifestBuildThrashAdvisory ?? "",
-  )
-    .trim()
-}
-
-/** Catalog-declared strategy-switch advisory after repeated manifest dependency failures. */
-pub fn catalog_manifest_build_thrash_advisory(harness: Harness, language: string) -> string {
-  return profile_manifest_build_thrash_advisory(language_catalog_profile(harness, language))
 }
 
 /**
@@ -523,17 +453,6 @@ pub fn catalog_dicts_from(raw: any) -> list {
     return (raw ?? []).filter({ value -> type_of(value) == "dict" }).to_list()
   }
   return []
-}
-
-/** Return regex matchers that identify assertion statements across resolved language profiles. */
-pub fn catalog_assertion_matchers(harness: Harness) -> list {
-  let matchers: list = []
-  for entry in language_profile_entries(harness) {
-    for matcher in entry?.assertion_matchers ?? entry?.assertionMatchers ?? [] {
-      matchers = append_unique_catalog_string(matchers, to_string(matcher ?? ""))
-    }
-  }
-  return matchers
 }
 
 pub type FrameworkCounts = {
@@ -1000,6 +919,14 @@ pub fn framework_parser_catalog(harness: Harness) -> list {
   return parser_entries
 }
 
+/** True for a file in a folder that a language's own tools fill, such as `__pycache__`. */
+pub fn catalog_generated_path(harness: Harness, path: string) -> bool {
+  const folders = path.replace("\\", "/").split("/")
+  return language_profile_entries(harness).any(
+    { entry -> (entry?.generated_directory_names ?? []).any({ name -> folders.contains(name) }) },
+  )
+}
+
 /** Return all language package manifests plus framework hint paths used by enrichment. */
 pub fn catalog_enrichment_manifest_names(harness: Harness) -> list<string> {
   const profiles = language_profile_entries(harness)
@@ -1065,21 +992,6 @@ pub fn catalog_source_extensions_with_dots(harness: Harness) -> list {
     }
   }
   return dotted
-}
-
-/** Check whether a line matches a known failure regex for a framework. */
-pub fn framework_error_matches(harness: Harness, project_type: string, line: string) -> bool {
-  const record = lookup_framework(harness, project_type)
-  guard record else {
-    return false
-  }
-  const text = line ?? ""
-  for pattern in record?.error_regexes ?? [] {
-    if regex_match(pattern ?? "", text) {
-      return true
-    }
-  }
-  return false
 }
 
 fn int_from_unknown(value: unknown, default_value: int = -1) -> int {

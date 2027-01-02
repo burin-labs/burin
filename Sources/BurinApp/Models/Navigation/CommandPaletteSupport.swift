@@ -144,20 +144,22 @@ struct PaletteAction: Identifiable {
     }
 
     @MainActor
-    static func availableDebugCommands(in debugger: DebugManager = .shared) -> Set<DebugCommand> {
-        Set(allActions.compactMap(\.debugCommand).filter { $0.isAvailable(in: debugger) })
+    static func availableCommands(in debugger: DebugManager = .shared) -> Set<Notification.Name> {
+        Set(allActions.filter { action in
+            action.debugCommand?.isAvailable(in: debugger) ?? MenuCommand.isTaken(action.notification)
+        }.map(\.notification))
     }
 }
 
 func buildCommandPaletteActions(
     extensionCommands: [ContributionCommand] = [],
     agentManifests: [PersonaManifest] = [],
-    debugCommands: Set<DebugCommand> = [],
+    available: Set<Notification.Name>,
     flags: FeatureFlags = .shared
 ) -> [PaletteAction] {
     var actions = PaletteAction.allActions.filter { action in
         flags.isNotificationVisible(action.notification)
-            && action.debugCommand.map(debugCommands.contains) ?? true
+            && available.contains(action.notification)
     }
     for cmd in extensionCommands {
         actions.append(PaletteAction(

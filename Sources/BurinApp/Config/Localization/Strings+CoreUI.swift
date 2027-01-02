@@ -30,11 +30,13 @@ extension L10n {
     /// `spec/keybinding-catalog.json` and read through `CommandLabel` instead
     /// (#6365). Adding a command's name back here forks it.
     enum Menu {
+        static let newWindow = String(localized: "New Window")
         static let checkForUpdates = String(localized: "Check for Updates\u{2026}")
         static let openRepoWithHandoff = String(localized: "Open Repo in New Window with Handoff...")
         static let recentProjects = String(localized: "Recent Projects")
         static let noRecentProjects = String(localized: "No Recent Projects")
         static let clearRecentProjects = String(localized: "Clear Recent Projects")
+        static let showDebugBar = String(localized: "Show Debug Bar")
         static let burinHome = String(localized: "Burin Home")
         static let editRunConfigurations = String(localized: "Edit Run Configurations...")
         static let pull = String(localized: "Pull")
@@ -154,6 +156,7 @@ extension L10n {
         static let agent = String(localized: "Agent")
         static let editor = String(localized: "Editor")
         static let modelsAndKeys = String(localized: "Models & keys")
+        static let changeSpendingLimit = String(localized: "Change spending limit")
         static let tools = String(localized: "Tools")
         static let permissions = String(localized: "Permissions")
         static let skillTrust = String(localized: "Skill trust")
@@ -214,5 +217,25 @@ extension L10n {
         static let collapsed = String(localized: "Collapsed")
         static func file(_ name: String) -> String { String(localized: "File: \(name)") }
         static func folder(_ name: String) -> String { String(localized: "Folder: \(name)") }
+    }
+}
+
+extension L10n {
+    enum LeaveProject {
+        static let unsavedChanges = String(localized: "You have unsaved changes")
+        static let changesWillBeLost = String(localized: "Your changes will be lost if you don’t save them.")
+        static let stillWorking = String(localized: "The assistant is still working")
+        static let stopsReply = String(localized: "The reply being written now will stop.")
+        static let stopReply = String(localized: "Stop Reply")
+        static let saveAll = String(localized: "Save All")
+        static let chooseAnotherPlace = String(localized: "Choose another name or folder, or cancel and save that file first.")
+        static func placeHasUnsavedChanges(_ fileName: String) -> String {
+            String(localized: "\(fileName) is open with unsaved changes")
+        }
+    }
+
+    enum FileLink {
+        static func notOpened(_ fileName: String) -> String { String(localized: "\(fileName) was not opened") }
+        static let needsItsProject = String(localized: "It is in no open project. Open its folder first with File > Open Folder...")
     }
 }

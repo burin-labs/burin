@@ -12,6 +12,7 @@ enum SettingsDestination: Equatable {
     case defaultSettings
     case apiKeys
     case privacy
+    case spendingLimit
     case setting(SettingDescriptor)
 
     var tab: SettingsView.SettingsTab {
@@ -19,6 +20,7 @@ enum SettingsDestination: Equatable {
         case .defaultSettings: .general
         case .apiKeys: .models
         case .privacy: .permissions
+        case .spendingLimit: .agent
         case .setting(let descriptor): .init(rowID: descriptor.rowID, category: descriptor.category)
         }
     }
@@ -28,6 +30,7 @@ enum SettingsDestination: Equatable {
         case .defaultSettings: nil
         case .privacy: SettingsRow.modelRequestDestinations.rawValue
         case .apiKeys: SettingsRow.apiKeys.rawValue
+        case .spendingLimit: SettingsRow.spendingLimit.rawValue
         case .setting(let descriptor): descriptor.rowID
         }
     }
@@ -64,6 +67,7 @@ struct SettingsView: View {
     @State var providerNotice: (provider: LLMProviderType, message: String)?
     @State var healthStatuses: [String: HealthcheckResult] = [:]
     @State var healthcheckRunning: Bool = false
+    @StateObject var keyGuard = SavedKeyGuard(credentials: BurinCredentialClient.shared)
     @State var dataControlsPreview: HarnInferenceAdmissionSnapshot?
     @State var dataControlsProfileUnreadable = false
     @ObservedObject var privacyStore = PrivacyProfileStore.shared
@@ -242,6 +246,7 @@ struct SettingsView: View {
                 await mcpConnections.refreshConnectorRecovery(projectRoot: conversation.projectRoot)
             }
         }
+        .asksBeforeReplacingSavedKey(keyGuard)
         .onChange(of: settingsSearchQuery) { _, newValue in
             refreshSettingsSearchSelection(query: newValue)
         }

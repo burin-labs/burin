@@ -24,6 +24,8 @@ extension L10n {
         static func notRenamed(_ title: String) -> String {
             String(localized: "“\(title)” could not be renamed.")
         }
+        static let goalNotSaved = String(localized: "The goal could not be saved.")
+        static let ratingNotSaved = String(localized: "The rating could not be saved.")
         static let noMessages = String(localized: "No messages yet")
         static func deleteTitle(_ title: String) -> String {
             String(localized: "Delete \(title)?")

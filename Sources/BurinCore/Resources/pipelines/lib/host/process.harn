@@ -225,8 +225,10 @@ fn process_sandbox_network(raw: dict) -> SandboxNetworkGrants? {
   if type_of(network) != "dict" || as_dict(network)?.status != "policy" {
     return nil
   }
+  const tcp_loopback = as_dict(network)?.tcp_loopback
   return {
     direct_network: as_dict(network)?.direct_network == true,
+    tcp_loopback: type_of(tcp_loopback) == "bool" ? tcp_loopback : nil,
     managed_proxy: as_dict(network)?.managed_proxy == true,
   }
 }
@@ -419,19 +421,26 @@ pub fn host_process_command_shell(harness: ProcessHostContext) -> AnalyzableComm
   return nil
 }
 
+/**
+ * Whether the person trusts this folder, as the host answers now. Scripts that
+ * a run starts with ask here, because Harn refuses them a host call of their own.
+ */
+pub fn host_folder_trusted(root: string) -> bool {
+  return try {
+    host_call("session.workspace_trusted", {root: root}) == true
+  } catch {
+    false
+  }
+}
+
 /** Lift the Git limits this runtime started with once the folder is trusted. */
 fn host_process_lift_git_limits(harness: ProcessHostContext, params: dict) -> dict {
   const inherited_settings = harness.env.get(GIT_READ_ONLY_VARIABLE) ?? ""
   if inherited_settings == "" {
     return params
   }
-  const trusted = try {
-    host_call("session.workspace_trusted", {root: host_process_default_cwd(harness)}) ?? false
-  } catch {
-    false
-  }
-  return if trusted == true {
-    without_git_read_only_limits(params, inherited_settings)
+  return if host_folder_trusted(host_process_default_cwd(harness)) {
+    params + without_git_read_only_limits(params, inherited_settings)
   } else {
     params
   }

@@ -2,15 +2,13 @@
 
 use super::*;
 use crate::subcommands::engine::agent_turn_timeouts;
-use crate::subcommands::engine::testing::{agent_args, resolved_cheap_primary, EnvGuard};
+use crate::subcommands::engine::testing::{agent_args, EnvGuard};
 
 fn review(context: Option<&GitHubPrContext>) -> Value {
     let mut args = agent_args();
     args.mode = "review".to_string();
     args.receipt = Some("/tmp/review-transport.json".to_string());
     agent_pipeline_input_overlay(
-        "/tmp/no-such-project",
-        &resolved_cheap_primary(),
         &args,
         agent_turn_timeouts(&args).expect("valid timeout"),
         context,

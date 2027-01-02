@@ -7,13 +7,13 @@ import AcceptanceSupport
 struct ListSetup: CustomStringConvertible {
     var width: CGFloat = 420
     var hasFixedScroller = false
-    /// Points added to every font size; 8 makes the 14-point text 160 percent.
+    /// Steps of the app's own zoom; 6 makes it 160 percent.
     var zoom = 0
     var description: String { "\(Int(width)) wide, \(hasFixedScroller ? "fixed" : "overlay") scroller, zoom \(zoom)" }
 
     /// Each width once, with both kinds of scroller and two text sizes.
     static let all = [
-        ListSetup(width: 300, zoom: 8), ListSetup(width: 420, hasFixedScroller: true), ListSetup(width: 700, hasFixedScroller: true, zoom: 8)
+        ListSetup(width: 300, zoom: 6), ListSetup(width: 420, hasFixedScroller: true), ListSetup(width: 700, hasFixedScroller: true, zoom: 6)
     ]
 }
 
@@ -29,7 +29,6 @@ final class ListPane {
     init(_ chat: ListChat, _ setup: ListSetup = ListSetup(), settles: Bool = true) {
         self.chat = chat
         Self.setZoom(setup.zoom)
-        chat.zoom = setup.zoom
         fixedScroller = setup.hasFixedScroller
         size = CGSize(width: setup.width, height: 600)
         host = NSHostingView(rootView: AnyView(EmptyView()))
@@ -43,8 +42,13 @@ final class ListPane {
         if settles { settle() }
     }
 
-    static func setZoom(_ points: Int) {
-        for area in BurinFontScaleArea.allCases { UserDefaults.standard.set(points, forKey: area.defaultsKey) }
+    /// Without saving it, so the tests running beside this one keep their size.
+    static func setZoom(_ steps: Int) {
+        let zoom = BurinZoom.shared
+        let defaults = zoom.defaults
+        zoom.defaults = nil
+        zoom[.ui] = steps
+        zoom.defaults = defaults
     }
 
     func close() {

@@ -73,6 +73,7 @@ fn background_command_result(
     ),
     result.sandbox_denial,
     egress,
+    result.sandbox_network,
   )
   if result.status == "blocked" || result.status == "consent_denied" {
     return outcome + {dispatch_error: true, dispatch_error_category: "permission_denied"}
@@ -184,8 +185,8 @@ pub fn agent_read_command_output_result(
     }
     return tool_handler_completed(chunk.content)
   }
-  const offset = max(1, params?.offset ?? params?.start ?? 1)
-  const limit = max(1, min(params?.limit ?? 120, 500))
+  const offset = max(1, to_int(params?.offset ?? params?.start) ?? 1)
+  const limit = max(1, min(to_int(params?.limit) ?? 120, 500))
   const end = offset + limit - 1
   // Hostlib is the only reader that admits the artifact, which lives outside the
   // workspace, and it refuses a path outside its own artifact namespace.

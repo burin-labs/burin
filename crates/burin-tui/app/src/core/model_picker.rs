@@ -46,7 +46,7 @@ pub struct ModelPickerState {
 }
 
 impl ModelPickerState {
-    pub fn new(project_root: &str, catalog: ProviderCatalog) -> Self {
+    pub fn new(project_root: &str, catalog: ProviderCatalog, current_route: Option<&str>) -> Self {
         let store = ProviderCredentialStore::default_durable_source();
         let readiness = PickerHostReadiness::resolve(
             project_root,
@@ -55,11 +55,15 @@ impl ModelPickerState {
                 .as_ref()
                 .map(|store| store as &dyn DurableCredentialSource),
         );
-        Self::with_readiness(catalog, readiness)
+        Self::with_readiness(catalog, readiness, current_route)
     }
 
-    pub fn with_readiness(catalog: ProviderCatalog, readiness: PickerHostReadiness) -> Self {
-        let (items, landing_choices) = landing_items(&catalog, &readiness);
+    pub fn with_readiness(
+        catalog: ProviderCatalog,
+        readiness: PickerHostReadiness,
+        current_route: Option<&str>,
+    ) -> Self {
+        let (items, landing_choices) = landing_items(&catalog, &readiness, current_route);
         Self {
             catalog,
             landing: ListPicker::new(items),
@@ -246,6 +250,7 @@ impl ModelPickerState {
 fn landing_items(
     catalog: &ProviderCatalog,
     readiness: &PickerHostReadiness,
+    current_route: Option<&str>,
 ) -> (Vec<PickerItem>, HashMap<String, ModelPickerChoice>) {
     let mut items = Vec::new();
     let mut choices = HashMap::new();
@@ -290,7 +295,7 @@ fn landing_items(
         items.extend(family_items);
     }
 
-    let raw_entries = catalog.picker_entries_with_readiness(readiness);
+    let raw_entries = catalog.picker_entries_with_readiness(readiness, current_route);
     let mut current_availability: Option<ModelPickerAvailability> = None;
     let mut current_provider: Option<String> = None;
     for entry in raw_entries {
@@ -309,19 +314,19 @@ fn landing_items(
         }
         let id = format!("{MODEL_PREFIX}{}", entry.selector);
         let detail = entry.detail.clone();
-        items.push(
-            PickerItem::with_badge_detail(
-                id.clone(),
-                entry.label.clone(),
-                entry.badge.clone(),
-                detail,
-            )
-            .with_keywords(entry.keywords.clone()),
-        );
+        let mut item = PickerItem::with_badge_detail(
+            id.clone(),
+            entry.label.clone(),
+            entry.badge.clone(),
+            detail,
+        )
+        .with_keywords(entry.keywords.clone());
+        item.aliases = entry.aliases;
+        items.push(item);
         choices.insert(
             id,
             ModelPickerChoice::Selector {
-                selector: entry.selector,
+                selector: entry.served_route,
                 label: entry.label,
             },
         );
@@ -407,7 +412,7 @@ mod tests {
         let readiness = PickerHostReadiness {
             configured_providers: ["fixture".into()].into_iter().collect(),
         };
-        let state = ModelPickerState::with_readiness(catalog(), readiness);
+        let state = ModelPickerState::with_readiness(catalog(), readiness, None);
         let labels = state
             .landing()
             .filtered_items()
@@ -447,7 +452,7 @@ mod tests {
         catalog.models[1].display_name = "GPT-OSS 120B".into();
         catalog.models[1].logical_model = Some("openai-gpt-oss-120b".into());
         catalog.providers[0].display_name = "Groq".into();
-        let mut state = ModelPickerState::with_readiness(catalog, readiness);
+        let mut state = ModelPickerState::with_readiness(catalog, readiness, None);
         for query in ["groq", "gpt oss", "120b"] {
             state.landing_mut().set_query(query);
             let labels = state
@@ -467,11 +472,39 @@ mod tests {
     }
 
     #[test]
+    fn a_model_has_one_row_however_many_names_it_has() {
+        let readiness = PickerHostReadiness {
+            configured_providers: ["fixture".into()].into_iter().collect(),
+        };
+        let mut catalog = catalog();
+        let mut second = catalog.aliases[0].clone();
+        second.name = "quick-one".into();
+        catalog.aliases.push(second);
+        let mut state = ModelPickerState::with_readiness(catalog, readiness, None);
+        let rows = |state: &ModelPickerState| {
+            let items = state.landing().filtered_items();
+            items.iter().filter(|item| item.label == "Small").count()
+        };
+        assert_eq!(rows(&state), 1);
+        for name in ["fixture-small", "quick-one"] {
+            state.landing_mut().set_query(name);
+            assert_eq!(rows(&state), 1, "{name}");
+            assert_eq!(
+                state.confirm(),
+                Some(ModelPickerChoice::Selector {
+                    selector: "fixture:small".into(),
+                    label: "Small".into(),
+                })
+            );
+        }
+    }
+
+    #[test]
     fn keyboard_skips_availability_and_provider_headers() {
         let readiness = PickerHostReadiness {
             configured_providers: ["fixture".into()].into_iter().collect(),
         };
-        let mut state = ModelPickerState::with_readiness(catalog(), readiness);
+        let mut state = ModelPickerState::with_readiness(catalog(), readiness, None);
         // Land on first selectable (Fast preset), step into family, then models.
         assert_eq!(
             state.landing().selected().map(|item| item.label.as_str()),
@@ -491,7 +524,7 @@ mod tests {
 
     #[test]
     fn preset_returns_exact_catalog_policy() {
-        let mut state = ModelPickerState::new("", catalog());
+        let mut state = ModelPickerState::new("", catalog(), None);
         assert_eq!(
             state.confirm(),
             Some(ModelPickerChoice::Policy {
@@ -507,7 +540,7 @@ mod tests {
 
     #[test]
     fn family_grid_uses_dimension_zero_as_columns_and_marks_invalid_cells() {
-        let mut state = ModelPickerState::new("", catalog());
+        let mut state = ModelPickerState::new("", catalog(), None);
         state.landing_mut().move_down();
         assert_eq!(state.confirm(), None);
         assert!(state.is_family_open());
@@ -535,7 +568,7 @@ mod tests {
 
     #[test]
     fn back_returns_to_landing_without_losing_selection() {
-        let mut state = ModelPickerState::new("", catalog());
+        let mut state = ModelPickerState::new("", catalog(), None);
         state.landing_mut().move_down();
         state.confirm();
         assert!(state.back());
@@ -552,7 +585,7 @@ mod tests {
         let mut catalog = catalog();
         let third_dimension = catalog.families[0].dimensions[0].clone();
         catalog.families[0].dimensions.push(third_dimension);
-        let state = ModelPickerState::new("", catalog);
+        let state = ModelPickerState::new("", catalog, None);
         assert!(!state
             .landing()
             .filtered_items()

@@ -1,6 +1,4 @@
 // Closed scored-symbol contract and presentation helpers for `look`.
-import { as_dict } from "../types/coerce"
-
 /** One named scored symbol or suggestion used by the local ranker. */
 pub struct ScoredLookResult {
   name: string
@@ -12,22 +10,6 @@ pub struct ScoredLookResult {
   importance: float
   ref_count: int
   score: int
-}
-
-/** Normalize a legacy score row before it reaches the typed sort boundary. */
-pub fn scored_look_result_from_value(value: unknown) -> ScoredLookResult {
-  const raw = as_dict(value)
-  return ScoredLookResult {
-    name: to_string(raw?.name ?? ""),
-    kind: to_string(raw?.kind ?? ""),
-    file_path: to_string(raw?.file_path ?? ""),
-    line: to_int(raw?.line) ?? 0,
-    signature: to_string(raw?.signature ?? ""),
-    container: to_string(raw?.container ?? ""),
-    importance: to_float(raw?.importance) ?? 0.0,
-    ref_count: to_int(raw?.ref_count) ?? 0,
-    score: to_int(raw?.score) ?? 0,
-  }
 }
 
 /** Sort scored results in descending order by score (insertion sort). */

@@ -17,11 +17,6 @@ enum SettingsSidebarLabelMetrics {
     static let iconTitleSpacing: CGFloat = 9
     /// Extra slack for glyph overhang / SwiftUI text layout vs AppKit measurement.
     static let layoutSafetyInset: CGFloat = 4
-    /// Moderate UI chrome scale used for non-truncation regressions.
-    static let moderateUIScaleAdjustment = 2
-    /// Matches the UI chrome stepper range in Settings → Accessibility.
-    static let maxSupportedUIScaleAdjustment = 10
-
     /// Width available for the single-line destination title at default chrome.
     static var availableTitleWidth: CGFloat {
         sidebarWidth
@@ -30,14 +25,6 @@ enum SettingsSidebarLabelMetrics {
             - iconColumnWidth
             - iconTitleSpacing
             - layoutSafetyInset
-    }
-
-    /// Mirrors `BurinUIFontScale.size` without reading process-wide defaults.
-    static func fontSize(
-        base: CGFloat = BurinFontSize.body,
-        uiScaleAdjustment: Int = 0
-    ) -> CGFloat {
-        max(max(8, base - 2), base + CGFloat(uiScaleAdjustment))
     }
 
     static func titleWidth(

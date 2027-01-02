@@ -56,6 +56,7 @@ mod coordinator_notifications;
 mod coordinator_wake;
 use coordinator_wake::stop_run;
 mod envelope;
+mod frame_progress;
 mod host_request;
 mod mid_run_controls;
 mod pipeline_input_overlay;
@@ -272,9 +273,6 @@ pub struct AgentTurn {
     pub ttft_ms: Option<u64>,
     /// Harn's settled speed measurement of each model call this turn.
     pub inference_speeds: Vec<burin_tui_protocol::ACPInferenceSpeedUpdateMetaHarn>,
-    /// Latest `burin.escalation_receipt.v1` for `--print-json` and the meter;
-    /// `None` when no cheap-to-frontier escalation occurred.
-    pub escalation_receipt: Option<Value>,
     /// Harn-owned terminal authority accounting for this run.
     pub authority_receipt: Option<Value>,
     /// Durable NDJSON stream containing startup, readiness, and terminal receipts.
@@ -1266,25 +1264,17 @@ fn run_agent_turn_under_authority(
 }
 
 /// Stream `session/update` frames for an in-flight `session/prompt` until the
-/// terminal response/error lands or `prompt_turn_timeout` elapses **with no new
-/// frame**.
+/// terminal response/error lands or `prompt_turn_timeout` elapses **with no
+/// progress**.
 ///
-/// This is the Rust surface's long-turn *liveness* check (burin#1287): the
-/// timeout wraps a single `frames.recv()` and is re-armed on every iteration, so
-/// any inbound frame — an `agent_message_chunk`, a `tool_call`, a
-/// `call_progress` heartbeat, or even an unmodeled `session/update` — resets the
-/// clock. With no `wall_clock_deadline`, a 30-minute turn that keeps emitting
-/// progress events therefore never trips the timer; only a genuine *gap* with
-/// no activity for the full window breaks the loop. The duration is an
-/// inactivity bound, NOT a session-duration cap — Harn's
-/// `AgentLoopBudget.wall_clock_ms` (harn#2471) owns the production upper bound
-/// on the turn itself. Headless callers may also pass `wall_clock_deadline` when
-/// they need a bounded CLI result even while activity keeps streaming.
+/// Text, a tool step or a loop event restarts the limit (burin#1287); a frame
+/// that only shows the connection is open does not
+/// ([`frame_progress`]). This bounds inactivity, not the session:
+/// Harn's `AgentLoopBudget.wall_clock_ms` (harn#2471) owns that, and headless
+/// callers may pass `wall_clock_deadline`.
 ///
-/// `pump_host_request` answers the engine's server->client requests on the
-/// request channel through the active ACP client transport. Tests inject a
-/// no-op so the loop can be driven over virtual time with a synthetic frame
-/// stream.
+/// `pump_host_request` answers the engine's server->client requests.
+///
 /// The longest the driver keeps reading `frames` after the inactivity timer
 /// fires, hunting for a terminal status the engine emitted around the same time.
 ///
@@ -1340,7 +1330,9 @@ impl DrainedPromptTurn {
         turn_start: Option<tokio::time::Instant>,
         pump_host_request: &mut impl FnMut(Value, &str, &Value) -> Result<Option<Value>>,
     ) -> Result<FrameStep> {
-        match decode_frame(raw) {
+        let event = decode_frame(raw);
+        self.note_progress(&event);
+        match event {
             RenderEvent::HostRequest { id, method, params } => {
                 self.host_requests
                     .push(HostRequestRecord::from_frame(&method, &params)?);

@@ -14,6 +14,28 @@ final class TwoWindowEditingTests: XCTestCase {
         windows = []
     }
 
+    func testAClosedWindowLetsGoOfWhatItHeld() throws {
+        weak var services: EditorServices?
+        try autoreleasepool {
+            let window = try MountedEditorWindow(files: ["first.txt": "one\n"])
+            XCTAssertTrue(window.wait { window.fileSystem.rootPath != nil }, "the project never opened")
+            let file = window.path("first.txt")
+            // A window answers this once it has started, so it closes with everything in place.
+            window.services.take(.openFile(path: file, projectPath: window.directory.path))
+            XCTAssertTrue(window.wait { window.services.conversation.activeFilePath == file }, "the file never opened")
+            services = window.services
+            // The hook that lets a test drive the app holds the last window.
+            EditorAutomationRuntime.resetForTests()
+            window.closeKeepingViews()
+            window.close()
+        }
+        let end = Date().addingTimeInterval(15)
+        while services != nil, Date() < end {
+            autoreleasepool { _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.05)) }
+        }
+        XCTAssertNil(services, "the closed window's objects are still held")
+    }
+
     func testTypingInOneWindowLeavesTheOthersCaretAndScrollAlone() throws {
         let lines = (1...400).map { "line \($0)" }
         let first = try MountedEditorWindow(files: ["shared.txt": lines.joined(separator: "\n")], opensProject: false)
@@ -21,6 +43,7 @@ final class TwoWindowEditingTests: XCTestCase {
         windows = [first, second]
         for window in windows { window.settle(1) }
         first.open("shared.txt")
+        second.open("shared.txt")
         XCTAssertTrue(second.wait { second.textView != nil })
         let (typed, watched) = (try XCTUnwrap(first.textView), try XCTUnwrap(second.textView))
         func start(ofLine line: Int) -> Int { (watched.string as NSString).range(of: "line \(line)\n").location }
@@ -58,6 +81,26 @@ final class TwoWindowEditingTests: XCTestCase {
         XCTAssertTrue(second.wait(5) { watched.string.hasPrefix("top line 1\n") })
         typed.undo(nil)
         XCTAssertTrue(second.wait(5) { watched.string == lines.joined(separator: "\n") }, String(watched.string.prefix(40)))
+    }
+
+    func testZoomingTakesOneStepHoweverManyWindowsAreOpen() throws {
+        let zoom = BurinZoom.shared
+        let (saved, defaults) = (zoom[.ui], zoom.defaults)
+        zoom.defaults = nil
+        defer { zoom[.ui] = saved; zoom.defaults = defaults }
+        zoom[.ui] = 0
+        let first = try MountedEditorWindow(files: ["shared.txt": "text"], opensProject: false)
+        windows = [first, try MountedEditorWindow(beside: first, opensProject: false)]
+        for window in windows { window.settle(1) }
+        func step(after command: Notification.Name) -> Int {
+            MenuCommand.perform(command, keyWindow: nil)
+            for window in windows { window.settle(0.2) }
+            return zoom[.ui]
+        }
+        XCTAssertEqual(step(after: .zoomIn), 1)
+        XCTAssertEqual(step(after: .zoomIn), 2)
+        XCTAssertEqual(step(after: .zoomOut), 1)
+        XCTAssertEqual(step(after: .zoomReset), 0)
     }
 
     /// The second window opens files and changes tabs; the first one's unsaved
@@ -102,8 +145,8 @@ final class TwoWindowEditingTests: XCTestCase {
         let second = try MountedEditorWindow(files: ["second.txt": "3"])
         windows.append(second)
         second.settle(1)
-        // Every window takes this, as it takes a click in the file tree of its own.
         first.open("both.txt")
+        second.open("both.txt", of: first)
         second.open("second.txt")
         for (name, text) in [("first.txt", "1"), ("both.txt", "2")] {
             let document = try XCTUnwrap(first.services.documents.all[first.path(name)])

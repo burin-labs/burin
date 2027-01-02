@@ -17,7 +17,7 @@
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Span;
 
-use burin_tui_session_core::{BudgetCeiling, BudgetCeilingFacts};
+use burin_tui_session_core::{with_other_model, BudgetCeiling, BudgetCeilingFacts};
 use burin_tui_state::{SpendLimits, Spent};
 use burin_tui_widgets::dim_style_with;
 
@@ -243,6 +243,17 @@ pub fn stop_card_request(mut facts: BudgetCeilingFacts, limits: SpendLimits) -> 
         _ => None,
     });
     let summary = facts.sentence();
+    // Commands wait while the card is open, so they are named once it closes.
+    let mut closing = summary.clone();
+    if matches!(ceiling, BudgetCeiling::Spend | BudgetCeiling::Tokens) {
+        closing.push(' ');
+        closing.push_str(burin_tui_util::localization::translate(
+            "To change the limit, type /limit.",
+        ));
+    }
+    if !matches!(ceiling, BudgetCeiling::Spend | BudgetCeiling::Unknown) {
+        closing = with_other_model(&closing);
+    }
     let title = match ceiling {
         BudgetCeiling::Iteration => "Step limit reached",
         BudgetCeiling::Time => "Time limit reached",
@@ -268,12 +279,12 @@ pub fn stop_card_request(mut facts: BudgetCeilingFacts, limits: SpendLimits) -> 
             STOP_CARD_STOP,
             burin_tui_util::localization::translate("Stop the turn"),
         )
-        .with_reason(burin_tui_util::localization::translate(title)),
+        .with_reason(closing.clone()),
         ApprovalOption::deny(
             STOP_CARD_REVIEW,
             burin_tui_util::localization::translate("Review session"),
         )
-        .with_reason(burin_tui_util::localization::translate(title)),
+        .with_reason(closing),
     ];
     if raises {
         options.push(ApprovalOption::approve(STOP_CARD_RAISE, raise_label));
@@ -538,7 +549,7 @@ mod tests {
         );
         assert_eq!(
             card.action_summary,
-            "Stopped at the 50,000-token session limit."
+            "Stopped at the 50,000-token limit for one message."
         );
     }
 

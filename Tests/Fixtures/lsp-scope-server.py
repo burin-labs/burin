@@ -71,6 +71,7 @@ while True:
     method = message.get("method")
     if method == "initialize":
         publish_marker(".root", message["params"].get("rootUri", ""))
+        publish_marker(".folders", json.dumps([folder["name"] for folder in message["params"]["workspaceFolders"]]))
     if method == "textDocument/didOpen":
         opened.add(message["params"]["textDocument"]["uri"])
         publish_marker(".opened", message["params"]["textDocument"]["text"])

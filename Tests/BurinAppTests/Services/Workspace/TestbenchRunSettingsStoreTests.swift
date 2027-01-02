@@ -4,10 +4,24 @@
 //
 
 import XCTest
+import BurinCore
 @testable import BurinApp
 
 @MainActor
 final class TestbenchRunSettingsStoreTests: XCTestCase {
+    /// A notification can belong to a project other than the one shown.
+    func testTheModeOfAnotherProjectIsReadWithoutSwitchingToIt() throws {
+        let scripted = try makeScratchRoot().path
+        let live = try makeScratchRoot().path
+        let store = TestbenchRunSettingsStore()
+        store.configure(projectRoot: scripted)
+        store.setMode(.mock)
+        store.configure(projectRoot: live)
+        XCTAssertEqual(TestbenchRunSettings.saved(in: scripted).mode, .mock)
+        XCTAssertEqual(TestbenchRunSettings.saved(in: live).mode, .live)
+        XCTAssertEqual(store.projectRoot, live)
+    }
+
     func testMockModeExportsLLMMockEnvironment() throws {
         let root = try makeScratchRoot()
         let fixture = root.appendingPathComponent("llm.jsonl", isDirectory: false)

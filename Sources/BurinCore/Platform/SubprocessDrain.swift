@@ -87,6 +87,8 @@ public enum SubprocessDrainError: Error, LocalizedError, Equatable {
     case launchFailed(String)
     case unreviewedSandboxBypass(sourceFile: String, sourceLine: UInt)
     case timedOut(seconds: TimeInterval, command: String)
+    /// The folder it came from is no longer trusted.
+    case lostTrust(command: String)
     case outputDrainTimedOut(command: String)
     case outputReadFailed(stream: SubprocessStream, command: String, message: String)
 
@@ -98,6 +100,8 @@ public enum SubprocessDrainError: Error, LocalizedError, Equatable {
             return "Unreviewed sandbox bypass at \(sourceFile):\(sourceLine)"
         case .timedOut(let seconds, let command):
             return "Subprocess timed out after \(Int(seconds))s: \(command)"
+        case .lostTrust(let command):
+            return "Stopped because the folder is no longer trusted: \(command)"
         case .outputDrainTimedOut(let command):
             return "Subprocess exited before stdout/stderr closed: \(command)"
         case let .outputReadFailed(stream, command, message):
@@ -110,6 +114,7 @@ public enum SubprocessDrain {
     typealias OutputReader = @Sendable (SubprocessStream, FileHandle) throws -> Data
 
     /// Retain bytes received before a launch, timeout, or drain failure.
+    /// `onLaunch` gets the running child, for a caller that may want to end it early.
     public static func capture(
         executable: String,
         arguments: [String],
@@ -118,6 +123,8 @@ public enum SubprocessDrain {
         timeout: TimeInterval?,
         standardInput: SubprocessInput = .nullDevice,
         outputMode: SubprocessOutputMode = .separate,
+        onLaunch: (Process) -> Void = { _ in },
+        fromProject folder: String? = nil,
         sourceFile: StaticString = #filePath,
         sourceLine: UInt = #line
     ) -> Result<SubprocessDrainResult, SubprocessDrainFailure> {
@@ -128,7 +135,7 @@ public enum SubprocessDrain {
                 currentDirectory: currentDirectory, environment: environment,
                 timeout: timeout, standardInput: standardInput,
                 sourceFile: sourceFile, sourceLine: sourceLine,
-                outputMode: outputMode,
+                outputMode: outputMode, onLaunch: onLaunch, fromProject: folder,
                 outputReader: { stream, handle in
                     while let chunk = try handle.read(upToCount: 16 * 1024), !chunk.isEmpty {
                         output.withLock { state in
@@ -156,6 +163,8 @@ public enum SubprocessDrain {
     /// Nil directory and environment inherit the parent's values. Input bytes
     /// are written concurrently with both output readers so a full input pipe
     /// cannot prevent the parent from draining a child's output.
+    /// `fromProject` names the folder whose own code runs, and ends the program
+    /// when that folder is no longer trusted, after `timeToFinish`.
     public static func run(
         executable: String,
         arguments: [String],
@@ -165,6 +174,8 @@ public enum SubprocessDrain {
         standardInput: SubprocessInput = .nullDevice,
         outputMode: SubprocessOutputMode = .separate,
         drainQueueLabel: String = "burin.subprocess.drain",
+        fromProject folder: String? = nil,
+        timeToFinish: TimeInterval = 0,
         sourceFile: StaticString = #filePath,
         sourceLine: UInt = #line
     ) throws -> SubprocessDrainResult {
@@ -179,6 +190,8 @@ public enum SubprocessDrain {
             sourceFile: sourceFile,
             sourceLine: sourceLine,
             outputMode: outputMode,
+            fromProject: folder,
+            timeToFinish: timeToFinish,
             outputReader: { _, handle in
                 try handle.readToEnd() ?? Data()
             }
@@ -187,7 +200,7 @@ public enum SubprocessDrain {
 
     // The internal overload deliberately mirrors the public process contract
     // and keeps the full launch, timeout, and drain lifecycle in one owner.
-    // swiftlint:disable:next function_body_length function_parameter_count
+    // swiftlint:disable:next cyclomatic_complexity function_body_length function_parameter_count
     static func run(
         executable: String,
         arguments: [String],
@@ -199,6 +212,9 @@ public enum SubprocessDrain {
         sourceFile: StaticString = #filePath,
         sourceLine: UInt = #line,
         outputMode: SubprocessOutputMode = .separate,
+        onLaunch: (Process) -> Void = { _ in },
+        fromProject folder: String? = nil,
+        timeToFinish: TimeInterval = 0,
         outputReader: @escaping OutputReader
     ) throws -> SubprocessDrainResult {
         // Check evaluated arguments before spawning, including assembled flags.
@@ -264,6 +280,7 @@ public enum SubprocessDrain {
 
         do {
             try ChildProcessLaunch.launch(process)
+            onLaunch(process)
             closePipeForParentWrite(stdoutPipe)
             closePipeForParentWrite(stderrPipe)
             if let stdinPipe, case let .data(input) = standardInput {
@@ -289,6 +306,10 @@ public enum SubprocessDrain {
         }
 
         let command = ([executable] + arguments).joined(separator: " ")
+        let running = folder.map {
+            RunningProjectPrograms.shared.add(from: $0, child: process.processIdentifier, timeToFinish: timeToFinish).id
+        }
+        defer { if let running { RunningProjectPrograms.shared.remove(running) } }
         if let timeout, exitSemaphore.wait(timeout: .now() + timeout) == .timedOut {
             stopTimedOutChild(process, exitSemaphore: exitSemaphore, drainGroup: drainGroup,
                               pipes: [stdoutPipe, stderrPipe])
@@ -298,6 +319,13 @@ public enum SubprocessDrain {
             )
         }
         if timeout == nil { exitSemaphore.wait() }
+        if let running, !RunningProjectPrograms.shared.remove(running) {
+            if drainGroup.wait(timeout: .now() + 1) == .timedOut {
+                closePipeForRead(stdoutPipe)
+                closePipeForRead(stderrPipe)
+            }
+            throw SubprocessDrainError.lostTrust(command: command)
+        }
         if drainGroup.wait(timeout: .now() + 1) == .timedOut {
             closePipeForRead(stdoutPipe)
             closePipeForRead(stderrPipe)
@@ -335,6 +363,10 @@ public enum SubprocessDrain {
     ) {
         #if canImport(Darwin) || canImport(Glibc)
         let pid = process.processIdentifier
+        #endif
+        #if canImport(Darwin)
+        // First, because they cannot be found any more once the child is gone.
+        StartedPrograms.Program(pid).map(StartedPrograms.end(startedBy:))
         #endif
         process.terminate()
         if exitSemaphore.wait(timeout: .now() + 1) == .timedOut {

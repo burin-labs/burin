@@ -130,6 +130,29 @@ pipeline test_host_metadata_write_invalidates_directory_snapshots(harness: Harne
   host_metadata_cache_reset()
 }
 
+pipeline test_host_metadata_writers_pass_on_a_failed_save(harness: Harness, task: any) {
+  const busy = "another program kept the file in use"
+  with_capability_fixtures(
+    harness.testing,
+    [
+      {capability: "project", method: "metadata_set", error: busy},
+      {capability: "project", method: "metadata_save", error: busy},
+    ],
+    { _fixture ->
+      const set = try {
+        host_metadata_set(harness.project, "src", "facts", {owner: "burin"})
+      }
+      assert(is_err(set), "a write the host refused must not look saved")
+      assert(to_string(unwrap_err(set)).contains(busy), "the caller must learn the reason")
+      const save = try {
+        host_metadata_save(harness.project)
+      }
+      assert(is_err(save), "a save the host refused must not look saved")
+      assert(to_string(unwrap_err(save)).contains(busy), "the caller must learn the reason")
+    },
+  )
+}
+
 pipeline test_host_metadata_wrappers_use_harn_store(harness: Harness, task: any) {
   const dir = "metadata-cutover"
   host_metadata_set(harness.project, dir, "facts", {owner: "harn", count: 1})

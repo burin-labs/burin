@@ -5,7 +5,6 @@
 //! cap. Nothing here changed in the move; the items keep their previous
 //! visibility and are re-exported to the parent module by name.
 
-use std::collections::BTreeSet;
 use std::ffi::OsString;
 
 use anyhow::{anyhow, Context, Result};
@@ -64,10 +63,9 @@ pub(super) fn pipeline_input_overlay_from_env() -> Result<Map<String, Value>> {
     ))
 }
 
-/// Provider routes named by reviewer pins and by an explicit smart-escalation
-/// target must be declared before Harn prepares the run, or the call is denied
-/// network and secret access when it fires. The later pipeline-input merge uses
-/// the same precedence order.
+/// The provider a reviewer pin names must be declared before Harn prepares the
+/// run, or the call is denied network and secret access when it fires. The later
+/// pipeline-input merge uses the same precedence order.
 pub(super) fn declared_model_call_providers(
     runtime_overlay: &Map<String, Value>,
     project_root: &str,
@@ -76,33 +74,25 @@ pub(super) fn declared_model_call_providers(
         pipeline_input_overlay_from_env()?,
         runtime_overlay.clone(),
     );
-    let mut providers = BTreeSet::new();
-    for (model_key, provider_key) in [
-        ("review_verifier_model", "review_verifier_provider"),
-        ("smart_model", "smart_provider"),
-    ] {
-        let Some(model) = merged.get(model_key).and_then(Value::as_str).map(str::trim) else {
-            continue;
-        };
-        if model.is_empty() {
-            continue;
-        }
-        let explicit = merged
-            .get(provider_key)
+    let named = |key: &str| {
+        merged
+            .get(key)
             .and_then(Value::as_str)
-            .map(str::trim);
-        let provider = if let Some(explicit) = explicit.filter(|name| !name.is_empty()) {
-            explicit.to_string()
-        } else {
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+    };
+    let Some(model) = named("review_verifier_model") else {
+        return Ok(Vec::new());
+    };
+    let provider = match named("review_verifier_provider") {
+        Some(explicit) => explicit.to_string(),
+        None => {
             burin_tui_util::model_catalog::resolve_model(project_root, Some(model))
-                .with_context(|| {
-                    format!("resolve {model_key} provider before preparing authority")
-                })?
+                .context("resolve review_verifier_model provider before preparing authority")?
                 .provider
-        };
-        providers.insert(provider);
-    }
-    Ok(providers.into_iter().collect())
+        }
+    };
+    Ok(vec![provider])
 }
 
 pub(super) fn pipeline_input_overlay_for_runtime(

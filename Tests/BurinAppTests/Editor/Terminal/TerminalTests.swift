@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import Darwin
+import SwiftTerm
 import XCTest
 @testable import BurinApp
 
@@ -39,6 +40,23 @@ final class TerminalTests: XCTestCase {
         )
     }
 
+    func testZoomKeepsTheTerminalsTextAndPlace() throws {
+        let terminal = TerminalView(frame: CGRect(x: 0, y: 0, width: 600, height: 300))
+        terminal.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
+        terminal.feed(text: (1...400).map { "line \($0)\r\n" }.joined())
+        let rows = terminal.terminalDimensions.rows
+
+        PTYTerminalViewRepresentable.change(terminal, to: .monospacedSystemFont(ofSize: 20.5, weight: .regular))
+        XCTAssertLessThan(terminal.terminalDimensions.rows, rows)
+        XCTAssertEqual(terminal.scrollPosition, 1, accuracy: 0.01, "The prompt scrolled out of view.")
+
+        terminal.scroll(toPosition: 0.5)
+        PTYTerminalViewRepresentable.change(terminal, to: .monospacedSystemFont(ofSize: 10.5, weight: .regular))
+        XCTAssertEqual(terminal.scrollPosition, 0.5, accuracy: 0.05, "The reader lost their place.")
+        let text = String(decoding: terminal.getBufferAsData(), as: UTF8.self)
+        XCTAssertTrue(text.contains("line 1\n") && text.contains("line 400\n"), "Text was lost.")
+    }
+
     func testCleanZshPTYStartsWithSelfErasingPartialLineMarker() throws {
         let temporaryDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent("burin-zsh-startup-\(UUID().uuidString)", isDirectory: true)
@@ -66,55 +84,32 @@ final class TerminalTests: XCTestCase {
         )
     }
 
-    func testTerminalProcessLaunchWaitsForUsableLayoutAndFiresOnce() {
+    func testAShellStartsOnceAndOnlyAtAUsableSize() {
+        let session = TerminalSession(name: "Test", workingDirectory: "/tmp")
         let container = TerminalContainerView(frame: .zero)
-        let terminal = NSView(frame: .zero)
-        terminal.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(terminal)
-        NSLayoutConstraint.activate([
-            terminal.topAnchor.constraint(equalTo: container.topAnchor),
-            terminal.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            terminal.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            terminal.trailingAnchor.constraint(equalTo: container.trailingAnchor)
-        ])
-
-        var launchCount = 0
-        container.startProcessWhenLaidOut(in: terminal) {
-            XCTAssertGreaterThan(terminal.bounds.width, 0)
-            XCTAssertGreaterThan(terminal.bounds.height, 0)
-            launchCount += 1
-        }
-
+        container.show(session.terminal) { session.startShell(isDarkTheme: true) }
         container.layoutSubtreeIfNeeded()
-        XCTAssertEqual(launchCount, 0, "A zero-frame SwiftTerm view must not launch its PTY")
+        XCTAssertFalse(session.terminal.hasStarted, "A terminal without a size must not start its shell")
 
         container.frame.size = NSSize(width: 640, height: 320)
         container.layoutSubtreeIfNeeded()
-        XCTAssertEqual(launchCount, 1)
+        let shell = session.terminal.process.shellPid
+        XCTAssertGreaterThan(shell, 0)
+
+        container.frame.size = .zero
+        container.layoutSubtreeIfNeeded()
+        XCTAssertEqual(session.terminal.frame.width, 640, "Without a width its text wraps at every letter")
 
         container.frame.size = NSSize(width: 800, height: 400)
         container.layoutSubtreeIfNeeded()
-        XCTAssertEqual(launchCount, 1, "Later resizes must not relaunch the shell")
-    }
+        XCTAssertEqual(session.terminal.process.shellPid, shell)
 
-    // MARK: - TerminalSession (PTY-based)
-
-    func testSessionShellDefault() {
-        let session = TerminalSession(name: "Test", workingDirectory: "/tmp")
-        // Should default to $SHELL or /bin/zsh
-        XCTAssertFalse(session.shellPath.isEmpty)
-        XCTAssertTrue(session.shellPath.hasSuffix("sh") || session.shellPath.hasSuffix("bash") || session.shellPath.hasSuffix("zsh"))
-    }
-
-    func testSessionRelaunchResetsAliveStateAndNonce() {
-        let session = TerminalSession(name: "Test", workingDirectory: "/tmp")
-        let originalNonce = session.launchNonce
-        session.isAlive = false
-
-        session.relaunch()
-
-        XCTAssertTrue(session.isAlive)
-        XCTAssertNotEqual(session.launchNonce, originalNonce)
+        // `end()` signals this number, and another program can have it by then.
+        session.terminal.send(txt: "exit\n")
+        let end = Date().addingTimeInterval(15)
+        while session.isAlive, Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+        XCTAssertFalse(session.isAlive, "the shell never exited")
+        XCTAssertEqual(session.terminal.process.shellPid, 0)
     }
 
     // MARK: - TerminalTabManager
@@ -180,13 +175,27 @@ final class TerminalTests: XCTestCase {
         XCTAssertEqual(manager.sessions.last?.workingDirectory, "/Users/test/new-project")
     }
 
-    func testUpdateDefaultWorkingDirectoryPreservesCustomSessionDirectories() {
-        let manager = TerminalTabManager(workingDirectory: NSHomeDirectory())
-        manager.sessions[0].workingDirectory = "/tmp/custom"
+    func testAUsedTerminalKeepsItsFolderInAnotherProject() throws {
+        let manager = TerminalTabManager(workingDirectory: "/tmp")
+        let used = manager.sessions[0].terminal
+        let window = FrontWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 640, height: 320), styleMask: [.titled], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = used
+        XCTAssertTrue(window.makeFirstResponder(used))
+        // The last command again, without typing a letter: arrow up, Return.
+        for (key, code) in [("\u{F700}", UInt16(126)), ("\r", 36)] {
+            NSApplication.shared.sendEvent(try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code
+            )))
+        }
 
         manager.updateDefaultWorkingDirectory("/Users/test/new-project")
 
-        XCTAssertEqual(manager.sessions[0].workingDirectory, "/tmp/custom")
+        XCTAssertEqual(manager.sessions[0].workingDirectory, "/tmp")
+        XCTAssertTrue(manager.sessions[0].terminal === used)
         manager.addSession()
         XCTAssertEqual(manager.sessions.last?.workingDirectory, "/Users/test/new-project")
     }

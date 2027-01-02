@@ -114,7 +114,7 @@ final class IDEEditingIntegrationTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), String(repeating: "value12\n", count: 501))
     }
 
-    func testUnreadableReloadKeepsEditsAndCannotOverwriteDisk() async throws {
+    func testAnUnreadableFileIsNotSavedOverAndKeepsTheEdits() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }
         try "original".write(to: file, atomically: true, encoding: .utf8)
@@ -124,14 +124,17 @@ final class IDEEditingIntegrationTests: XCTestCase {
         document.change(to: "local edits", basedOn: document.content)
         let unreadable = Data([0xFF])
         try unreadable.write(to: file)
-        await document.loadFile()
-        await document.save()
+        let isSaved = await document.save()
+        XCTAssertFalse(isSaved)
         XCTAssertEqual(document.content, "local edits")
         XCTAssertTrue(document.hasUnsavedChanges)
         XCTAssertNotNil(document.lastError)
         XCTAssertEqual(try Data(contentsOf: file), unreadable)
         try "recovered".write(to: file, atomically: true, encoding: .utf8)
-        await document.loadFile()
+        await document.save()
+        XCTAssertEqual(document.conflict?.diskContent, "recovered")
+        document.resolveConflict(.reloadFromDisk)
+        XCTAssertEqual(document.content, "recovered")
         document.change(to: "saved after recovery", basedOn: document.content)
         await document.save()
         XCTAssertFalse(document.hasUnsavedChanges)

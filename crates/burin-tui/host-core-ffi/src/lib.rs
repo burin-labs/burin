@@ -2,11 +2,22 @@
 
 use std::sync::Arc;
 
+/// The version this library was built as, and so the app's that links it.
+#[uniffi::export]
+pub fn burin_version() -> String {
+    burin_tui_util::product_info::version().to_string()
+}
+
 #[uniffi::export]
 pub fn prepare_default_harn_state_directory(project_root: String) -> String {
     burin_tui_util::paths::prepare_harn_state_dir_with_override(project_root, None)
         .to_string_lossy()
         .into_owned()
+}
+
+#[uniffi::export]
+pub fn question_no_answer() -> String {
+    burin_host_core::QUESTION_NO_ANSWER.into()
 }
 
 pub use burin_tui_permissions::ApprovalRuleAuthority;

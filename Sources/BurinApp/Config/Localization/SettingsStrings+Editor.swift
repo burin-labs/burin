@@ -10,20 +10,10 @@ enum SettingsL10n {
         static let llmModel = String(localized: "Model")
         static let provider = String(localized: "Provider")
         static let modelProvider = String(localized: "Model provider")
-        static func unavailableForProvider(_ provider: String) -> String {
-            String(localized: "Unavailable for \(provider)")
-        }
         static func switchProviderToUse(_ provider: String) -> String {
             String(localized: "Switch provider to \(provider) to use this variant")
         }
-        static func notAvailableForProvider(_ provider: String) -> String {
-            String(localized: "Not available for \(provider)")
-        }
         static let openWeight = String(localized: "Open-weight")
-        static let openRouter = String(localized: "OpenRouter")
-        static let ollamaLocal = String(localized: "Ollama (local)")
-        static let localServer = String(localized: "Local server")
-        static let mlxLocal = String(localized: "MLX (Apple Silicon)")
         static let mlxInstallHint = String(localized: "First-time setup: scripts/install-mlx-server.sh — pulls Qwen3.6 35B-A3B (4-bit MLX) into ~/models/qwen3.6-35b-a3b-mlx")
         static let mlxStartHint = String(localized: "Launch: scripts/local-mlx-qwen36-27b.sh start (port 8002). Set BURIN_AUTO_START_MLX=1 to auto-launch on first chat.")
         static let tools = String(localized: "tools")
@@ -77,26 +67,16 @@ enum SettingsL10n {
         }
         static let dataHandlingSourceLink = String(localized: "Provider's privacy terms")
 
-        static let smartModelRouting = String(localized: "Smart model routing")
-        static let smartModelRoutingHelp = String(localized: "Automatically use cheaper models for simple tasks like explanations and summaries.")
-        static let cheapModel = String(localized: "Cheap model:")
-        static let expensiveModel = String(localized: "Expensive model:")
-        static let routingCriteria = String(localized: "Routing criteria:")
-        static let cheapCriteria = String(localized: "Cheap: short questions, \"explain\", \"what is\", summaries, commit messages")
-        static let expensiveCriteria = String(localized: "Expensive: \"implement\", \"refactor\", \"fix\", code blocks, @-mentions, multi-step")
     }
 
     enum EditorSettings {
-        static let editorProfile = String(localized: "Editor profile")
-        static let editorProfileHelp = String(localized: "Choose a preset that controls which editor features are visible by default. You can override individual features below.")
         static let editorFeatures = String(localized: "Editor features")
-        static let editorFeaturesHelp = String(localized: "Toggle individual features on or off. Changes override the selected profile.")
         static let custom = String(localized: "custom")
         static let recoveryCopies = String(localized: "Recovery copies")
         static let recoveryCopiesHelp = String(localized: "Keep unsaved changes for recovery. Save writes your original files.")
         static let keepRecoveryCopies = String(localized: "Keep recovery copies")
         static let saveTrigger = String(localized: "Update copies")
-        static let interval = String(localized: "Interval")
+        static let interval = String(localized: "Longest wait")
     }
 
     enum Formatter {

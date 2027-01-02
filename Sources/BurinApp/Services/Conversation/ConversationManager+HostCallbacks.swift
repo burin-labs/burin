@@ -9,8 +9,6 @@ import Foundation
 import os
 import BurinCore
 
-private let hostCallbackLog = Logger(subsystem: "com.burin.code", category: "AgentLoop")
-
 extension ConversationManager {
     func wireAgentLoopHostEvents(
         _ hostServer: HarnHostServer, vmBridge: HarnVMBridge,
@@ -33,6 +31,12 @@ extension ConversationManager {
         vmBridge.onNotification = { [weak self] method, params in
             guard let self, self.activeVMGeneration == generation else { return }
             self.handleHitlNotification(method: method, params: params)
+            if method == HarnHostServer.gitHubLoginUsedMethod {
+                Task { @MainActor in
+                    guard self.activeVMGeneration == generation else { return }
+                    self.appendConversationSystemEntry(String(localized: "GitHub access used your gh login"))
+                }
+            }
             downstreamNotificationHandler?(method, params)
         }
     }

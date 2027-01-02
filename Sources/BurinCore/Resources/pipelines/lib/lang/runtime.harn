@@ -5,7 +5,6 @@
  * Keeps language policy out of ad hoc pipeline conditionals.
  */
 import { resolve_logical_executable } from "../host/command-resolver"
-import { shell_quote_arg } from "./shell"
 import { language_profile_entries } from "catalog"
 
 /**
@@ -246,50 +245,12 @@ pub fn path_uses_indentation(harness: Harness, path: string) -> bool {
 }
 
 /**
- * Return the fast-check shell command for a file path's language,
- * materialized with these placeholder rules:
- *
- *   - `$FILE` / `{file}` placeholders are replaced with the path.
- *   - Project-wide commands that take no path argument and contain no
- *     placeholder are returned verbatim (e.g. `dotnet build --no-restore`,
- *     `cargo check`, `npx tsc --noEmit`).
- *   - Per-file commands without a placeholder have the path appended
- *     (e.g. `python -m py_compile` → `python -m py_compile spec/foo.py`).
- *
- * Returns nil when the language has no `fast_check` entry. Used by the
- * workflow verifier to catch scaffold compile errors before invoking
- * slow test frameworks (`bundle exec rspec`, `dotnet test`).
- */
-pub fn fast_check_command_for_path(harness: Harness, path: string) -> string? {
-  const normalized_path = (path ?? "").trim()
-  guard normalized_path else {
-    return nil
-  }
-  const quoted_path = shell_quote_arg(harness.system, normalized_path)
-  const profile = language_profile_for_path(harness, normalized_path)
-  const raw_command = profile?.fast_check ?? profile?.fastCheck ?? ""
-  guard raw_command else {
-    return nil
-  }
-  const resolved_command = resolve_catalog_command(harness, raw_command)
-  if resolved_command.contains("$FILE") || resolved_command.contains("{file}") {
-    return resolved_command.replace("$FILE", quoted_path).replace("{file}", quoted_path)
-  }
-  if fast_check_takes_path_argument(raw_command)
-    || fast_check_takes_path_argument(resolved_command) {
-    return "${resolved_command} ${quoted_path}"
-  }
-  return resolved_command
-}
-
-/**
  * The catalog field that holds the command map for an `intent`. One generic
  * table so `command_for` reads the catalog instead of branching per language.
  *
  *   - "test"      -> `testCommands`  (map keyed by runner/build tool)
  *   - "build"     -> `buildCommands` (map keyed by build tool / role)
  *   - "warm"      -> `warmBuild`     (map keyed by build tool)
- *   - "fastCheck" -> `fastCheck`     (a single string, not a map)
  */
 fn command_field_for_intent(intent: string) -> string {
   match (intent ?? "").trim().lower() {
@@ -297,8 +258,6 @@ fn command_field_for_intent(intent: string) -> string {
     "build" -> { return "build_commands" }
     "warm" -> { return "warm_build" }
     "warmbuild" -> { return "warm_build" }
-    "fastcheck" -> { return "fast_check" }
-    "fast_check" -> { return "fast_check" }
     _ -> { return "" }
   }
 }
@@ -307,17 +266,16 @@ fn command_field_for_intent(intent: string) -> string {
  * Resolve a deterministic shell command for `(intent, language_or_tool)` from
  * the language catalog, with no per-language branching in code.
  *
- * `intent` is one of {test, build, warm, fastCheck}. `language_or_tool` may be a
+ * `intent` is one of {test, build, warm}. `language_or_tool` may be a
  * language id/extension (e.g. "rust", "rs"), or a specific build/runner tool key
  * (e.g. "cmake", "gradle", "pytest") that appears inside a catalog command map.
  *
  * Resolution is generic and catalog-driven:
- *   1. `fastCheck` is a single catalog string — returned directly.
- *   2. For the map-valued intents, if `language_or_tool` names a TOOL key present
+ *   1. If `language_or_tool` names a TOOL key present
  *      in ANY catalog entry's map (e.g. "cmake" lives under both c and cpp; "sbt"
  *      under scala), that exact command is returned — so the caller can dispatch
  *      on a verify command's leading tool without knowing the owning language.
- *   3. Otherwise `language_or_tool` is treated as a language; the language's own
+ *   2. Otherwise `language_or_tool` is treated as a language; the language's own
  *      map is consulted and its first entry is returned as the deterministic
  *      default (insertion order in the catalog is the intended preference order).
  *
@@ -331,14 +289,6 @@ pub fn command_for(harness: Harness, intent: string, language_or_tool: string) -
   }
   const key = (language_or_tool ?? "").trim()
   guard key else {
-    return nil
-  }
-  if field == "fast_check" {
-    const profile = language_profile_for_id(harness, key)
-    const raw = profile?.fast_check ?? profile?.fastCheck ?? ""
-    if raw {
-      return resolve_catalog_command(harness, raw)
-    }
     return nil
   }
   // Tool-key match first: any catalog entry whose command map carries this exact
@@ -419,35 +369,6 @@ pub fn shell_words(command: string) -> list<string> {
     words = words + [current]
   }
   return words
-}
-
-/**
- * Per-file fast checks (`ruby -c`, `python -m py_compile`, `php -l`)
- * accept the file path as their final argument. Project-wide checks
- * like `dotnet build --no-restore`, `cargo check`, or `npx tsc --noEmit`
- * already cover the whole project and must not have a path appended.
- *
- * The catalog distinguishes the two by leaving project-wide commands
- * placeholder-free with no implicit FILE arg; we recognize per-file
- * tools by an explicit allow-list keyed on the leading binary so the
- * decision stays catalog-driven without language-specific guesses.
- */
-fn fast_check_takes_path_argument(command: string) -> bool {
-  const normalized = (command ?? "").trim()
-  for prefix in [
-    "ruby -c",
-    "python -m py_compile",
-    "python3 -m py_compile",
-    "php -l",
-    "luac -p",
-    "swiftc -typecheck",
-    "bash -n",
-  ] {
-    if normalized == prefix || normalized.starts_with(prefix + " ") {
-      return true
-    }
-  }
-  return false
 }
 
 /**

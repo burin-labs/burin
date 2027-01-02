@@ -83,7 +83,6 @@ pipeline test_post_edit_host_check_binds_to_pending_write(harness: Harness) {
     declared_command: command,
     project_command: "",
     host_run_verification: true,
-    max_change_credit: 0,
   }
   for row in [{ok: true, exit: 0}, {ok: false, exit: 1}] {
     const sid = "post-edit-pending-${row.ok}-" + harness.random.uuid_v7()
@@ -153,7 +152,6 @@ pipeline test_post_edit_host_check_cannot_replace_a_different_declared_check(har
     declared_command: declared,
     project_command: "",
     host_run_verification: true,
-    max_change_credit: 0,
   }
   harness.agent.open(sid)
   harness.runtime.store_set(flag, "on")
@@ -639,7 +637,6 @@ pipeline test_reconciliation_does_not_count_a_live_batch_twice_after_transcript_
       declared_command: command,
       project_command: "",
       host_run_verification: true,
-      max_change_credit: 0,
     }
     const live = session_evidence(harness, payload, rules, sid)
     const replay = session_evidence(harness, payload, rules, sid + "-replay")

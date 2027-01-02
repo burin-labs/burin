@@ -73,36 +73,6 @@ pub fn context_assembly_mechanisms() -> list<string> {
   return ["project_rules", "goal_scoped_context", "active_skills"]
 }
 
-/** Normalize the event shape once, at the producer-owned schema boundary. */
-pub fn normalize_context_assembly_decision(value: dict) -> ContextAssemblyDecision? {
-  guard to_string(value?.schema ?? "") == context_assembly_decision_schema()
-    && to_string(value?.receipt_kind ?? "")
-      == "context_assembly_decision" else {
-    return nil
-  }
-  const phase = to_string(value?.phase ?? "")
-  guard phase == "opportunity" || phase == "handled" else {
-    return nil
-  }
-  const mechanism = to_string(value?.mechanism ?? "")
-  guard context_assembly_mechanisms().contains(mechanism) else {
-    return nil
-  }
-  return ContextAssemblyDecision {
-    schema: context_assembly_decision_schema(),
-    receipt_kind: "context_assembly_decision",
-    session_id: to_string(value?.session_id ?? ""),
-    mechanism: mechanism,
-    phase: phase,
-    entry_count: to_int(value?.entry_count) ?? 0,
-    rendered_chars: to_int(value?.rendered_chars) ?? 0,
-    delivered: value?.delivered == true,
-    // Absent stays nil. Coercing a missing field to false would silently retire
-    // every INERT finding on an archived run.
-    source_available: type_of(value?.source_available) == "bool" ? value.source_available : nil,
-  }
-}
-
 fn decision(
   session_id: string,
   mechanism: string,

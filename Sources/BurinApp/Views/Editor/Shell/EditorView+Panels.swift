@@ -17,6 +17,7 @@ extension EditorView {
             splitState: splitState,
             themeManager: themeManager,
             openDocuments: openDocuments,
+            inlineEdits: services.inlineEdits,
             activeFilePath: selectedFilePath,
             selection: services.selection,
             onNavigate: { navPath, navLine in
@@ -94,6 +95,10 @@ extension EditorView {
     }
 
     private var llmPanel: some View {
+        Observing(gitHubService) { _ in llmPanelContent }
+    }
+
+    private var llmPanelContent: some View {
         VStack(spacing: 0) {
             // Panel mode toggle
             if gitHubService.isAuthenticated {
@@ -110,15 +115,7 @@ extension EditorView {
                         title: L10n.LLMPanel.pullRequests,
                         icon: "arrow.triangle.pull",
                         isSelected: showPRPanel,
-                        action: {
-                            showPRPanel = true
-                            if gitHubService.pullRequests.isEmpty, let root = fileSystem.rootPath {
-                                Task {
-                                    await gitHubService.detectRepo(projectRoot: root)
-                                    await gitHubService.fetchPRs()
-                                }
-                            }
-                        }
+                        action: { showPRPanel = true }
                     )
                     .help(L10n.LLMPanelExt.pullRequestsPanel)
 
@@ -177,7 +174,9 @@ extension EditorView {
                     fileTree: fileTreePanel,
                     assistant: llmPanel,
                     center: centerColumn.background(colors.editorBackground),
-                    debugSidebar: DebugSidebarView(debugManager: debugManager, selectedFilePath: chosenFile())
+                    debugSidebar: DebugSidebarView(
+                        debugManager: debugManager, runs: services.recordedRuns, fileSystem: fileSystem, selectedFilePath: chosenFile()
+                    )
                         .background(colors.panelBackground),
                     sessions: AgentSessionsPane().background(colors.panelBackground)
                 )
@@ -242,8 +241,7 @@ extension EditorView {
                         },
                         onAgentManifest: { manifest in
                             if !conversation.entries.isEmpty {
-                                conversation.chatHistory.createConversation()
-                                conversation.clearConversation()
+                                conversation.startNewChat()
                                 conversation.currentRunRecordPath = nil
                                 conversation.taskState.clear()
                             }
@@ -287,7 +285,7 @@ extension EditorView {
                 ambientAdvisorLayer
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .togglePerformanceOverlay)) { _ in
+        .onWindowCommand(.togglePerformanceOverlay) { _ in
             setPerformanceOverlay(!showPerformanceOverlay)
         }
         .onReceive(NotificationCenter.default.publisher(for: .ambientAdvisorSettingsDidChange)) { _ in

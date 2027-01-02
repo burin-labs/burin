@@ -5,6 +5,7 @@
 //  Tests for AutoSaveService and WorkspaceState.TabState persistence.
 //
 
+import BurinCore
 import XCTest
 @testable import BurinApp
 
@@ -18,7 +19,7 @@ final class AutoSaveServiceTests: XCTestCase {
         await MainActor.run {
             let service = AutoSaveService.shared
             service.isEnabled = true
-            service.interval = .thirtySeconds
+            service.interval = .tenSeconds
             service.saveMode = .both
         }
         try await super.tearDown()
@@ -85,12 +86,114 @@ final class AutoSaveServiceTests: XCTestCase {
         service.saveOnFocusLoss()
     }
 
+    func testEveryChangedFileIsCopiedShortlyAfterTheLastKeystrokeAndWhileTypingGoesOn() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("copied-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let (service, documents) = (AutoSaveService.shared, OpenDocuments())
+        defer {
+            service.stop()
+            documents.all.values.forEach { $0.discardEdits() }
+            documents.closeAll()
+            UnsavedChangesManager.shared.updateCrashCopies()
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let files = try ["a.txt", "b.txt"].map { name in
+            let path = folder.appendingPathComponent(name).path
+            try "saved".write(toFile: path, atomically: true, encoding: .utf8)
+            let document = try documents.open(path)
+            document.projects = [folder.path]
+            return document
+        }
+        func enter(_ text: String, in document: DocumentModel) { document.change(to: text, basedOn: document.content) }
+
+        // Here only the pause can end the wait.
+        service.start(pause: 0.3, longest: 600)
+        enter("typed first", in: files[0])
+        try await Task.sleep(for: .milliseconds(100))
+        enter("typed last", in: files[1])
+        await assertCopied(["typed first", "typed last"], in: folder)
+        // And saving and closing leave no copy behind. One with the same text as
+        // its file is never offered, so the file goes.
+        XCTAssertTrue(files[0].saveNow())
+        try FileManager.default.removeItem(atPath: files[0].filePath)
+        await assertCopied(["typed last"], in: folder)
+        documents.close(files[1].filePath)
+        await assertCopied([], in: folder)
+
+        // And here only the longest wait.
+        service.stop()
+        service.start(pause: 600, longest: 0.3)
+        enter("still typing", in: files[0])
+        await assertCopied(["still typing"], in: folder)
+    }
+
+    /// As the next run of Burin would find them.
+    private func assertCopied(_ texts: [String], in folder: URL, line: UInt = #line) async {
+        let nextRun = CrashCopies(folder: URL(fileURLWithPath: BurinPlatformPaths.burinFile("recovery/unsaved")))
+        var found: [String] = []
+        for _ in 0..<100 {
+            found = await nextRun.left(in: folder.path).map(\.cachedContent)
+            if found == texts { return }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertEqual(found, texts, line: line)
+    }
 }
 
 // MARK: - WorkspaceState.TabState tests
 
 @MainActor
 final class TabStateTests: XCTestCase {
+
+    /// The older state is saved by a timer. On a busy Mac its write can still
+    /// be waiting when the project is left and its tabs are saved for good.
+    func testAnOlderStateNeverReplacesANewerOne() async throws {
+        let workspace = Workspace(primaryPath: "/tmp/burin-state-order-\(UUID().uuidString)")
+        defer { WorkspaceStateManager.shared.clear(for: workspace) }
+        var (older, newer) = (WorkspaceState.empty, WorkspaceState.empty)
+        older.terminalHeight = 1
+        newer.terminalHeight = 2
+
+        // Keeps every thread for background work taken until the newer one is saved.
+        let busy = (0..<200).map { _ in Task.detached(priority: .background) { _ = usleep(50_000) } }
+        WorkspaceStateManager.shared.save(state: older, for: workspace)
+        try await Task.sleep(for: .seconds(1.3))
+        WorkspaceStateManager.shared.saveImmediately(state: newer, for: workspace)
+        for task in busy { await task.value }
+        try await Task.sleep(for: .milliseconds(300))
+
+        XCTAssertEqual(WorkspaceStateManager.shared.load(for: workspace)?.terminalHeight, 2)
+    }
+
+    /// Even one that is handed over after it.
+    func testAStateTakenEarlierButWrittenLaterIsDropped() {
+        let (manager, writer) = (WorkspaceStateManager.shared, WorkspaceStateWriter())
+        let workspace = Workspace(primaryPath: "/tmp/burin-state-number-\(UUID().uuidString)")
+        let other = Workspace(primaryPath: workspace.primary.path + "-other")
+        defer { for each in [workspace, other] { manager.clear(for: each) } }
+        var (older, newer) = (WorkspaceState.empty, WorkspaceState.empty)
+        older.terminalHeight = 1
+        newer.terminalHeight = 2
+
+        let first = manager.capture(older, of: workspace)
+        let elsewhere = manager.capture(older, of: other)
+        let second = manager.capture(newer, of: workspace)
+        for state in [second, first, elsewhere] { writer.write(state) }
+        writer.finish()
+
+        XCTAssertEqual(manager.load(for: workspace)?.terminalHeight, 2)
+        XCTAssertEqual(manager.load(for: other)?.terminalHeight, 1, "each project has its own order")
+    }
+
+    func testQuittingWritesTheStateThatWasStillWaiting() {
+        let workspace = Workspace(primaryPath: "/tmp/burin-state-quit-\(UUID().uuidString)")
+        defer { WorkspaceStateManager.shared.clear(for: workspace) }
+        var state = WorkspaceState.empty
+        state.terminalHeight = 3
+        WorkspaceStateManager.shared.save(state: state, for: workspace)
+        WorkspaceStateManager.shared.finishSaving()
+        XCTAssertEqual(WorkspaceStateManager.shared.load(for: workspace)?.terminalHeight, 3)
+    }
 
     func testTabStateLookup() {
         let state = WorkspaceState(

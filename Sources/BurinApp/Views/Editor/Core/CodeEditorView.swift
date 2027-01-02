@@ -14,6 +14,7 @@ struct CodeEditorView: View {
     @ObservedObject var document: DocumentModel
     @ObservedObject var themeManager: ThemeManager
     let filePath: String
+    let pane: EditorPane
     /// Set for the pane that files open in.
     var selection: SelectedFile?
 
@@ -22,12 +23,17 @@ struct CodeEditorView: View {
 
     /// Callback to request an AI fix for a diagnostic (filePath, line, message)
     var onFixWithAI: ((String, Int, String) -> Void)?
+    var isFocusedPane = true
+    /// The user clicked into the text, which the pane around it can't see.
+    var onFocus: (() -> Void)?
 
+    @Environment(\.codeDestination) var codeDestination
     @ObservedObject var lspManager = LSPManager.shared
     @ObservedObject var diagnosticsManager = DiagnosticsManager.shared
     @ObservedObject var gitGutter = GitGutterService.shared
+    /// The window this editor is in; an open file can change in one behind.
+    @Environment(\.projectWindowServices) var projectWindow
     @State var lineCount = 1
-    @State var hoverPopover: String?
     @State var showRenameSheet = false
     @State var renameNewName = ""
     @State var pendingRenameAction: EditorAction?
@@ -38,15 +44,12 @@ struct CodeEditorView: View {
     @State var showMinimap = EditorFeatureSettings.shared.isEnabled(.minimap)
     @State var showReferencesPanel = false
     @State var referencesResults: [LSPLocation] = []
-    @StateObject var foldingState = CodeFoldingState()
+    @StateObject var foldingState: CodeFoldingState
     @ObservedObject var blameService = GitBlameService.shared
     @ObservedObject var debugManager = DebugManager.shared
     @State var showBlame = false
     @State var enableGhostText = UserDefaults.standard.bool(forKey: "enableGhostText")
     @StateObject var gutterData = GutterData()
-    /// One highlighter per open document: the editor and its minimap share its
-    /// incrementally edited parse tree.
-    @State var highlighter = MultiLanguageHighlighter()
     /// Line starts of the open text, maintained by the editor's coordinator.
     @State var lineIndex = EditorLineIndex()
     @ObservedObject var pendingEditsManager = PendingEditsManager.shared
@@ -60,7 +63,7 @@ struct CodeEditorView: View {
     @State var probeInlineState: EditorProbeInlineState?
 
     @State var inlineEdit = InlineEditState()
-    @ObservedObject var inlineEditService = InlineEditService.shared
+    @ObservedObject var inlineEdits: InlineEditService
 
     var language: String {
         ProjectStateManager.shared.effectiveLanguageId(forPath: filePath)
@@ -203,22 +206,10 @@ struct CodeEditorView: View {
                         }
 
                         // Inline AI edit overlay
-                        if inlineEdit.isVisible {
+                        if let code = inlineEdit.code {
                             VStack {
                                 InlineEditOverlay(
-                                    isPresented: $inlineEdit.isVisible,
-                                    instruction: $inlineEdit.instruction,
-                                    selectedCode: inlineEdit.selectedCode,
-                                    filePath: filePath,
-                                    selectionRange: inlineEdit.selectionRange ?? NSRange(location: 0, length: 0),
-                                    onSubmit: { instruction, code, path, range in
-                                        inlineEditService.requestEdit(
-                                            instruction: instruction,
-                                            selectedCode: code,
-                                            filePath: path,
-                                            selectionRange: range
-                                        )
-                                    }
+                                    edit: $inlineEdit, code: code.text, onSubmit: submitInlineEdit, onCancel: closeInlineEdit
                                 )
                                 Spacer()
                             }
@@ -227,21 +218,21 @@ struct CodeEditorView: View {
                         }
 
                         // Inline edit result diff preview
-                        if let result = inlineEditService.pendingResult {
+                        if case .ready(let result) = inlineEdits.state(in: pane.id, of: document) {
                             VStack {
                                 Spacer()
                                 InlineEditResultView(
                                     original: result.originalCode,
                                     edited: result.editedCode,
-                                    onAccept: { inlineEditService.acceptResult() },
-                                    onReject: { inlineEditService.rejectResult() }
+                                    onAccept: { acceptInlineEdit(result) },
+                                    onReject: closeInlineEdit
                                 )
                             }
                             .padding(20)
                         }
 
                         // Processing indicator
-                        if inlineEditService.isProcessing {
+                        if inlineEdits.state(in: pane.id, of: document) == .writing {
                             VStack {
                                 Spacer()
                                 HStack(spacing: 8) {
@@ -276,7 +267,7 @@ struct CodeEditorView: View {
                             selections: editorSelections,
                             themeColors: colors,
                             language: language,
-                            highlighter: highlighter,
+                            syntax: document.syntax,
                             totalLines: lineCount,
                             onScrollToLine: { line in
                                 NotificationCenter.default.post(
@@ -348,14 +339,14 @@ struct GoToLineState {
 }
 
 struct InlineEditState {
-    /// Whether the inline AI edit overlay is shown.
-    var isVisible = false
-    /// The user's natural-language edit instruction.
+    /// The code to edit. Nil while the field is closed.
+    var code: CodeDestination.Selection?
+    /// What to do with it, in the person's words.
     var instruction = ""
-    /// The code snippet currently selected (shown as context in the overlay).
-    var selectedCode = ""
-    /// Character range of the selection in the document; nil before the overlay opens.
-    var selectionRange: NSRange?
+    /// What the model was asked last.
+    var asked: InlineEditService.Request?
+    /// Each opening gives the field the keyboard again.
+    var openings = 0
 }
 
 final class EditorViewportState: ObservableObject {
@@ -394,7 +385,7 @@ private struct EditorMinimapSidebar: View {
     let selections: [EditorSelection]
     let themeColors: ThemeColors
     let language: String
-    let highlighter: MultiLanguageHighlighter
+    let syntax: DocumentSyntax
     let totalLines: Int
     let onScrollToLine: (Int) -> Void
 
@@ -405,7 +396,7 @@ private struct EditorMinimapSidebar: View {
             selections: selections,
             themeColors: themeColors,
             language: language,
-            highlighter: highlighter,
+            syntax: syntax,
             visibleLineRange: viewportState.visibleLineRange,
             totalLines: totalLines,
             onScrollToLine: onScrollToLine

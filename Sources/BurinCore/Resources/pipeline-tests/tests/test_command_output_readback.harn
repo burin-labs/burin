@@ -86,6 +86,11 @@ pipeline test_finished_command_output_reads_back_outside_the_workspace(harness: 
                 "150\n151\n152",
                 "an omitted range must read back by handle after the command finished",
               )
+              const text_numbers = agent_read_command_output(
+                harness.tools,
+                {handle_id: handle_id, offset: "5", limit: "2"},
+              )
+              assert_eq(text_numbers.trim(), "5\n6", "a model may send the numbers as text")
               const path = hinted_path(summary)
               const by_path = agent_read_command_output(
                 harness.tools,

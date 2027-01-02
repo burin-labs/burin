@@ -17,7 +17,7 @@ pub fn on_device_fallback_model_id() -> string {
 }
 
 /**
- * Default model id for grounded-facts extraction (repo-hud, churn) when neither
+ * Default model id for grounded-facts extraction (churn) when neither
  * an explicit arg nor `HARN_LLM_MODEL` / `BENCH_MODEL` is set. A local model so
  * fact extraction runs offline by default.
  */

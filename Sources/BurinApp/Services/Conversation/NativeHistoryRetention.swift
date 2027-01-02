@@ -101,6 +101,14 @@ enum NativeHistoryRetentionError: LocalizedError, Equatable {
     case unexpectedProjectRoot
     case partialFailure([String])
     case operationSuperseded
+    /// A reply, here or in another process, kept the project to itself.
+    case historyInUse
+
+    /// Harn names the reason in its error, and only there.
+    fileprivate var isProjectInUse: Bool {
+        guard case let .partialFailure(errors) = self else { return false }
+        return errors.contains { $0.contains("project_lease_held") }
+    }
 
     var errorDescription: String? {
         switch self {
@@ -118,6 +126,8 @@ enum NativeHistoryRetentionError: LocalizedError, Equatable {
             return errors.joined(separator: "\n")
         case .operationSuperseded:
             return SettingsL10n.Privacy.operationSuperseded
+        case .historyInUse:
+            return SettingsL10n.Privacy.historyInUse
         }
     }
 }
@@ -164,18 +174,53 @@ enum NativeHistoryRetention {
         )
     }
 
+    /// Ends the sweep when the calling task is cancelled.
     static func sweep(
         projectRoot: String,
+        keep: [String] = [],
         binaryResolver: BinaryResolver = resolveBinary,
-        commandRunner: CommandRunner = runCommand
+        commandRunner: CommandRunner = runCancellableCommand
     ) async throws -> NativeHistoryRetentionReceipt {
         try await execute(
             projectRoot: projectRoot,
-            arguments: ["sessions", "sweep"],
+            arguments: ["sessions", "sweep"] + keep.map { "--keep=\($0)" },
             timeoutSeconds: 120,
             binaryResolver: binaryResolver,
             commandRunner: commandRunner
         )
+    }
+
+    /// Delete a project's history once these stopped turns have ended, which may
+    /// write until then, and the project is free. Harn refuses while a turn holds it.
+    @MainActor
+    static func clear(
+        projectRoot: String,
+        afterTurns turns: [Task<Void, Never>],
+        patience: Duration = .seconds(8),
+        binaryResolver: BinaryResolver = resolveBinary,
+        commandRunner: CommandRunner = runCommand
+    ) async throws -> NativeHistoryRetentionReceipt {
+        let deadline = ContinuousClock.now + patience
+        var running = turns.count
+        for turn in turns {
+            Task { @MainActor in
+                await turn.value
+                running -= 1
+            }
+        }
+        while true {
+            if running == 0 {
+                do {
+                    return try await clear(
+                        projectRoot: projectRoot,
+                        binaryResolver: binaryResolver,
+                        commandRunner: commandRunner
+                    )
+                } catch let error as NativeHistoryRetentionError where error.isProjectInUse {}
+            }
+            guard ContinuousClock.now < deadline else { throw NativeHistoryRetentionError.historyInUse }
+            try await Task.sleep(for: .milliseconds(250))
+        }
     }
 
     static func clear(
@@ -240,6 +285,23 @@ enum NativeHistoryRetention {
             projectRoot: projectRoot,
             environment: environment,
             timeoutSeconds: timeoutSeconds
+        )
+    }
+
+    private static func runCancellableCommand(
+        binaryPath: String,
+        arguments: [String],
+        projectRoot: String,
+        environment: [String: String],
+        timeoutSeconds: TimeInterval
+    ) async -> BoundedCLIProcessResult {
+        await BoundedCLIProcessRunner.run(
+            binaryPath: binaryPath,
+            arguments: arguments,
+            projectRoot: projectRoot,
+            environment: environment,
+            timeoutSeconds: timeoutSeconds,
+            endsWhenCancelled: true
         )
     }
 }

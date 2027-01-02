@@ -1,0 +1,1 @@
+- A question that only accepts its choices, like the one about changing files, no longer takes typed text that would count as no answer.

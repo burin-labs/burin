@@ -1353,31 +1353,77 @@ fn declared_verifier_receipt(passed: bool, any_ran: bool) -> Value {
     })
 }
 
+/// Nobody reads along in an unattended run, so a script must see the red check.
 #[test]
-fn an_accepted_stop_preserves_red_check_evidence_without_becoming_a_refusal() {
+fn a_run_that_ends_over_a_red_check_fails_and_names_it() {
+    let mut receipt = declared_verifier_receipt(false, true);
+    receipt["failed_check"] = serde_json::json!("cargo test");
     let turn = AgentTurn {
         completed: true,
         assistant_text: "Done. The fix is in.".to_string(),
-        completion_receipt: Some(declared_verifier_receipt(false, true)),
+        completion_receipt: Some(receipt),
         ..Default::default()
     };
     let outcome = agent_turn_outcome(&turn);
-    assert_eq!(outcome.kind, None);
+    assert_eq!(outcome.kind, Some("agent_incomplete"));
+    assert_eq!(
+        outcome.error.as_deref(),
+        Some("The run ended, but its checks did not pass. `cargo test` still fails.")
+    );
     assert_eq!(outcome.terminal.completion, Completion::Incomplete);
     assert_eq!(outcome.terminal.completion_source, "completion_receipt");
     let mut value = agent_turn_to_value(&turn, "task");
-    assert_eq!(
-        value["completed"],
-        serde_json::json!(true),
-        "the stop was accepted"
-    );
+    assert_eq!(value["completed"], serde_json::json!(false));
+    assert_eq!(value["incomplete_reason"], "check_failed");
     attach_agent_turn_outcome(&outcome, &mut value);
-    assert_eq!(
-        value["completed"],
-        serde_json::json!(true),
-        "the outcome projection must preserve acceptance"
-    );
-    assert!(agent_turn_command_error(&outcome, agent_turn_to_value(&turn, "task")).is_none());
+    assert_eq!(value["completed"], serde_json::json!(false));
+    assert_eq!(value["end_reason"], "incomplete");
+    let error = agent_turn_command_error(&outcome, value).expect("a red check must not exit zero");
+    assert_eq!(error.exit_code, exit::ERROR);
+}
+
+/// A limit is named in plain words, with the red check if there was one. Nobody
+/// is there to say "continue" to.
+#[test]
+fn a_run_stopped_at_a_limit_names_the_limit_and_the_red_check() {
+    for (kind, limit) in [
+        ("max_iterations", "Stopped at the step limit."),
+        ("deadline", "Stopped at the time limit for one message."),
+        (
+            "token_budget",
+            "Stopped at the token limit for one message.",
+        ),
+        ("total_budget_usd", "agent turn hit a hard budget ceiling"),
+    ] {
+        for failed_check in ["", "npm test"] {
+            let mut receipt = declared_verifier_receipt(false, true);
+            receipt["stop_decision"]["accepted"] = Value::Null;
+            receipt["failed_check"] = serde_json::json!(failed_check);
+            let turn = AgentTurn {
+                completed: false,
+                assistant_text: "Still working.".to_string(),
+                budget_exhausted: Some(BudgetExhaustedStatus {
+                    kind: Some(kind.to_string()),
+                    ..Default::default()
+                }),
+                completion_receipt: (!failed_check.is_empty()).then_some(receipt),
+                ..Default::default()
+            };
+            let outcome = agent_turn_outcome(&turn);
+            let message = outcome.error.clone().expect("a limit is an error");
+            assert_eq!(outcome.kind, Some("budget_exhausted"));
+            assert!(message.starts_with(limit), "{message}");
+            assert!(!message.contains("continue"), "{message}");
+            assert_eq!(
+                message.contains("`npm test` still fails."),
+                !failed_check.is_empty(),
+                "{message}"
+            );
+            let error = agent_turn_command_error(&outcome, agent_turn_to_value(&turn, "task"))
+                .expect("a limit must not exit zero");
+            assert_eq!(error.exit_code, exit::ERROR);
+        }
+    }
 }
 
 #[test]

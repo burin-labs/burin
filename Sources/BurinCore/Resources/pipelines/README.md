@@ -10,18 +10,12 @@ rules.
 
 ## Where the system prompt comes from
 
-- **Live assembler**: `lib/runtime/agent-loop.harn` — the in-process unified
-  loop. It builds each turn's system prompt from
-  `lib/context/bootstrap.harn::render_bootstrap_section` PLUS the flag-gated
-  behavioral directive lines it imports from
-  `lib/context/builder-shards/system-prompt.harn` (read-economy, act-don't-narrate,
-  anchor-disambiguation, paired-reasoning, tool-use-calibration,
-  anti-trivialization). These directives ARE the "behavioral attributes" — each
-  is a `.harn` function behind a feature flag with a default variant.
-- Workflow stages use typed evidence and artifact builders under
-  `lib/context/compose/` and `lib/context/builder-shards/`. The superseded
-  agent/task context assembler and its verification sheets have been removed.
-  Change the live bootstrap or loop directives to change the agent's context.
+- `lib/runtime/agent-loop.harn` builds each turn's system prompt. The order of
+  its parts and the owner of each text are in
+  `docs/architecture/system-prompt.md`.
+- The behavioral directives are functions in
+  `lib/context/builder-shards/system-prompt.harn`; `lib/agent/prompt-floor.harn`
+  sets their order for each kind of agent. Some are behind a feature flag.
 - `lib/context/` holds the surrounding context assembly: bootstrap section,
   skill activation (`skill-activation.harn`, `skill-task-intent.harn`), prompt
   format, learned context, output style, and per-area `.harn.prompt` partials.
@@ -33,7 +27,7 @@ rules.
 ## Top-level map
 
 - `mode/` — entry modes and the dispatcher (`dispatcher.harn`, `auto.harn`,
-  `bootstrap.harn`, `research.harn`, `evaluator.harn`) that pick how a turn runs.
+  `assistant.harn`, `evaluator.harn`) that pick how a turn runs.
 - `agent/` — the core agent loop (`loop.harn`) and sitrep.
 - `workspace/` — per-session workspace lifecycle: scan, setup, env, skills,
   teardown, context profile.
@@ -52,8 +46,7 @@ rules.
 - `oneshot/` — single-shot pipelines (code review, inline edit, ghost text,
   notification summary, CLI help) with their own `*-system.harn.prompt`.
 - `eval/` — eval-facing pipeline glue. `pr/`, `captain/`, `subagents/`,
-  `session/`, `personas/`, `workflow/`, `health/`, `infra/`, `auth/`,
-  `path-metadata/`, `knowledge/`, `data/` — the remaining product surfaces.
+  `session/`, `health/`, `infra/`, `path-metadata/`, `knowledge/`, `data/` — the remaining product surfaces.
 
 ## Tests
 

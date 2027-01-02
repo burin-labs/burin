@@ -7,7 +7,6 @@
 //
 
 import Foundation
-import BurinCore
 
 enum AssistiveCommandUserInfoKey {
     static let insertText = "insertText"
@@ -17,17 +16,26 @@ enum AssistiveCommandUserInfoKey {
     static let submitSynchronously = "submitSynchronously"
 }
 
+/// The commands of `burin://assistive/...`.
+enum AssistiveCommand: String, CaseIterable {
+    case dictate
+    case focusChat = "focus-chat"
+    case openCommandPalette = "open-command-palette"
+    case openActionPalette = "open-action-palette"
+    case openHome = "open-home"
+    case openSettings = "open-settings"
+    case nextTab = "next-tab"
+    case previousTab = "previous-tab"
+    case startPlan = "start-plan"
+    case runLastBuild = "run-last-build"
+    case openFile = "open-file"
+}
+
+@MainActor
 enum AssistiveCommandRouter {
-    /// Override for the project-root resolver. Test surfaces can supply a
-    /// fixture root; production code uses the live recent-project store.
-    /// Lock-guarded so the global is concurrency-safe without `nonisolated(unsafe)`.
-    private static let projectRootProviderBox = MutexBox<@Sendable () -> String?>(
-        initialState: { AssistiveCommandRouter.currentProjectRoot() }
-    )
-    static var projectRootProvider: @Sendable () -> String? {
-        get { projectRootProviderBox.withLock { $0 } }
-        set { projectRootProviderBox.withLock { $0 = newValue } }
-    }
+    /// The folder a link may open files from, which is that of the project in
+    /// front. Tests supply their own.
+    static var projectRootProvider: @MainActor () -> String? = { ProjectWindows.shared.frontProjectRoot }
 
     @discardableResult
     static func route(_ url: URL, notificationCenter: NotificationCenter = .default) -> Bool {
@@ -36,32 +44,35 @@ enum AssistiveCommandRouter {
             return false
         }
 
-        guard let command = commandName(from: url) else { return false }
+        guard let command = commandName(from: url).flatMap(AssistiveCommand.init) else { return false }
         switch command {
-        case "focus-chat":
+        case .focusChat:
             notificationCenter.post(name: .focusAIChatInput, object: nil)
-        case "dictate":
-            routeDictation(url, notificationCenter: notificationCenter)
-        case "open-command-palette":
+        case .dictate:
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+            if let text = items?.first(where: { $0.name == "text" })?.value, !text.isEmpty {
+                ProjectWindows.shared.frontServices?.fillMessageBox(text)
+            } else {
+                notificationCenter.post(name: .focusAIChatInput, object: nil)
+            }
+        case .openCommandPalette:
             notificationCenter.post(name: .commandPalette, object: nil)
-        case "open-action-palette":
+        case .openActionPalette:
             notificationCenter.post(name: .actionPalette, object: nil)
-        case "open-home":
+        case .openHome:
             notificationCenter.post(name: .openHomeDashboard, object: nil)
-        case "open-settings":
+        case .openSettings:
             notificationCenter.post(name: .openSettings, object: nil)
-        case "next-tab":
+        case .nextTab:
             notificationCenter.post(name: .nextTab, object: nil)
-        case "previous-tab":
+        case .previousTab:
             notificationCenter.post(name: .previousTab, object: nil)
-        case "start-plan":
+        case .startPlan:
             notificationCenter.post(name: .startPlanMode, object: nil)
-        case "run-last-build":
-            notificationCenter.post(name: .runLastBuildCommand, object: nil)
-        case "open-file":
+        case .runLastBuild:
+            ProjectWindows.shared.frontServices?.fillMessageBox(EditorServices.buildRequest)
+        case .openFile:
             routeOpenFile(url, notificationCenter: notificationCenter)
-        default:
-            return false
         }
         return true
     }
@@ -77,31 +88,6 @@ enum AssistiveCommandRouter {
         return url.pathComponents.dropFirst().first
     }
 
-    private static func routeDictation(
-        _ url: URL,
-        notificationCenter: NotificationCenter
-    ) {
-        // F5 mitigation: a URL handler from any browser must NEVER cause the
-        // chat input to auto-submit. We always insert as a draft; the user
-        // makes the explicit submit decision themselves. We deliberately
-        // ignore any `submit` / `auto_submit` query param.
-        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              let text = components.queryItems?.first(where: { $0.name == "text" })?.value,
-              !text.isEmpty else {
-            notificationCenter.post(name: .focusAIChatInput, object: nil)
-            return
-        }
-        let append = components.queryItems?.first(where: { $0.name == "append" })?.value != "false"
-        notificationCenter.post(
-            name: .focusAIChatInput,
-            object: nil,
-            userInfo: [
-                AssistiveCommandUserInfoKey.insertText: text,
-                AssistiveCommandUserInfoKey.appendText: append
-            ]
-        )
-    }
-
     private static func routeOpenFile(
         _ url: URL,
         notificationCenter: NotificationCenter
@@ -111,78 +97,14 @@ enum AssistiveCommandRouter {
               !path.isEmpty else {
             return
         }
-        // F5 mitigation: scope open-file URLs to the currently opened project
-        // root. Without this an attacker-supplied burin://assistive/open-file
-        // link can navigate the editor to /etc/passwd, ~/.ssh/id_rsa, etc.
-        // Refuse paths outside the project root entirely.
-        guard let resolved = resolveProjectScopedPath(path) else {
-            return
+        guard let file = FileLink.find(path, in: [projectRootProvider()].compactMap { $0 }) else {
+            return FileLink.sayNotOpened(path)
         }
-        var userInfo: [String: Any] = ["filePath": resolved, Notification.isFromPerson: true]
+        var userInfo: [String: Any] = ["filePath": file.path, Notification.isFromPerson: true]
         if let lineText = components.queryItems?.first(where: { $0.name == "line" })?.value,
            let line = Int(lineText) {
             userInfo["line"] = line
         }
         notificationCenter.post(name: .openFileInEditor, object: nil, userInfo: userInfo)
-    }
-
-    // MARK: - Project scoping
-
-    /// Resolve `path` against the current project root, refusing anything
-    /// that lands outside that root. Returns nil when there's no project
-    /// open (we can't determine scope) or when the resolved path escapes
-    /// the root.
-    static func resolveProjectScopedPath(_ path: String) -> String? {
-        guard let root = projectRootProvider(), !root.isEmpty else {
-            return nil
-        }
-        let normalizedRoot = (root as NSString).standardizingPath
-        let rootURL = URL(fileURLWithPath: normalizedRoot).standardizedFileURL
-
-        let candidate: URL
-        if path.hasPrefix("/") || path.hasPrefix("~") {
-            let expanded = (path as NSString).expandingTildeInPath
-            candidate = URL(fileURLWithPath: expanded).standardizedFileURL
-        } else {
-            candidate = rootURL.appendingPathComponent(path).standardizedFileURL
-        }
-
-        let rootPath = rootURL.path
-        let candidatePath = candidate.path
-        guard candidatePath == rootPath || candidatePath.hasPrefix(rootPath + "/") else {
-            return nil
-        }
-        return candidatePath
-    }
-
-    /// Live project-root resolver. Reads from RecentProjectsStore so the
-    /// scope tracks whatever the user most recently opened. Returns nil
-    /// when no project has been opened yet.
-    private static func currentProjectRoot() -> String? {
-        // RecentProjectsStore lives on @MainActor; this URL handler can be
-        // called from non-main contexts so we go through a synchronous
-        // bridge that reads from a thread-safe snapshot.
-        AssistiveCommandRouterProjectRoot.shared.path
-    }
-}
-
-/// Thread-safe cache of "current project root" that the @MainActor IDE
-/// code updates when a workspace opens. Reads happen from arbitrary
-/// threads (URL handler may dispatch off main during testing).
-final class AssistiveCommandRouterProjectRoot: @unchecked Sendable {
-    static let shared = AssistiveCommandRouterProjectRoot()
-    private let lock = NSLock()
-    private var _path: String?
-
-    var path: String? {
-        lock.lock()
-        defer { lock.unlock() }
-        return _path
-    }
-
-    func set(_ value: String?) {
-        lock.lock()
-        defer { lock.unlock() }
-        _path = value
     }
 }

@@ -135,17 +135,9 @@ extension ConversationManager {
             return
         }
 
-        Task { [weak self] in
-            let reminders: [PendingBridgeReminder]
-            do {
-                reminders = try await bridge.pendingBridgeReminders()
-            } catch {
-                return
-            }
-            await MainActor.run {
-                self?.mergePendingBridgeReminders(reminders)
-            }
-        }
+        answer(from: { try? await bridge.pendingBridgeReminders() }, show: { [weak self] reminders in
+            if let reminders { self?.mergePendingBridgeReminders(reminders) }
+        })
     }
 
     func revokePendingSteeringReminder(id: String) {
@@ -197,20 +189,11 @@ extension ConversationManager {
             return
         }
 
-        Task { [weak self] in
-            let result: ToolCallCancellationResult
-            do {
-                result = try await bridge.cancelToolCallResult(toolCallId: trimmed, handleID: handleID)
-            } catch {
-                result = .unavailable
-            }
-            await MainActor.run {
-                self?.appendToolCallCancellationNotice(
-                    toolCallId: trimmed,
-                    result: result
-                )
-            }
-        }
+        answer(from: {
+            (try? await bridge.cancelToolCallResult(toolCallId: trimmed, handleID: handleID)) ?? .unavailable
+        }, show: { [weak self] result in
+            self?.appendToolCallCancellationNotice(toolCallId: trimmed, result: result)
+        })
     }
 
     private func markPendingSteeringReminder(

@@ -113,6 +113,7 @@ extension NativeCodeEditorView {
         /// is still composing are not the document's yet, and what an agent
         /// changed meanwhile is not this editor's.
         var documentText = ""
+        var pane: EditorPane?
         weak var document: DocumentModel? {
             didSet {
                 guard document !== oldValue else { return }
@@ -146,8 +147,12 @@ extension NativeCodeEditorView {
         var foldedLines: Set<Int> = []
         var lastAppliedFoldedLines: Set<Int> = []
         var editorActionHandler: ((EditorAction) -> Void)?
+        var isFocusedPane = false
+        var onFocus: (() -> Void)?
         var breakpointCommandHandler: ((Int) -> Void)?
-        let highlighter: MultiLanguageHighlighter
+        let syntax: DocumentSyntax
+        /// Nil once the editor is gone.
+        private(set) var syntaxUpdates: AnyCancellable?
         var isHighlighting = false
         var highlightScheduleToken = UUID()
         var isViewportHighlightScheduled = false
@@ -155,8 +160,13 @@ extension NativeCodeEditorView {
         var highlightGeneration: Int = 0
         var lastAppliedHighlightGeneration: Int = -1
         var lastHighlightedWorkRange: NSRange?
-        /// Cached hidden character ranges for the layout manager delegate to collapse.
-        var cachedHiddenRanges: [NSRange] = []
+        /// The folds of the current layout, which hides their characters.
+        var shownFolds: [EditorPlace.Fold] = [] {
+            didSet { cachedHiddenRanges = shownFolds.map(\.hidden) }
+        }
+        private(set) var cachedHiddenRanges: [NSRange] = []
+        /// Gets all fold ranges and the folded lines when an edit has moved them.
+        var onFoldsMoved: (([FoldRange], Set<Int>) -> Void)?
         /// Last-known caret/selection state for each agent cursor, keyed by
         /// peer id. Drawn by `cursorOverlay`; pruned by `cursorPruneTimer`
         /// when a cursor goes silent past `RemoteCursorOverlay.staleThreshold`.
@@ -166,8 +176,7 @@ extension NativeCodeEditorView {
         // notification tokens): written only on the main actor; also read in
         // `deinit`, which has exclusive access to the dying instance.
         nonisolated(unsafe) var cursorPruneTimer: Timer?
-        private var detectedIndent: String?
-        private var settingsIndent: String = "    "
+        private(set) var effectiveIndent = "    "
         var cmdHoverRange: NSRange?
         var cmdHoverDefinitionTask: Task<Void, Never>?
         nonisolated(unsafe) var hoverTimer: Timer?
@@ -209,43 +218,44 @@ extension NativeCodeEditorView {
         private nonisolated(unsafe) var boundsObserver: NSObjectProtocol?
         private nonisolated(unsafe) var frameObserver: NSObjectProtocol?
         nonisolated(unsafe) var notificationObservers: [NSObjectProtocol] = []
+        weak var codeDestination: CodeDestination?
+
+        func wasFocused() {
+            guard let textView else { return }
+            codeDestination?.use(textView)
+            // SwiftUI can give out the focus while it updates its views, when
+            // they may not be told of a change.
+            RunLoop.main.perform(inModes: [.common]) { [weak self] in
+                MainActor.assumeIsolated { self?.onFocus?() }
+            }
+        }
 
         init(
             text: Binding<String>,
             gutterData: GutterData,
-            highlighter: MultiLanguageHighlighter = MultiLanguageHighlighter(),
+            syntax: DocumentSyntax = DocumentSyntax(),
             lineIndex: EditorLineIndex = EditorLineIndex()
         ) {
             self._text = text
             self.gutterData = gutterData
-            self.highlighter = highlighter
+            self.syntax = syntax
             self.lineIndex = lineIndex
+            super.init()
+            syntaxUpdates = syntax.didCatchUp.sink { [weak self] in
+                self?.invalidateHighlighting()
+                self?.applyHighlighting()
+            }
         }
 
-        var effectiveIndent: String {
-            detectedIndent ?? settingsIndent
+        /// Something may still hold this after its view is gone. It must not ask
+        /// for colors then, or the syntax tree would stay for nobody.
+        func stopColoring() {
+            syntaxUpdates = nil
+            syntax.removeViewer(self)
         }
 
         func detectFileIndentation(_ content: String) {
-            let defaults = UserDefaults.standard
-            let useSpaces = defaults.object(forKey: "burin_formatter_useSpacesForTabs") == nil
-                ? true
-                : defaults.bool(forKey: "burin_formatter_useSpacesForTabs")
-            let savedTabSize = defaults.integer(forKey: "burin_formatter_tabSize")
-            let tabSize = savedTabSize > 0 ? savedTabSize : 4
-            let autoDetect = defaults.object(forKey: "burin_formatter_autoDetectIndentation") == nil
-                ? true
-                : defaults.bool(forKey: "burin_formatter_autoDetectIndentation")
-
-            settingsIndent = useSpaces ? String(repeating: " ", count: tabSize) : "\t"
-            guard autoDetect else {
-                detectedIndent = nil
-                return
-            }
-            let (usesSpaces, size) = MainActor.assumeIsolated {
-                FormatterService.shared.detectIndentation(in: content, fallbackTabSize: tabSize)
-            }
-            detectedIndent = usesSpaces ? String(repeating: " ", count: size) : "\t"
+            effectiveIndent = FormatterService.shared.indent(of: content, at: filePath)
         }
 
         // Plain (nonisolated) deinit on purpose: an `isolated`-annotated deinit aborts on
@@ -298,6 +308,7 @@ extension NativeCodeEditorView {
                 queue: .main
             ) { [weak self] _ in
                 MainActor.assumeIsolated {
+                    if let window = self?.textView?.window { HoverTooltipWindow.dismiss(in: window) }
                     self?.documentView?.clampScrollOffsetToDocumentBounds()
                     self?.documentView?.showTextAtScrollPosition()
                     self?.scheduleViewportHighlighting()
@@ -363,7 +374,7 @@ extension NativeCodeEditorView {
             localFlagsMonitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged]) { [weak self] event in
                 if self?.usesDefinitionHover(event.modifierFlags) != true {
                     self?.clearCmdHoverUnderline()
-                    HoverTooltipWindow.dismiss()
+                    if HoverTooltipWindow.current?.isAtCaret != true { HoverTooltipWindow.dismiss() }
                 }
                 return event
             }

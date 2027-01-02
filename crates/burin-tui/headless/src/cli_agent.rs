@@ -180,23 +180,6 @@ pub struct AgentArgs {
     /// Disable web tools.
     #[arg(long)]
     pub no_web: bool,
-    /// Smart-escalation target model id/alias. When the cheap->frontier
-    /// verification-escalation ladder is active for the run
-    /// (`--flag agent.stop_policy=escalate_single` or `BURIN_SMART_ESCALATION`),
-    /// the loop switches to this model after repeated failed verifications.
-    /// Absent, the Harn pipeline derives the target from the provider catalog
-    /// (the next-stronger keyed model; lib/runtime/smart-escalation.harn).
-    /// Also settable via `BURIN_SMART_MODEL`.
-    #[arg(long)]
-    pub smart_model: Option<String>,
-    /// Provider for `--smart-model` (when the model id is ambiguous across
-    /// providers). Also settable via `BURIN_SMART_PROVIDER`.
-    #[arg(long)]
-    pub smart_provider: Option<String>,
-    /// Harn tool-call format for the smart-escalation target. Absent, it is
-    /// taken from the catalog. Also settable via `BURIN_SMART_TOOL_FORMAT`.
-    #[arg(long)]
-    pub smart_tool_format: Option<String>,
     /// Enable extended thinking.
     #[arg(long)]
     pub thinking: bool,
@@ -233,6 +216,9 @@ pub struct AgentArgs {
     /// Serve exactly N recorded model calls instead of planning from the edits.
     #[arg(long, value_name = "N", requires = "branch_from")]
     pub live_after: Option<u64>,
+    // For the app: removes the project copies of deleted runs, and runs nothing.
+    #[arg(long, hide = true)]
+    pub remove_unused_copies: bool,
     /// Fail if the turn reaches an LLM/mock attempt but records zero tool-call events.
     #[arg(long)]
     pub require_tool_call_events: bool,

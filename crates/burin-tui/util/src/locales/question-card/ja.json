@@ -1,0 +1,9 @@
+{
+  "Question": "質問",
+  "Type an answer, Enter send, Esc no answer": "回答を入力、Enter で送信、Esc で回答なし",
+  "Choose with ↑/↓ or a number, or type an answer, Enter send, Esc no answer": "↑/↓ か番号で選択、または回答を入力、Enter で送信、Esc で回答なし",
+  "Choose with ↑/↓ or a number, Enter send, Esc no answer": "↑/↓ か番号で選択、Enter で送信、Esc で回答なし",
+  "Several answers are possible, for example 1, 3.": "複数選択できます。例: 1, 3",
+  "Type your answer…": "回答を入力…",
+  "No answer": "回答なし"
+}

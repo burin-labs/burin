@@ -9,6 +9,7 @@ import {
   test_output_has_explicit_zero_marker,
   test_output_has_zero_tests,
 } from "./test-authority"
+import { test_credit_advice, test_credit_refusal } from "./test-credit"
 import { preferred_framework_output, scoped_framework_output } from "./test-framework-output"
 import { strip_ansi } from "./text"
 
@@ -405,4 +406,60 @@ pub fn parse_test_output(
     return catalog
   }
   return junit_zero ?? catalog
+}
+
+/**
+ * Parse a finished command's test output and keep only what it proves. A passing
+ * summary nobody can vouch for proves less. For a check
+ * the person set, its zero exit proves a pass with no known number of tests,
+ * unless a runner said it ran none. Otherwise it proves nothing.
+ */
+pub fn credited_test_result(
+  harness: Harness,
+  command: string,
+  content: string,
+  exit_code: int,
+  set_by_person: bool,
+) -> TestOutputResult? {
+  const parsed = parse_test_output(harness, content, exit_code, command)
+  guard parsed != nil && parsed.status == "passed" && exit_code == 0 else {
+    return parsed
+  }
+  const has_summary = test_output_total_or_counts(parsed) > 0
+  const refusal = test_credit_refusal(harness, command, set_by_person, has_summary)
+  guard refusal != "" else {
+    return parsed
+  }
+  if set_by_person && refusal != "exit_status" {
+    // Go names every package without tests on a healthy run.
+    const ran_none = test_output_has_explicit_zero_marker(content.replace("[no test files]", ""))
+    return ran_none ? zero_test_result() : exit_code_proof_result()
+  }
+  const advice = test_credit_advice(harness.fs, refusal)
+  return result_dict(
+    0,
+    0,
+    0,
+    0,
+    1,
+    "",
+    [{name: "test-summary-not-credited", classname: "", message: advice}],
+    "unproven",
+  )
+}
+
+/**
+ * Whether failures a command printed count although it exited zero: its exit
+ * status is not the tests' own. A lone runner's zero exit still wins, because a
+ * passing suite may print another suite's failures.
+ */
+pub fn printed_failures_outweigh_exit(
+  harness: Harness,
+  command: string,
+  outcome: TestOutputResult?,
+) -> bool {
+  guard outcome != nil && outcome.status == "failed" && test_output_total_or_counts(outcome) > 0 else {
+    return false
+  }
+  return test_credit_refusal(harness, command, true, false) != ""
 }

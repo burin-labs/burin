@@ -4,7 +4,6 @@ import {
 } from "../../pipelines/lib/grounding/compiler-diagnostic-signatures"
 import { learned_card_error_line } from "../../pipelines/lib/grounding/learned-cards"
 import { compiler_diagnostic_lines } from "../../pipelines/lib/runtime/compile-diagnostics"
-import { no_progress_turn_compile_error_count } from "../../pipelines/lib/runtime/workflow/mod"
 
 const OK_ERR_90 =
   "/Users/dev/projects/burin-examples/cpp/tests/unit/page_cache_extra_test.cpp:90:34: error: no member named 'ok' in 'kvdb::StatusOr<kvdb::Page *>'"
@@ -24,67 +23,6 @@ pipeline test_gtest_macro_echo_is_demoted(harness: Harness, task: any) {
     )
   }
   assert(len(lines) >= 1, "the real .ok() error must still be counted")
-}
-
-pipeline test_no_progress_edit_diagnostics_obey_typed_check_over_rendered_prose(harness: Harness) {
-  const diagnostic_lines = "L44 ERROR: example compiler error\nL74 ERROR: another example\n"
-  const body = "Edit applied\n## Diagnostics (2 errors, via quoted example)\n${diagnostic_lines}"
-  const clean_check = {
-    schema: "burin.post_edit_check.v1",
-    status: "ok",
-    blocking_diagnostics: false,
-    diff_sanity_advisory: false,
-    needs_next_turn_before_verify: false,
-  }
-  const clean_result = {tool_name: "edit", status: "ok", output: body, post_edit_check: clean_check}
-  const clean = {tool_results: [clean_result]}
-  assert(
-    no_progress_turn_compile_error_count(harness, clean) == nil,
-    "a typed clean edit must not be turned into a compile failure by quoted diagnostics",
-  )
-  assert(
-    no_progress_turn_compile_error_count(
-      harness,
-      {tool_results: [{tool_name: "edit", status: "ok", output: body}]},
-    )
-      == 2,
-    "an archived edit without a typed check keeps its legacy diagnostics read",
-  )
-  assert(
-    no_progress_turn_compile_error_count(
-      harness,
-      {
-        tool_results: [
-          {
-            tool_name: "edit",
-            status: "ok",
-            output: "Edit applied\n## Diagnostics (1 error)\nL44 ERROR: example compiler error",
-          },
-        ],
-      },
-    )
-      == 1,
-    "an archived singular diagnostics header must retain compile-error credit",
-  )
-  const blocking = clean
-    + {
-      tool_results: [
-        clean_result
-          + {
-            output: "Edit applied\n${diagnostic_lines}",
-            post_edit_check: clean_check
-              + {
-                status: "blocking",
-                blocking_diagnostics: true,
-                needs_next_turn_before_verify: true,
-              },
-          },
-      ],
-    }
-  assert(
-    no_progress_turn_compile_error_count(harness, blocking) == 2,
-    "a typed blocking check keeps the compiler diagnostics count",
-  )
 }
 
 pipeline test_compiler_diagnostic_signatures_have_one_catalog_owner(harness: Harness) {

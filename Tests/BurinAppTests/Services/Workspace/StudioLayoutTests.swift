@@ -14,12 +14,12 @@ import XCTest
 /// read. Each state must fit the width it is given.
 ///
 /// Set `BURIN_STUDIO_SNAPSHOT_DIR` to keep a PNG of every state. With
-/// `BURIN_STUDIO_SNAPSHOT_RUN` (a recorded run directory) and
-/// `BURIN_STUDIO_SNAPSHOT_REPLAY` (a replay of it), the states show those
-/// runs instead of the fixture.
+/// `BURIN_STUDIO_SNAPSHOT_PROJECT`, `BURIN_STUDIO_SNAPSHOT_RUN` (a recorded run
+/// directory of that project) and `BURIN_STUDIO_SNAPSHOT_REPLAY` (a replay of
+/// it), the states show those runs instead of the fixture.
 @MainActor
 final class StudioLayoutTests: XCTestCase {
-    private static let sidebarWidths: [CGFloat] = [240, 160]
+    private static let sidebarWidths: [CGFloat] = [280, 220]
     private static let windowWidths: [CGFloat] = [1_100, 640]
     private static let height: CGFloat = 820
 
@@ -34,7 +34,7 @@ final class StudioLayoutTests: XCTestCase {
         await empty.waitUntilLoaded()
         let fileSystem = FileSystemModel()
         try check("sidebar-record", widths: Self.sidebarWidths, output: output) {
-            TestbenchReplaySidebarView(store: empty, fileSystem: fileSystem)
+            StudioRunList(store: empty, fileSystem: fileSystem)
         }
 
         let store = TestbenchReplayStore()
@@ -43,7 +43,7 @@ final class StudioLayoutTests: XCTestCase {
         await store.waitUntilLoaded()
         let timeline = try XCTUnwrap(store.timeline)
         try check("sidebar-runs", widths: Self.sidebarWidths, output: output) {
-            TestbenchReplaySidebarView(store: store, fileSystem: fileSystem)
+            StudioRunList(store: store, fileSystem: fileSystem)
         }
         try check("window-run", widths: Self.windowWidths, output: output) {
             RunTimelineView(store: store, timeline: timeline)
@@ -59,7 +59,7 @@ final class StudioLayoutTests: XCTestCase {
         XCTAssertEqual(warnedStore.tapes.map(\.path), [warnedStore.selectedTapePath ?? ""], "the run is the one selected")
         let warnedTimeline = try XCTUnwrap(warnedStore.timeline)
         try check("sidebar-passed-before", widths: Self.sidebarWidths, output: output) {
-            TestbenchReplaySidebarView(store: warnedStore, fileSystem: fileSystem)
+            StudioRunList(store: warnedStore, fileSystem: fileSystem)
         }
         try check("window-passed-before", widths: Self.windowWidths, output: output) {
             RunTimelineView(store: warnedStore, timeline: warnedTimeline)
@@ -148,11 +148,10 @@ final class StudioLayoutTests: XCTestCase {
 
     /// The runs named by the environment, or the fixture run as both.
     private func studioRuns(_ env: [String: String]) throws -> Runs {
-        if let run = env["BURIN_STUDIO_SNAPSHOT_RUN"], let replay = env["BURIN_STUDIO_SNAPSHOT_REPLAY"] {
-            let original = URL(fileURLWithPath: run, isDirectory: true)
-            var project = original
-            while project.lastPathComponent != ".harn-runs", project.path != "/" { project.deleteLastPathComponent() }
-            return Runs(project: project.deletingLastPathComponent(), original: original,
+        if let project = env["BURIN_STUDIO_SNAPSHOT_PROJECT"], let run = env["BURIN_STUDIO_SNAPSHOT_RUN"],
+           let replay = env["BURIN_STUDIO_SNAPSHOT_REPLAY"] {
+            return Runs(project: URL(fileURLWithPath: project, isDirectory: true),
+                        original: URL(fileURLWithPath: run, isDirectory: true),
                         replay: URL(fileURLWithPath: replay, isDirectory: true))
         }
         let root = try scratchRoot()
@@ -160,7 +159,7 @@ final class StudioLayoutTests: XCTestCase {
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent()
             .appendingPathComponent("Fixtures/run-tape-prompt-spans", isDirectory: true)
-        let run = root.appendingPathComponent(".harn-runs/fixture", isDirectory: true)
+        let run = TestbenchTapeDiscovery.folder(projectRoot: root.path).appendingPathComponent("fixture", isDirectory: true)
         try FileManager.default.createDirectory(at: run, withIntermediateDirectories: true)
         for item in ["run.tape", "run.tape.cas"] {
             try FileManager.default.copyItem(at: fixture.appendingPathComponent(item), to: run.appendingPathComponent(item))
@@ -171,7 +170,7 @@ final class StudioLayoutTests: XCTestCase {
     /// A copy of `original` whose result says its check passed before the agent worked.
     private func runWithCheckPassedBefore(_ original: URL) throws -> (project: URL, run: URL) {
         let root = try scratchRoot()
-        let run = root.appendingPathComponent(".harn-runs/passed-before", isDirectory: true)
+        let run = TestbenchTapeDiscovery.folder(projectRoot: root.path).appendingPathComponent("passed-before", isDirectory: true)
         try FileManager.default.createDirectory(at: run.deletingLastPathComponent(), withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: original, to: run)
         let resultURL = run.appendingPathComponent("studio-result.json")

@@ -350,13 +350,6 @@ public enum ConnectorRecoveryRenderer {
         }
     }
 
-    public static func inlineBlockerMessage(from report: HarnConnectStatusReport) -> String? {
-        let blockers = rows(from: report).filter { !$0.isUsable }
-        guard !blockers.isEmpty else { return nil }
-        let preview = blockers.prefix(3).map { "\($0.id): \($0.actionLabel) - \($0.detail)" }
-        return "Service setup: " + preview.joined(separator: " ")
-    }
-
     public static func connectorID(matching requested: String, in report: HarnConnectStatusReport) -> String? {
         connectorID(matching: requested, in: rows(from: report))
     }
@@ -515,42 +508,5 @@ public struct HarnConnectorSetupStep: Decodable, Sendable, Equatable, Identifiab
         case title
         case command
         case body
-    }
-}
-
-public enum ConnectorSetupPlanRenderer {
-    public static func lines(from plan: HarnConnectorSetupPlan) -> [String] {
-        var lines = ["\(plan.service?.name ?? plan.connector): \(plan.installed ? "installed" : "missing install")"]
-        if let description = plan.service?.description, !description.isEmpty {
-            lines.append(description)
-        }
-        if let authType = plan.authType, !authType.isEmpty {
-            lines.append("auth: \(authType)")
-        }
-        if !plan.requiredScopes.isEmpty {
-            lines.append("required scopes: \(plan.requiredScopes.joined(separator: ", "))")
-        }
-        if !plan.requiredSecrets.isEmpty {
-            lines.append("credentials: required")
-        }
-        for source in plan.configurationEnvironment where !source.environmentNames.isEmpty {
-            lines.append(
-                "\(source.field.replacingOccurrences(of: "_", with: " ")) can be read from: "
-                    + source.environmentNames.joined(separator: ", ")
-            )
-        }
-        for step in plan.steps {
-            lines.append("\(step.title)")
-            if plan.launchCommand.isEmpty && !step.command.isEmpty {
-                lines.append("  command: \(step.command.joined(separator: " "))")
-            }
-            if !step.body.isEmpty {
-                lines.append("  \(step.body)")
-            }
-        }
-        if !plan.validationCommand.isEmpty {
-            lines.append("validate: \(plan.validationCommand.joined(separator: " "))")
-        }
-        return lines
     }
 }

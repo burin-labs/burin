@@ -14,6 +14,7 @@ import SwiftUI
 extension NativeCodeEditorView.Coordinator {
     func scrollToLine(_ line: Int, in textView: NSTextView) {
         guard let lineRange = characterRange(forLine: line, in: textView) else { return }
+        openFolds(hiding: line - 1)
         let caret = NSRange(location: lineRange.location, length: 0)
         textView.setSelectedRange(caret)
         textView.scrollRangeToVisible(caret)
@@ -41,19 +42,6 @@ extension NativeCodeEditorView.Coordinator {
         let starts = textView.burinLineStarts
         guard line >= 1, line <= starts.count else { return nil }
         return text.lineRange(for: NSRange(location: starts[line - 1], length: 0))
-    }
-
-    func currentLine(in textView: NSTextView) -> Int {
-        let text = textView.string as NSString
-        let location = textView.selectedRange().location
-        var lineNumber = 1
-        text.enumerateSubstrings(
-            in: NSRange(location: 0, length: min(location, text.length)),
-            options: [.byLines, .substringNotRequired]
-        ) { _, _, _, _ in
-            lineNumber += 1
-        }
-        return lineNumber
     }
 
     @MainActor

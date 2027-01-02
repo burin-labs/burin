@@ -15,7 +15,7 @@ extension L10n {
         static let modelPicker = String(localized: "Agent model picker")
         static let sendSuggestedPromptHint = String(localized: "Send this suggested prompt to the agent")
         static let switchToIDELayoutHint = String(localized: "Switch to IDE layout")
-        static let clearConversationHint = String(localized: "Clear the current agent conversation and open artifacts")
+        static let clearConversationHint = String(localized: "Clear all messages in the current conversation")
         static let suggestionExplainArchitecture = String(localized: "Open the main config files and explain the architecture")
         static let suggestionFixTypeScript = String(localized: "Find and fix any TypeScript errors in the project")
         static let suggestionAddAuthTests = String(localized: "Add comprehensive test coverage for the auth module")
@@ -24,7 +24,6 @@ extension L10n {
         static let ideLayout = String(localized: "IDE")
         static let thinkingEllipsis = String(localized: "Thinking...")
         static let stop = String(localized: "Stop")
-        static let closeAll = String(localized: "Close All")
         /// Heartbeat label once the run has gone quiet, carrying the formatted
         /// quiet age (e.g. "24s" or "2:10"). There is no calm counterpart: while
         /// the agent is active the processing row already says so, and a second
@@ -68,7 +67,6 @@ extension L10n {
         static let deliverNever = String(localized: "Never")
         static let deliverNeverDetail = String(localized: "Kept in the transcript for your own record. The agent will not see it.")
         static let expires = String(localized: "Take it back if unread")
-        static let expiresHelp = String(localized: "Withdraw this note if the agent has not read it within the given number of turns.")
         static func expiresAfter(_ turns: Int) -> String {
             turns == 1 ? String(localized: "after one turn") : String(localized: "after \(turns) turns")
         }
@@ -181,9 +179,12 @@ extension L10n {
         static let captureHypothesis = String(localized: "Capture hypothesis…")
         static let retryFromHere = String(localized: "Retry from here")
         static let copy = String(localized: "Copy")
+        static let notSent = String(localized: "Not sent")
+        static let sendAgain = String(localized: "Retry")
+        static let deletedElsewhere = String(
+            localized: "This chat was deleted in another window or app, so your message wasn't sent. Retry sends it in a new chat."
+        )
         static let rollbackToHere = String(localized: "Rollback to here")
-        static let previousVariant = String(localized: "Previous response variant")
-        static let nextVariant = String(localized: "Next response variant")
         static let collapseThinking = String(localized: "Collapse thinking details")
         static let expandThinking = String(localized: "Expand thinking details")
         /// Read out for a row Burin wrote about the run, so it is not mistaken
@@ -224,7 +225,6 @@ extension L10n {
         static let title = String(localized: "Checkpoints")
         static let empty = String(localized: "No checkpoints yet")
         static let emptyHint = String(localized: "Checkpoints are created before agent edits")
-        static let restorePrompt = String(localized: "Restore?")
         static let yes = String(localized: "Yes")
         static let no = String(localized: "No")
         static let restore = String(localized: "Restore checkpoint")
@@ -241,7 +241,6 @@ extension L10n {
         static let renameChat = String(localized: "Rename chat")
         static let renameChatMenu = String(localized: "Rename chat...")
         static let switchConversation = String(localized: "Switch conversation")
-        static let continueChat = String(localized: "Continue")
         static let configureAPIKey = String(localized: "Configure API key in Settings")
     }
 
@@ -256,8 +255,6 @@ extension L10n {
         static let removeImage = String(localized: "Remove Image")
         static let exportConversation = String(localized: "Export conversation")
         static let clearConversation = String(localized: "Clear conversation")
-        static let chatModelPicker = String(localized: "Chat model picker")
-        static let exportConversationHint = String(localized: "Export the current conversation to a file")
         static let clearConversationHint = String(localized: "Clear all messages in the current conversation")
         static let removeAttachedResourceHint = String(localized: "Remove the attached MCP resource from this message")
         static let localModelCost = String(localized: "Free/local")
@@ -272,16 +269,13 @@ extension L10n {
         static let selectModel = String(localized: "Select AI Model")
         static let continueWhereLeftOff = String(localized: "Continue where you left off.")
         static let mcpResourceAttached = String(localized: "MCP Resource attached")
-        static let clearCompleted = String(localized: "Clear completed")
         static let placeholderNoFolder = String(localized: "Describe what you'd like to build…")
         static let newProjectFailed = String(localized: "Could not create the new project folder")
         static let placeholderNoKey = String(localized: "Configure API key in Settings...")
         static let placeholderAgent = String(localized: "Ask the agent to edit your code... (@ to attach files)")
-        static let placeholderResearch = String(localized: "Ask the agent to investigate your code...")
         static let placeholderPlan = String(localized: "Describe what you want to plan...")
         static let placeholderArchitect = String(localized: "Describe a design question or system to architect...")
         static let placeholderAsk = String(localized: "Ask a question about your code...")
-        static let autoModel = String(localized: "Auto (picks best model)")
         static let ollamaNotRunning = String(localized: "Ollama is not running. Install from ollama.com or run `ollama serve` in a terminal.")
         static let llamaServerNotRunning = String(
             localized: "The local llama-server is not running. Start it, or choose a different model."
@@ -338,11 +332,7 @@ extension L10n {
         static func sendMessage(_ hint: String) -> String {
             String(localized: "Send Message (\(hint))")
         }
-        static func resumeChat(_ title: String) -> String {
-            String(localized: "Resume: \(title)")
-        }
         static let pairProgram = String(localized: "Pair program")
-        static let pairProgramHint = String(localized: "Edit files yourself with AI guidance and review")
         static func tokenCount(_ count: String) -> String { String(localized: "\(count) tokens") }
         static func contextWindow(_ count: String) -> String { String(localized: "\(count) window") }
     }

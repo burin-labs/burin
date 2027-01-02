@@ -56,57 +56,6 @@ pub(super) fn string_path<'a>(value: &'a Value, path: &[&str]) -> Option<&'a str
     cursor.as_str().filter(|text| !text.is_empty())
 }
 
-pub(super) fn f64_path(value: &Value, path: &[&str]) -> Option<f64> {
-    let mut cursor = value;
-    for key in path {
-        cursor = cursor.get(*key)?;
-    }
-    cursor.as_f64().filter(|number| number.is_finite())
-}
-
-pub(super) fn u64_path(value: &Value, path: &[&str]) -> Option<u64> {
-    let mut cursor = value;
-    for key in path {
-        cursor = cursor.get(*key)?;
-    }
-    cursor.as_u64()
-}
-
-pub(super) fn escalation_receipt_notice(receipt: &Value) -> String {
-    let provider = string_path(receipt, &["to_model", "provider"]);
-    let model = string_path(receipt, &["to_model", "model"]);
-    let target = match (provider, model) {
-        (Some(provider), Some(model)) => format!("{provider}/{model}"),
-        (Some(provider), None) => provider.to_string(),
-        (None, Some(model)) => model.to_string(),
-        (None, None) => "the configured smart model".to_string(),
-    };
-    let failures = u64_path(receipt, &["verify_failures_before"])
-        .or_else(|| u64_path(receipt, &["consecutive_failed_verifications"]))
-        .unwrap_or(0);
-    let plural = if failures == 1 { "" } else { "s" };
-    let mut message = format!(
-        "Escalated verification repair to {target} after {failures} failed verify run{plural}."
-    );
-    if let Some(turns) = u64_path(receipt, &["turns_before_escalation"]) {
-        if turns > 0 {
-            let turn_plural = if turns == 1 { "" } else { "s" };
-            message.push_str(&format!(" Stayed cheap for {turns} turn{turn_plural}."));
-        }
-    }
-    // Positive savings is the moat-proving headline; a present-but-zero/negative
-    // figure (or no counterfactual at all) falls back to the actual session cost
-    // rather than asserting a non-existent saving.
-    let positive_savings =
-        f64_path(receipt, &["cost", "dollars_saved_usd"]).filter(|saved| *saved > 0.0);
-    if let Some(saved) = positive_savings {
-        message.push_str(&format!(" Estimated savings vs all-frontier: ${saved:.4}."));
-    } else if let Some(actual) = f64_path(receipt, &["cost", "actual_cost_usd"]) {
-        message.push_str(&format!(" Session cost so far: ${actual:.4}."));
-    }
-    message
-}
-
 pub(super) fn stance_transition_notice(
     phase: &str,
     escape_tool: &str,
@@ -276,66 +225,8 @@ pub(super) fn guidance_resolution_notice(loaded: usize, omitted: usize) -> Strin
 }
 
 #[cfg(test)]
-mod escalation_notice_tests {
-    use super::{escalation_receipt_notice, failed_turn_edit_recovery_notice};
-    use serde_json::json;
-
-    #[test]
-    fn renders_target_failures_turns_and_savings() {
-        let receipt = json!({
-            "schema": "burin.escalation_receipt.v1",
-            "to_model": { "provider": "anthropic", "model": "claude-opus-4-8" },
-            "verify_failures_before": 3,
-            "turns_before_escalation": 7,
-            "cost": { "actual_cost_usd": 0.04, "dollars_saved_usd": 0.67 },
-        });
-        let notice = escalation_receipt_notice(&receipt);
-        assert_eq!(
-            notice,
-            concat!(
-                "Escalated verification repair to anthropic/claude-opus-4-8 ",
-                "after 3 failed verify runs. Stayed cheap for 7 turns. ",
-                "Estimated savings vs all-frontier: $0.6700."
-            )
-        );
-    }
-
-    #[test]
-    fn singular_run_and_turn_grammar() {
-        let receipt = json!({
-            "to_model": { "provider": "anthropic", "model": "claude-opus-4-8" },
-            "verify_failures_before": 1,
-            "turns_before_escalation": 1,
-            "cost": { "actual_cost_usd": 0.02 },
-        });
-        let notice = escalation_receipt_notice(&receipt);
-        assert_eq!(
-            notice,
-            concat!(
-                "Escalated verification repair to anthropic/claude-opus-4-8 ",
-                "after 1 failed verify run. Stayed cheap for 1 turn. ",
-                "Session cost so far: $0.0200."
-            )
-        );
-    }
-
-    #[test]
-    fn omits_zero_turns_and_zero_savings() {
-        let receipt = json!({
-            "to_model": { "model": "claude-opus-4-8" },
-            "verify_failures_before": 2,
-            "turns_before_escalation": 0,
-            "cost": { "dollars_saved_usd": 0.0, "actual_cost_usd": 0.03 },
-        });
-        let notice = escalation_receipt_notice(&receipt);
-        assert_eq!(
-            notice,
-            concat!(
-                "Escalated verification repair to claude-opus-4-8 ",
-                "after 2 failed verify runs. Session cost so far: $0.0300."
-            )
-        );
-    }
+mod edit_recovery_notice_tests {
+    use super::failed_turn_edit_recovery_notice;
 
     #[test]
     fn failed_edit_recovery_is_honest_without_a_git_checkpoint() {

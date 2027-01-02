@@ -270,7 +270,7 @@ extension HarnHostServer {
         }
         let path = persistJSON(
             bundleValue,
-            into: workflowDirectory(projectRoot: projectRoot, prNumber: prNumber),
+            into: workflowDirectory(prNumber: prNumber),
             filename: "bundle.json",
             projectRoot: projectRoot
         )
@@ -286,16 +286,15 @@ extension HarnHostServer {
         }
         let path = persistJSON(
             reportValue,
-            into: workflowDirectory(projectRoot: projectRoot, prNumber: prNumber),
+            into: workflowDirectory(prNumber: prNumber),
             filename: "report.json",
             projectRoot: projectRoot
         )
         return .string(path)
     }
 
-    private func workflowDirectory(projectRoot: String, prNumber: Int) -> String {
-        (projectRoot as NSString)
-            .appendingPathComponent(".burin/workflows/pr-monitor/pr-\(prNumber)")
+    private func workflowDirectory(prNumber: Int) -> String {
+        ".burin/workflows/pr-monitor/pr-\(prNumber)"
     }
 
     private func persistJSON(
@@ -305,19 +304,14 @@ extension HarnHostServer {
         projectRoot: String
     ) -> String {
         do {
-            try BurinGitignoreManager.ensureProjectBurinDirectory(projectRoot: projectRoot)
-            try FileManager.default.createDirectory(
-                atPath: directory,
-                withIntermediateDirectories: true
-            )
-            let path = (directory as NSString).appendingPathComponent(filename)
             let raw = ACPValueJSONBridge.jsonObject(of: value) ?? [:]
             let data = try JSONSerialization.data(
                 withJSONObject: raw,
                 options: [.prettyPrinted, .sortedKeys]
             )
-            try data.write(to: URL(fileURLWithPath: path), options: .atomic)
-            return path
+            let path = "\(directory)/\(filename)"
+            try ProjectHousekeeping.write(data, to: path, in: projectRoot)
+            return (projectRoot as NSString).appendingPathComponent(path)
         } catch {
             return ""
         }
@@ -431,18 +425,7 @@ extension HarnHostServer {
                 .trimmingCharacters(in: .whitespacesAndNewlines) else {
             return .string("")
         }
-        if remote.hasPrefix("git@github.com:") {
-            let stripped = String(remote.dropFirst("git@github.com:".count))
-                .replacingOccurrences(of: ".git", with: "")
-            return .string(stripped)
-        }
-        guard let url = URL(string: remote), url.host == "github.com" else {
-            return .string("")
-        }
-        let path = url.path
-            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            .replacingOccurrences(of: ".git", with: "")
-        return .string(path)
+        return .string(GitHubRemote.repository(ofAddress: remote) ?? "")
     }
 
     private func handlePRMonitorScheduleISO(params: ACPValue) -> ACPValue {
@@ -463,6 +446,13 @@ extension HarnHostServer {
             "shadow": { params in await self.handleWorkflowShadow(params: params) },
             "patch": { params in self.handleWorkflowPatch(params: params) }
         ]
+    }
+
+    /// A workflow runs for the folder it names, on behalf of this session's.
+    private func requireTrustedFolders(_ projectRoot: String) throws {
+        for folder in Set([projectRoot, environment.projectRoot]) {
+            try WorkspaceTrustStore.shared.requireProjectPrograms(in: folder)
+        }
     }
 
     private func handleWorkflowList(params: ACPValue) -> ACPValue {
@@ -489,6 +479,7 @@ extension HarnHostServer {
         let path = object["path"]?.stringValue ?? ""
         let projectRoot = object["project_root"]?.stringValue ?? environment.projectRoot
         do {
+            try requireTrustedFolders(projectRoot)
             let preview = try HarnWorkflowPreviewRunner().previewBundle(
                 at: path,
                 projectRoot: projectRoot
@@ -522,6 +513,7 @@ extension HarnHostServer {
         let directory = object["directory"]?.stringValue ?? ""
         let projectRoot = object["project_root"]?.stringValue ?? environment.projectRoot
         do {
+            try requireTrustedFolders(projectRoot)
             let record = try BurinWorkflowProposalImporter.read(
                 directory: directory,
                 projectRoot: projectRoot
@@ -552,6 +544,7 @@ extension HarnHostServer {
             ? Self.defaultReceiptPath(projectRoot: projectRoot, bundlePath: path)
             : receiptOut
         do {
+            try requireTrustedFolders(projectRoot)
             let result = try HarnWorkflowRunReceiptRunner().runBundle(
                 at: path,
                 projectRoot: projectRoot,
@@ -594,6 +587,7 @@ extension HarnHostServer {
         let artifactRoot = object["artifact_root"]?.stringValue ?? ""
         let runner = CrystallizationShadowRunner()
         do {
+            try requireTrustedFolders(projectRoot)
             let formatter = ISO8601DateFormatter()
             formatter.formatOptions = [.withInternetDateTime]
             let stamp = formatter.string(from: Date())
@@ -660,6 +654,7 @@ extension HarnHostServer {
         let reason = object["reason"]?.stringValue ?? ""
         let driver = BurinWorkflowProposalDriver()
         do {
+            try requireTrustedFolders(projectRoot)
             let record = try BurinWorkflowProposalImporter.read(
                 directory: directory,
                 projectRoot: projectRoot
@@ -770,9 +765,11 @@ enum PRMonitorHostShell {
 
     static func runShell(_ command: String, currentDirectory: String) async -> Result {
         #if os(Windows)
-        return await run(executable: "cmd.exe", arguments: ["/C", command], currentDirectory: currentDirectory)
+        return await run(executable: "cmd.exe", arguments: ["/C", command], currentDirectory: currentDirectory, fromProject: currentDirectory)
         #else
-        return await run(executable: "/bin/sh", arguments: ["-lc", command], currentDirectory: currentDirectory)
+        return await run(
+            executable: "/bin/sh", arguments: ["-lc", command], currentDirectory: currentDirectory, fromProject: currentDirectory
+        )
         #endif
     }
 
@@ -791,10 +788,16 @@ enum PRMonitorHostShell {
     }
 
     static func run(
-        executable: String, arguments: [String], currentDirectory: String, environment: [String: String]? = nil
+        executable: String, arguments: [String], currentDirectory: String, environment: [String: String]? = nil,
+        fromProject folder: String? = nil
     ) async -> Result {
-        await withCheckedContinuation { continuation in
+        let isWanted = HostRequest.isWanted
+        return await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
+                if isWanted?() == false {
+                    continuation.resume(returning: Result(exitCode: 1, output: HostRequest.stopped))
+                    return
+                }
                 #if os(Windows)
                 let resolvedExecutable = executable
                 let resolvedArguments = arguments
@@ -809,7 +812,8 @@ enum PRMonitorHostShell {
                         currentDirectory: currentDirectory,
                         environment: environment,
                         timeout: nil,
-                        standardInput: .inherit
+                        standardInput: .inherit,
+                        fromProject: folder
                     )
                     let output = [
                         result.stdout,

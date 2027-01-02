@@ -136,6 +136,20 @@ final class GitServiceWorktreeParsingTests: XCTestCase {
         XCTAssertNil(ctx.mainRepoPath)
     }
 
+    func testASubmoduleIsNotAWorktree() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("submodule-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        // As git writes them: in a repository, and in one of its worktrees.
+        for place in ["../.git/modules/library", "../../main/.git/worktrees/feature/modules/library"] {
+            try Data("gitdir: \(place)\n".utf8).write(to: directory.appendingPathComponent(".git"))
+            let found = await GitService().detectWorktreeContext(at: directory.path)
+            XCTAssertFalse(found.isWorktree, place)
+            XCTAssertNil(found.mainRepoPath, place)
+        }
+    }
+
     func testDetectWorktreeContextLinkedWorktree() async {
         // Simulate a linked worktree: .git is a file pointing to main repo
         let tmpDir = NSTemporaryDirectory() + "burin-test-\(UUID().uuidString)"
@@ -528,11 +542,25 @@ final class WorktreeLifecycleRunnerTests: XCTestCase {
         sourceRoot = tmpDir + "/source"
         try? FileManager.default.createDirectory(atPath: projectRoot, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(atPath: sourceRoot, withIntermediateDirectories: true)
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: projectRoot)
     }
 
     override func tearDown() {
+        WorkspaceTrustStore.shared.forget(projectRoot: projectRoot)
         try? FileManager.default.removeItem(atPath: tmpDir)
         super.tearDown()
+    }
+
+    /// As when the folder loses its trust after `run` has looked.
+    func testACommandEndsWithTheTrustOfItsFolder() throws {
+        WorkspaceTrustStore.shared.setTrustLevel(.untrusted, forProjectRoot: projectRoot)
+        let wait = WorktreeLifecycleCommand(id: "wait", label: "Wait", command: "sleep 20", timeoutSeconds: 20)
+        try WorktreeLifecyclePlanStore.write(WorktreeLifecyclePlan(setupCommands: [wait, wait]), projectRoot: projectRoot)
+
+        let result = WorktreeLifecycleRunner.runBlocking(phase: .setup, projectRoot: projectRoot)
+
+        XCTAssertEqual(result.receipts.map(\.output), [ProjectPrograms.needsTrustMessage])
+        XCTAssertLessThan(result.receipts.first?.durationSeconds ?? 20, 10)
     }
 
     func testRunnerExecutesSetupWithWorktreeEnvironment() throws {

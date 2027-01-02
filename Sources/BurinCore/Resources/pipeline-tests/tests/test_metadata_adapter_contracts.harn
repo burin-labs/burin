@@ -1,22 +1,14 @@
 import { with_scenario } from "std/testing"
 import { derived_build_commands, derived_test_commands } from "../../pipelines/lib/host/adapter"
 import {
-  ContextDigestArtifact,
   MetadataDirectoryContract,
   MetadataInspectResult,
   MetadataNamespaceContract,
-  context_digest_manifest_from_value,
   host_metadata_directory_contract,
   host_metadata_inspect,
   host_metadata_namespace_contract,
 } from "../../pipelines/lib/host/metadata"
-import {
-  ProjectStateSnapshot,
-  ScanProjectFacts,
-  project_state_from_value,
-  project_topology_from_value,
-  scan_result_from_value,
-} from "../../pipelines/lib/types/host-adapter"
+import { ScanProjectFacts, scan_result_from_value } from "../../pipelines/lib/types/host-adapter"
 
 pipeline test_derived_command_projections_are_keyed_maps(harness: Harness) {
   assert(type_of(derived_test_commands(harness)) == "dict", "test commands remain keyed by runner")
@@ -124,27 +116,6 @@ pipeline test_metadata_contracts_normalize_one_host_inspection(harness: Harness)
   )
 }
 
-pipeline test_context_digest_artifact_preserves_independently_versioned_raw_fields() {
-  const manifest = context_digest_manifest_from_value(
-    {
-      version: 1,
-      artifacts: [
-        {
-          id: "swift-test",
-          file: "swift-test.md",
-          freshness: "fresh",
-          producer_extension: {rank: 7},
-        },
-      ],
-    },
-  )
-  const artifact: ContextDigestArtifact? = manifest?.artifacts?.[0]
-  assert(
-    artifact?.raw?.["producer_extension"]?.rank == 7,
-    "ContextDigestArtifact.raw must preserve producer-owned extension fields",
-  )
-}
-
 pipeline test_metadata_contracts_fail_closed_for_crossed_host_fields(harness: Harness) {
   with_scenario(
     harness,
@@ -178,7 +149,7 @@ pipeline test_metadata_contracts_fail_closed_for_crossed_host_fields(harness: Ha
   )
 }
 
-pipeline test_scan_topology_and_snapshot_normalizers_reject_or_project_raw_payloads() {
+pipeline test_scan_and_topology_normalizers_reject_or_project_raw_payloads() {
   const scan = scan_result_from_value(
     {
       project: {
@@ -209,36 +180,4 @@ pipeline test_scan_topology_and_snapshot_normalizers_reject_or_project_raw_paylo
     !scan_result_from_value({project: {totalFiles: 1}, files: [{relativePath: 7}]}),
     "a malformed top-level file row must fail the complete scan artifact",
   )
-  const topology = project_topology_from_value(
-    {
-      workspace_roots: [".", 7],
-      active_roots: ["packages/app"],
-      projects: [
-        {path: "packages/app", marker_language: "typescript", projectMarker: "package.json"},
-      ],
-    },
-  )
-  assert(topology.workspace_roots == ["."], "topology must discard non-string roots")
-  assert(
-    topology.projects[0]?.marker_language == "typescript",
-    "topology marker language normalizes once",
-  )
-  const snapshot: ProjectStateSnapshot = project_state_from_value(
-    {
-      project_root: "/workspace",
-      scan: {repoMap: "lib/example.harn", langSummary: "Harn", overview: "3 files"},
-      topology: {projects: [{path: ".", marker_language: "harn"}]},
-      test_commands: {unit: "pnpm test"},
-    },
-  )
-  assert(
-    snapshot.scan.repo_map == "lib/example.harn",
-    "snapshot consumers receive direct scan fields",
-  )
-  assert(
-    snapshot.topology.projects[0]?.path == ".",
-    "snapshot consumers receive direct topology fields",
-  )
-  assert(snapshot.test_commands["unit"] == "pnpm test", "snapshot test_commands stay keyed")
-  assert(len(keys(snapshot.build_commands)) == 0, "snapshot build_commands normalize once")
 }

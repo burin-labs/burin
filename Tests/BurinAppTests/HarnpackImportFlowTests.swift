@@ -117,6 +117,27 @@ final class HarnpackImportFlowTests: XCTestCase {
         XCTAssertFalse(trustStore.isUnsignedAllowed(bundleId: "other-bundle"))
     }
 
+    func testThePackAndTheOpenFolderAreBothAskedAbout() throws {
+        func run(
+            preview: HarnpackImportFlow.PreviewProvider?, _ provider: HarnpackImportFlow.RunProvider?
+        ) throws -> String {
+            let outcome = try HarnpackImportFlow.execute(
+                bundlePath: "missing.harnpack", projectRoot: tempDir.path, trustStore: makeStore(),
+                previewProvider: preview, runProvider: provider, askForTrust: { _ in .allowOnce }
+            )
+            guard case .cancelled(let reason) = outcome else { return "ran" }
+            return reason
+        }
+        let needsTrust = "Trust this folder to run its code."
+        let preview: HarnpackImportFlow.PreviewProvider = { _, _ in Self.makePreview() }
+        XCTAssertTrue(try run(preview: nil, nil).contains(needsTrust))
+        XCTAssertTrue(try run(preview: preview, nil).contains(needsTrust), "allowing the pack does not trust the folder")
+
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: tempDir.path)
+        XCTAssertFalse(try run(preview: nil, nil).contains(needsTrust))
+        XCTAssertFalse(try run(preview: preview, nil).contains(needsTrust))
+    }
+
     func testUnsignedDenyAbortsAndDoesNotPersistOverride() throws {
         let trustStore = makeStore()
         let outcome = try HarnpackImportFlow.execute(
@@ -209,7 +230,8 @@ final class HarnpackImportFlowTests: XCTestCase {
         let release = Self.makeReceipt(bundleId: "receipt-bundle", workflowId: "workflow-fixture")
         let receiptPath = "/tmp/r.json"
         let body = HarnpackReleaseAlert.renderBody(release: release, savedTo: receiptPath)
-        XCTAssertTrue(body.contains(release.status))
+        XCTAssertTrue(body.contains(String(localized: "The steps in this pack were not run.")))
+        XCTAssertFalse(body.contains(release.status), "the receipt says completed, but no step ran")
         XCTAssertTrue(body.contains(release.bundleId))
         XCTAssertTrue(body.contains(release.workflowId))
         XCTAssertTrue(body.contains(release.graphDigest))

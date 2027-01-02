@@ -108,15 +108,13 @@ impl PresenceKeeper {
 /// Answer any `intent_query` a peer addressed to me.
 ///
 /// The querier asks whether I still need some contended paths and waits a bounded
-/// ~2000ms. Nothing answered before bc#6497 — `respond_to_intent_queries` had no
-/// call site on the product path — so every handshake burned its full budget and
-/// returned "timeout", measured as 2038-2111ms of dead pre-turn latency per armed
-/// run against 0ms with the flag off.
+/// ~2000ms. This is the only responder: without it every handshake burns its full
+/// budget and returns "timeout", measured as 2038-2111ms of dead pre-turn latency
+/// per armed run against 0ms with the flag off.
 ///
 /// Answering here rather than in the pipeline uses better data: my lease's own
-/// `hotPaths`. The Harn turn-boundary responder passed an EMPTY set, which means
-/// "could touch anything" and therefore always answered "keep" regardless of what
-/// was asked.
+/// `hotPaths`. An EMPTY set means "could touch anything" and would always answer
+/// "keep" regardless of what was asked.
 ///
 /// Note what this does and does not buy. It makes the answer honest and prompt,
 /// but it rarely converts a pivot into a proceed: hot paths are seeded once from

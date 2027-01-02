@@ -30,11 +30,13 @@ pub(super) fn run_retention(project_root: &str, args: &SessionsArgs) -> Result<V
 }
 
 /// `sessions sweep`: apply the configured window now and report the receipt.
-pub(super) fn run_sweep(project_root: &str) -> Result<Value> {
-    let receipt = history_retention::sweep_project(
+/// `--keep` names chats that someone has open.
+pub(super) fn run_sweep(project_root: &str, args: &SessionsArgs) -> Result<Value> {
+    let receipt = history_retention::sweep_project_keeping(
         project_root,
         &history_retention::load(),
         SystemTime::now(),
+        &args.keep,
     );
     Ok(receipt_value(receipt))
 }
@@ -46,7 +48,7 @@ pub(super) fn run_clear(project_root: &str, args: &SessionsArgs) -> Result<Value
         return Err(usage_err(&burin_tui_util::localized_format!(
             "sessions clear removes every saved session in this project, along with {}. It cannot be undone. {} {} Re-run with --yes to confirm.",
             history_retention::cleared_with_sessions(),
-            history_retention::clear_reaches_open_conversations(),
+            history_retention::clear_reaches_open_conversations(project_root),
             history_retention::clear_keeps_checkpoints()
         )));
     }
@@ -89,7 +91,7 @@ mod tests {
             "pasted text",
             "refused edits",
             "Checkpoints stay",
-            "open in another window",
+            "open in another terminal window",
         ] {
             assert!(err.to_string().contains(named), "{named}: {err}");
         }

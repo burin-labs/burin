@@ -17,10 +17,7 @@ import {
   verify_observable_opportunity_status,
 } from "../verify-observable-registry"
 import { turn_wrote_production_source } from "./feedback-frame-and-symbol-grounding"
-import {
-  VERIFY_FAILURE_ESCALATION_ATTEMPTS,
-  completion_gate_resolve_scoped_project_verify_command,
-} from "./gate-budgets"
+import { completion_gate_resolve_scoped_project_verify_command } from "./gate-budgets"
 import {
   completion_gate_command_matches_oracle,
   host_run_first_failing_clause,
@@ -381,11 +378,7 @@ pub fn completion_gate_status(
   consecutive_failed_verifications: int,
   feedback: any = nil,
   declared_verify_command: string = "",
-  verify_streak_source: string = "model_verify",
 ) -> dict {
-  const escalation_recommended = !ok
-    && failed_after_last_write
-    && consecutive_failed_verifications >= VERIFY_FAILURE_ESCALATION_ATTEMPTS
   return {
     protocol_refusal: nil,
     ok: ok,
@@ -395,17 +388,6 @@ pub fn completion_gate_status(
     failed_after_last_write: failed_after_last_write,
     consecutive_failed_verifications: consecutive_failed_verifications,
     declared_verify_command: declared_verify_command,
-    escalation_threshold: VERIFY_FAILURE_ESCALATION_ATTEMPTS,
-    escalation_recommended: escalation_recommended,
-    escalation_reason: if escalation_recommended {
-      "verify_failed_after_write_threshold"
-    } else {
-      nil
-    },
-    // Provenance of the escalation streak so a fired escalation self-describes
-    // whether the failing verifies were model-initiated or harness-run
-    // (bc#3161 Gap 1). Carried through to the escalation receipt.
-    verify_streak_source: verify_streak_source,
     feedback: feedback,
   }
 }

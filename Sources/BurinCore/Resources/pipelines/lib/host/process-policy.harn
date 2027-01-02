@@ -78,27 +78,30 @@ fn process_environment_map(value: unknown) -> dict<string, string> {
 pub const GIT_READ_ONLY_VARIABLE: string = "BURIN_GIT_READ_ONLY"
 
 /**
- * The request without those limits, for a folder the person trusted after this
- * runtime started. The next message starts one that never had them.
+ * The environment of a request without those limits, for a folder the person
+ * trusted after this runtime started. The next message starts one that never
+ * had them.
  */
-pub fn without_git_read_only_limits(params: dict, inherited_settings: string) -> dict {
+pub fn without_git_read_only_limits(
+  params: dict,
+  inherited_settings: string,
+) -> {env_remove: list<string>, env: dict<string, string>} {
   const settings = if inherited_settings == "0" {
     {}
   } else {
     {GIT_CONFIG_COUNT: inherited_settings}
   }
-  return params
-    + {
-      env_remove: process_environment_remove(params?.env_remove)
-        + [
-          "GIT_CONFIG_COUNT",
-          "GIT_OPTIONAL_LOCKS",
-          "GIT_NO_LAZY_FETCH",
-          "GIT_ALLOW_PROTOCOL",
-          GIT_READ_ONLY_VARIABLE,
-        ],
-      env: settings + process_environment_map(params?.env),
-    }
+  return {
+    env_remove: process_environment_remove(params?.env_remove)
+      + [
+        "GIT_CONFIG_COUNT",
+        "GIT_OPTIONAL_LOCKS",
+        "GIT_NO_LAZY_FETCH",
+        "GIT_ALLOW_PROTOCOL",
+        GIT_READ_ONLY_VARIABLE,
+      ],
+    env: settings + process_environment_map(params?.env),
+  }
 }
 
 /** Environment fields shared by every Burin child-process request. */
