@@ -79,10 +79,11 @@ fn release() {
     HELD.with(|held| held.set(false));
 }
 
-/// The empty configuration every test-spawned `git` reads instead of the
-/// developer's own.
+/// The configuration every test-spawned `git` reads instead of the developer's
+/// own. It holds one setting: a commit otherwise starts Git's own clean-up in
+/// the background, which writes below `.git` while a test compares files.
 ///
-/// Created once per process and left behind, because it is a zero-byte file in
+/// Created once per process and left behind, because it is a tiny file in
 /// the OS temporary directory and removing it would race a `git` that has
 /// already been handed the path.
 static ISOLATED_GIT_CONFIG: OnceLock<PathBuf> = OnceLock::new();
@@ -91,7 +92,8 @@ fn isolated_git_config() -> &'static Path {
     ISOLATED_GIT_CONFIG.get_or_init(|| {
         let path =
             std::env::temp_dir().join(format!("burin-test-git-config-{}", std::process::id()));
-        std::fs::write(&path, "").expect("write the isolated git configuration");
+        std::fs::write(&path, "[maintenance]\n\tauto = false\n")
+            .expect("write the isolated git configuration");
         path
     })
 }
