@@ -102,6 +102,35 @@ final class SeveralCaretsTests: XCTestCase {
         }
     }
 
+    func testReturnKeepsTheIndent() throws {
+        for (file, text, expected, caret) in [
+            ("a.swift", "    let a = 1|", "    let a = 1\n    |", "keeps it"),
+            ("a.swift", "  if a {|\n    b\n  }\n", "  if a {\n    |\n    b\n  }\n", "a step further"),
+            ("a.swift", "  f {|}\n    b\n", "  f {\n    |\n  }\n    b\n", "between a pair"),
+            ("a.go", "\tif a {|}\n\t\tb\n", "\tif a {\n\t\t|\n\t}\n\t\tb\n", "with tabs"),
+            ("a.py", "  if a:|\n    b\n", "  if a:\n    |\n    b\n", "Python"),
+            ("a.swift", "  case a:|\n    b\n", "  case a:\n  |\n    b\n", "not Python"),
+            ("a.txt", "  one (|)", "  one (\n  |)", "plain text"),
+            ("a.md", "  - one:|", "  - one:\n  |", "Markdown"),
+            ("a.swift", "ab  |cd\n", "ab  \n|cd\n", "no indent")
+        ] {
+            try open(text.replacingOccurrences(of: "|", with: ""), file: file)
+            textView.setSelectedRange(NSRange(location: (text as NSString).range(of: "|").location, length: 0))
+            let before = textView.string
+            textView.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+            XCTAssertEqual(textView.string, expected.replacingOccurrences(of: "|", with: ""), caret)
+            XCTAssertEqual(carets, [(expected as NSString).range(of: "|").location], caret)
+            textView.undo(nil)
+            XCTAssertEqual(textView.string, before, "one step, \(caret)")
+        }
+
+        try open("  a {}\n  b {}\n    c\n", file: "a.swift")
+        textView.setBurinSelectedRanges([NSRange(location: 5, length: 0), NSRange(location: 12, length: 0)])
+        textView.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        type("xy")
+        XCTAssertEqual(textView.string, "  a {\n    xy\n  }\n  b {\n    xy\n  }\n    c\n")
+    }
+
     /// What works at one place only goes back to one caret first.
     func testOtherCommandsChangeOnlyThePlaceThatStaysInUse() throws {
         for (name, command, expected) in [
@@ -206,10 +235,10 @@ final class SeveralCaretsTests: XCTestCase {
         XCTAssertEqual(textView.editorCoordinator?.perform(action, in: textView), true)
     }
 
-    private func open(_ text: String) throws {
+    private func open(_ text: String, file: String = "carets.txt") throws {
         document?.stopWatching()
         window?.close()
-        document = DocumentModel(filePath: "/nonexistent/carets.txt")
+        document = DocumentModel(filePath: "/nonexistent/" + file)
         document.change(to: text, basedOn: document.content)
         hosting = NSHostingView(rootView: NativeCodeEditorView(
             text: .constant(text),
@@ -218,6 +247,7 @@ final class SeveralCaretsTests: XCTestCase {
             textColor: .labelColor,
             backgroundColor: .textBackgroundColor,
             language: "txt",
+            filePath: document.filePath,
             diagnostics: [],
             foldRanges: [],
             foldedLines: [],
