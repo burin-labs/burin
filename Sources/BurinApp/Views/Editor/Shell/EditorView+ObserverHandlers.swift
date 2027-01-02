@@ -154,9 +154,6 @@ extension EditorView {
     }
 
     func handleContentAppear() async {
-        LocalAgentConversationAttachCoordinator.shared.register(conversation: conversation) {
-            showLLMPanel = true
-        }
         await configureConversation()
         configuredConversationRoot = fileSystem.workspace?.primary.path
         applyAutomationBootstrapIfNeeded()
