@@ -26,6 +26,8 @@ extension ConversationManager {
         let ownerRoot = projectRoot
         let ownerDraft = draftConversationID
         let ownerGeneration = executionGeneration
+        let ownerTools = toolExecutor
+        defer { reviewLeftovers(of: ownerTools, in: ownerRoot, chat: ownerDraft) }
         @MainActor func ownsTurn(requiresOriginalRoot: Bool = true) -> Bool {
             !Task.isCancelled && ownerDraft == draftConversationID && ownerGeneration == executionGeneration
                 && (!requiresOriginalRoot || ownerRoot == projectRoot)

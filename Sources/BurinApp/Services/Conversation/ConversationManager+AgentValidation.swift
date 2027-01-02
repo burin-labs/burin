@@ -15,13 +15,28 @@ extension ConversationManager {
         appendActivitySummaryIfNeeded()
         generateConversationTitle()
         let (changes, others) = toolExecutor?.takeChanges() ?? ([], [])
-        let otherPaths = others.map { ReviewedFile.shown(fullPath($0), by: .assistant(roots: editableRoots)) }
         let files = changes.perFile()
         if !files.isEmpty { (lastEditBatch, undoneEditBatch) = (files, []) }
+        let otherPaths = addToReview(files, others: others, by: editableRoots, in: projectRoot)
         showChangeSummary(files, otherPaths: otherPaths)
+        if PendingEditsManager.shared.diffReviewStyle == .modal, !files.isEmpty { showDiffReview = true }
         recordRunUsage()
         notifyEditorsOfChanges(changes.map(\.path), otherPaths: others)
         notifyAgentTurnCompleted()
+    }
+
+    /// What a run that ended early had already changed. By now the pane may show
+    /// another chat or project, which these changes don't belong to.
+    func reviewLeftovers(of tools: ToolExecutor?, in root: String, chat: UUID) {
+        guard let tools else { return }
+        let (changes, others) = tools.takeChanges()
+        guard !changes.isEmpty || !others.isEmpty else { return }
+        let files = changes.perFile()
+        _ = addToReview(files, others: others, by: tools.writableRoots, in: root)
+        reloadEditors((changes.map(\.path) + others).map { fullPath($0, in: root) })
+        guard !files.isEmpty, chat == draftConversationID, root == projectRoot else { return }
+        (lastEditBatch, undoneEditBatch) = (files, [])
+        if PendingEditsManager.shared.diffReviewStyle == .modal { showDiffReview = true }
     }
 
     private func appendActivitySummaryIfNeeded() {
@@ -173,14 +188,26 @@ extension ConversationManager {
         chatHistory.applyDerivedTitle(id: convId, title: title)
     }
 
-    private func showChangeSummary(_ files: [ChangedFile], otherPaths: [String]) {
+    /// Feed every applied edit into the single review model. The unified
+    /// review surface (modal sheet, status-bar entry, in-editor banner) all
+    /// read this one queue; there is no parallel per-file review state. The
+    /// default style keeps edits, so they enter already accepted.
+    private func addToReview(_ files: [ChangedFile], others: [String], by roots: [String], in root: String) -> [String] {
         let review = PendingEditsManager.shared
-        let holds = review.diffReviewStyle.holdsEditsForReview
+        let writer = ProjectFile.Writer.assistant(roots: roots)
         // Drop any already-resolved edits from earlier turns so this turn's
         // review starts clean (the sheet also clears on dismiss).
         review.clearResolved()
-        review.otherPaths = otherPaths
+        review.otherPaths = others.map { ReviewedFile.shown(fullPath($0, in: root), by: writer) }
+        for change in files {
+            let edit = PendingEdit(filePath: fullPath(change.path, in: root), change: change, writer: writer)
+            review.add(edit, kept: !review.diffReviewStyle.holdsEditsForReview)
+        }
+        return review.otherPaths
+    }
 
+    private func showChangeSummary(_ files: [ChangedFile], otherPaths: [String]) {
+        let holds = PendingEditsManager.shared.diffReviewStyle.holdsEditsForReview
         if !files.isEmpty {
             let lines = files.map { "  \($0.path) [\($0.toolName)] — \($0.summary)\n" }.joined()
             tree.append(entry: ChatEntry(
@@ -199,19 +226,6 @@ extension ConversationManager {
             entry.origin = .system
             tree.append(entry: entry, parentId: nil)
         }
-
-        // Feed every applied edit into the single review model. The unified
-        // review surface (modal sheet, status-bar entry, in-editor banner) all
-        // read this one queue; there is no parallel per-file review state. The
-        // default style keeps edits, so they enter already accepted.
-        for change in files {
-            let edit = PendingEdit(filePath: fullPath(change.path), change: change, writer: .assistant(roots: editableRoots))
-            review.add(edit, kept: !holds)
-        }
-
-        if review.diffReviewStyle == .modal, !files.isEmpty {
-            showDiffReview = true
-        }
     }
 
     /// Run telemetry belongs in "How the agent worked", not the conversation.
@@ -222,14 +236,8 @@ extension ConversationManager {
     }
 
     private func notifyEditorsOfChanges(_ paths: [String], otherPaths: [String]) {
-        let all = (paths + otherPaths).map(fullPath)
-        guard !all.isEmpty else { return }
-        NotificationCenter.default.post(
-            name: .agentFilesChanged,
-            object: nil,
-            userInfo: ["files": all]
-        )
-        let changedPaths = paths.map(fullPath)
+        let changedPaths = paths.map { fullPath($0) }
+        reloadEditors(changedPaths + otherPaths.map { fullPath($0) })
 
         if let lastPath = changedPaths.last {
             Task { @MainActor in
@@ -245,6 +253,11 @@ extension ConversationManager {
         if changedPaths.count >= 3 {
             autoSaveAgentContext(changedPaths: changedPaths)
         }
+    }
+
+    private func reloadEditors(_ paths: [String]) {
+        guard !paths.isEmpty else { return }
+        NotificationCenter.default.post(name: .agentFilesChanged, object: nil, userInfo: ["files": paths])
     }
 
     private func autoSaveAgentContext(changedPaths: [String]) {
