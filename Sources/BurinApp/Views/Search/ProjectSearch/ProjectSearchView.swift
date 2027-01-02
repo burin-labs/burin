@@ -9,6 +9,7 @@ struct ProjectSearchView: View {
     @StateObject var searchModel = ProjectSearchModel()
     @Binding var isPresented: Bool
     @Binding var selectedFilePath: String?
+    let onChooseLine: (SelectedFile.Jump) -> Void
     let projectRoot: String
     /// Called when user clicks "Edit all" to create a multibuffer
     var onEditAll: (([SearchResult], String) -> Void)?
@@ -233,16 +234,7 @@ struct ProjectSearchView: View {
                                 if !isCollapsed {
                                     ForEach(fileResults) { result in
                                         SearchResultRow(result: result)
-                                            .rowButton {
-                                                selectedFilePath = result.filePath
-                                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                                                    NotificationCenter.default.post(
-                                                        name: .editorScrollToLine,
-                                                        object: nil,
-                                                        userInfo: ["filePath": result.filePath, "line": result.lineNumber]
-                                                    )
-                                                }
-                                            }
+                                            .rowButton { onChooseLine(.init(path: result.filePath, line: result.lineNumber)) }
                                     }
                                 }
                             }

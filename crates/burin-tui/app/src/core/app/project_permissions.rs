@@ -212,6 +212,7 @@ impl App {
                 )),
                 tool_schema_changed: false,
                 risk_reason: None,
+                person_only: false,
                 workspace_trust_note: None,
             },
             state: ApprovalState::with_selected(0),

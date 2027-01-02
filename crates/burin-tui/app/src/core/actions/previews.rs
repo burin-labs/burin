@@ -270,11 +270,23 @@ where
     // signal, lethal-trifecta reason) is parsed once in the protocol crate;
     // surface it on the modal so reviewers see why a call is held and what the
     // model actually read.
+    if fields.person_only.is_some() {
+        request = request.for_the_person_only();
+        // The short heading can omit fields. The detail pane scrolls through
+        // Harn's full, masked copy of the arguments before the person answers.
+        if let Some(input) = raw_input {
+            request = request.with_detail(input.to_string());
+        }
+    }
     request.with_security_metadata(
         fields.tool_description.clone(),
         fields.tool_schema_changed,
         fields.risk_reason.as_ref().map(|reason| match reason {
             PermissionHoldReason::Policy(reason) => reason.clone(),
+            PermissionHoldReason::Mode(mode) => burin_tui_util::localized_format!(
+                "{mode} mode asks before every call to a connected server.",
+                mode = mode_name(mode)
+            ),
             PermissionHoldReason::ReviewerDeclined {
                 rationale: Some(rationale),
             } => {
@@ -289,6 +301,15 @@ where
             }
         }),
     )
+}
+
+/// A mode's name at the start of a sentence.
+fn mode_name(mode: &str) -> String {
+    let mut letters = mode.chars();
+    letters
+        .next()
+        .map(|first| first.to_uppercase().chain(letters).collect())
+        .unwrap_or_default()
 }
 
 /// A compact summary of a tool call's raw input for the modal header.
@@ -388,11 +409,9 @@ pub(in crate::core) fn record_tool_input_preview<F>(
         app.timeline.set_tool_purpose(tool_call_id, purpose);
     }
     if let Some(preview) = diff_preview_for_tool_input(tool_name, raw_input, read_file) {
-        // The same diff feeds the post-turn review pane (#2218): remember it
-        // as a candidate now; the terminal tool status promotes or drops it.
         app.overlay_data
             .review
-            .record_candidate(tool_call_id, preview.clone());
+            .record_running_edit(tool_call_id, &preview.path);
         app.timeline
             .set_tool_detail_preview(tool_call_id, preview.unified_diff);
     }
@@ -427,7 +446,7 @@ pub(in crate::core) fn record_permission_preview_on_tool_call(
     if let Some(preview) = request.diff_preview.as_deref() {
         app.overlay_data
             .review
-            .record_candidate(&fields.tool_call_id, preview.clone());
+            .record_running_edit(&fields.tool_call_id, &preview.path);
     }
 }
 

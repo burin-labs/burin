@@ -95,9 +95,10 @@ pub fn tool_call_dedup_key(tool_call_id: &str) -> &str {
 
 use harn_protocol_generated::HARN_TOOL_LIFECYCLE_EXTENSION_FIELD_MUTATIONSTATUS;
 pub use permission::{
-    decode_permission_request, permission_cancelled_outcome, permission_selected_outcome,
-    DecodedPermissionRequest, PermissionHoldReason, PermissionOptionFields,
-    PermissionRequestDiagnostic, PermissionRequestDiagnosticKind, PermissionRequestFields,
+    decode_permission_request, permission_cancelled_outcome, permission_refused_outcome,
+    permission_selected_outcome, DecodedPermissionRequest, PermissionHoldReason,
+    PermissionOptionFields, PermissionRequestDiagnostic, PermissionRequestDiagnosticKind,
+    PermissionRequestFields,
 };
 pub use plan_document::plan_document_mutation_params;
 pub use prompt_delivery::{

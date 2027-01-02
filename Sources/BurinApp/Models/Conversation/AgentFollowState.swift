@@ -135,28 +135,14 @@ final class AgentFollowState: ObservableObject {
         currentObservation = observation
         // Without its chat there is no window to show the file in.
         guard let conversation else { return }
-        NotificationCenter.default.post(
-            name: .openFileInEditor,
-            object: conversation,
-            userInfo: [
-                "filePath": observation.filePath,
-                "source": "agent_follow",
-                "toolCallID": observation.toolCallID,
-                Notification.isFromPerson: isFromPerson
-            ]
-        )
-        guard let line = observation.line else { return }
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 120_000_000)
-            let payload: [String: Any] = [
-                "filePath": observation.filePath,
-                "line": line,
-                "source": "agent_follow",
-                "toolCallID": observation.toolCallID
-            ]
-            NotificationCenter.default.post(name: .editorScrollToLine, object: nil, userInfo: payload)
-            NotificationCenter.default.post(name: .editorFlashLine, object: nil, userInfo: payload)
-        }
+        var userInfo: [String: Any] = [
+            "filePath": observation.filePath,
+            "source": "agent_follow",
+            "toolCallID": observation.toolCallID,
+            Notification.isFromPerson: isFromPerson
+        ]
+        userInfo["line"] = observation.line
+        NotificationCenter.default.post(name: .openFileInEditor, object: conversation, userInfo: userInfo)
     }
 
     func clear() {

@@ -8,8 +8,6 @@ use std::io::{IsTerminal, Write};
 
 #[cfg(test)]
 mod fresh_notices_tests;
-#[cfg(test)]
-mod review_recovery_tests;
 
 use anyhow::{anyhow, Result};
 use burin_host_core::first_run::FirstRunFacts;

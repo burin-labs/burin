@@ -92,7 +92,7 @@ final class DebugThreadTreeSnapshotTests: XCTestCase {
             debugManager: manager,
             runs: TestbenchReplayStore(),
             fileSystem: FileSystemModel(),
-            selectedFilePath: .constant(nil)
+            onChooseLine: { _ in }
         )
 
         let texts = try view.inspect().findAll(ViewType.Text.self).compactMap { try? $0.string() }

@@ -1254,14 +1254,7 @@ fn run_agent_turn_under_authority(
     }
     let result = runtime::combine_shutdown_result(turn_result, shutdown_result);
     if let Some(notifications) = notifications {
-        notifications.finish(
-            &responder,
-            control_socket.as_ref(),
-            &result,
-            owned_ceiling
-                .as_ref()
-                .and_then(CoordinatorCeiling::armed_spend_ceiling_usd),
-        );
+        notifications.finish(&responder, control_socket.as_ref(), &result);
     }
     result
 }

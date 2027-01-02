@@ -444,18 +444,30 @@ final class AgentModeComposerSteeringTests: XCTestCase {
     func testManualWithdrawalRemovesOnlyTheUnreadBubble() async throws {
         try await withWaitingMessages(.panel) { fixture, vm, log in
             let manager = fixture.manager
-            fixture.post(insert: "withdraw", submit: true)
-            await TestWait.until("the steer reached the agent") { steerDeliveries(in: log).count == 1 }
-            await TestWait.until("the sent text to leave the composer") {
+            fixture.post(insert: "withdraw", submit: false)
+            await TestWait.until("the text in the composer") {
                 fixture.layout()
-                return !fixture.containsDraft("withdraw")
+                return fixture.containsDraft("withdraw")
             }
-            manager.withdrawPendingUserMessage(entryId: try XCTUnwrap(manager.pendingSteeringEntries.first?.id))
+            fixture.post(insert: nil, submit: true)
+            let entry = try XCTUnwrap(manager.pendingSteeringEntries.first)
+            XCTAssertEqual(entry.text, "withdraw")
+            await TestWait.until("the steer reached the agent") { steerDeliveries(in: log).count == 1 }
+            fixture.post(insert: "draft", submit: false)
+            manager.withdrawPendingUserMessage(entryId: entry.id)
+            await TestWait.until("the withdrawal reached the agent") {
+                steerJSONRPCNotification(in: log, method: "$/cancel_request") != nil
+            }
             vm.sendNotification(method: "test/release", params: nil)
-            await TestWait.until("the bubble left the transcript") { manager.pendingSteeringEntries.isEmpty }
-            XCTAssertEqual(manager.entries.map(\.text), [AdmissionComposerFixture.previousReply])
+            await TestWait.until("the bubble left the transcript") {
+                manager.entries.map(\.text) == [AdmissionComposerFixture.previousReply]
+            }
+            XCTAssertTrue(manager.pendingSteeringEntries.isEmpty)
             XCTAssertTrue(manager.returnedMessages.isEmpty)
-            fixture.layout()
+            await TestWait.until("the new draft stayed in the composer") {
+                fixture.layout()
+                return fixture.containsDraft("draft")
+            }
             XCTAssertFalse(fixture.containsDraft("withdraw"))
         }
     }

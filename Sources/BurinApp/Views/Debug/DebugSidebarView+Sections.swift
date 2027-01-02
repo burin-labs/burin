@@ -327,12 +327,7 @@ extension DebugSidebarView {
                     // Navigation lives on the icon+label area only so it
                     // doesn't swallow clicks on the trailing X button.
                     Button(action: {
-                        selectedFilePath = filePath
-                        NotificationCenter.default.post(
-                            name: .debugNavigateToLine,
-                            object: nil,
-                            userInfo: ["filePath": filePath, "line": bp.line, "column": 1]
-                        )
+                        onChooseLine(.init(path: filePath, line: bp.line))
                     }, label: {
                         HStack(spacing: 4) {
                             Image(systemName: bp.verified ? "circle.fill" : "circle")

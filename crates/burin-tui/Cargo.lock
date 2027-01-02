@@ -3757,8 +3757,8 @@ dependencies = [
 
 [[package]]
 name = "harn-aws-config"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 dependencies = [
  "aws-credential-types",
  "aws-runtime",
@@ -3787,8 +3787,8 @@ dependencies = [
 
 [[package]]
 name = "harn-builtin-macros"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 dependencies = [
  "harn-builtin-meta",
  "proc-macro2",
@@ -3798,16 +3798,16 @@ dependencies = [
 
 [[package]]
 name = "harn-builtin-meta"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 dependencies = [
  "harn-source-fingerprint-build",
 ]
 
 [[package]]
 name = "harn-builtin-registry"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 dependencies = [
  "harn-builtin-meta",
  "harn-source-fingerprint-build",
@@ -3815,8 +3815,8 @@ dependencies = [
 
 [[package]]
 name = "harn-builtins"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 dependencies = [
  "aes-gcm",
  "arcstr",
@@ -3869,8 +3869,8 @@ dependencies = [
 
 [[package]]
 name = "harn-capability-contracts"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 dependencies = [
  "harn-builtin-macros",
  "harn-builtin-meta",
@@ -3882,8 +3882,8 @@ dependencies = [
 
 [[package]]
 name = "harn-cli"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 dependencies = [
  "async-trait",
  "axum",
@@ -3972,8 +3972,8 @@ dependencies = [
 
 [[package]]
 name = "harn-clock"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 dependencies = [
  "async-trait",
  "parking_lot 0.13.0",
@@ -3984,8 +3984,8 @@ dependencies = [
 
 [[package]]
 name = "harn-dap"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 dependencies = [
  "arcstr",
  "harn-modules",
@@ -4000,8 +4000,8 @@ dependencies = [
 
 [[package]]
 name = "harn-execution-policy"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 dependencies = [
  "harn-glob",
  "memchr",
@@ -4016,13 +4016,13 @@ dependencies = [
 
 [[package]]
 name = "harn-flock"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 
 [[package]]
 name = "harn-flow"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -4046,8 +4046,8 @@ dependencies = [
 
 [[package]]
 name = "harn-fmt"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 dependencies = [
  "harn-lexer",
  "harn-parser",
@@ -4056,16 +4056,16 @@ dependencies = [
 
 [[package]]
 name = "harn-glob"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 dependencies = [
  "globset",
 ]
 
 [[package]]
 name = "harn-grammars"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 dependencies = [
  "cc",
  "hex",
@@ -4106,8 +4106,8 @@ dependencies = [
 
 [[package]]
 name = "harn-guard"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 dependencies = [
  "harn-vm",
  "hex",
@@ -4119,8 +4119,8 @@ dependencies = [
 
 [[package]]
 name = "harn-hostlib"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 dependencies = [
  "arcstr",
  "async-trait",
@@ -4174,8 +4174,8 @@ dependencies = [
 
 [[package]]
 name = "harn-ir"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 dependencies = [
  "harn-builtin-meta",
  "harn-builtin-registry",
@@ -4186,8 +4186,8 @@ dependencies = [
 
 [[package]]
 name = "harn-kernel"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 dependencies = [
  "arcstr",
  "blake3",
@@ -4207,13 +4207,13 @@ dependencies = [
 
 [[package]]
 name = "harn-languages"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 
 [[package]]
 name = "harn-lexer"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 dependencies = [
  "harn-source-fingerprint-build",
  "serde",
@@ -4221,8 +4221,8 @@ dependencies = [
 
 [[package]]
 name = "harn-lint"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 dependencies = [
  "harn-builtin-meta",
  "harn-fmt",
@@ -4239,8 +4239,8 @@ dependencies = [
 
 [[package]]
 name = "harn-llm"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 dependencies = [
  "arcstr",
  "harn-provider-catalog",
@@ -4256,8 +4256,8 @@ dependencies = [
 
 [[package]]
 name = "harn-lsp"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 dependencies = [
  "harn-builtin-meta",
  "harn-capability-contracts",
@@ -4283,8 +4283,8 @@ dependencies = [
 
 [[package]]
 name = "harn-makefile"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 dependencies = [
  "serde",
  "shell-words",
@@ -4292,8 +4292,8 @@ dependencies = [
 
 [[package]]
 name = "harn-modules"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 dependencies = [
  "blake3",
  "croner",
@@ -4314,8 +4314,8 @@ dependencies = [
 
 [[package]]
 name = "harn-opcode-macros"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4324,8 +4324,8 @@ dependencies = [
 
 [[package]]
 name = "harn-orchestration"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 dependencies = [
  "harn-clock",
  "harn-execution-policy",
@@ -4338,8 +4338,8 @@ dependencies = [
 
 [[package]]
 name = "harn-package"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 dependencies = [
  "base64 0.23.1",
  "chrono-tz",
@@ -4377,8 +4377,8 @@ dependencies = [
 
 [[package]]
 name = "harn-parser"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 dependencies = [
  "harn-builtin-macros",
  "harn-builtin-meta",
@@ -4395,13 +4395,13 @@ dependencies = [
 
 [[package]]
 name = "harn-prompt-syntax"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 
 [[package]]
 name = "harn-provider-catalog"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 dependencies = [
  "chrono",
  "harn-clock",
@@ -4416,8 +4416,8 @@ dependencies = [
 
 [[package]]
 name = "harn-rules"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 dependencies = [
  "harn-hostlib",
  "regex",
@@ -4431,8 +4431,8 @@ dependencies = [
 
 [[package]]
 name = "harn-rules-hostlib"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 dependencies = [
  "harn-builtin-meta",
  "harn-fmt",
@@ -4446,8 +4446,8 @@ dependencies = [
 
 [[package]]
 name = "harn-runtime"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 dependencies = [
  "harn-builtins",
  "harn-flow",
@@ -4456,13 +4456,13 @@ dependencies = [
 
 [[package]]
 name = "harn-secret-catalog"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 
 [[package]]
 name = "harn-serve"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 dependencies = [
  "arcstr",
  "async-trait",
@@ -4508,8 +4508,8 @@ dependencies = [
 
 [[package]]
 name = "harn-session-store"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -4532,8 +4532,8 @@ dependencies = [
 
 [[package]]
 name = "harn-signals"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 dependencies = [
  "harn-flock",
  "hex",
@@ -4548,21 +4548,21 @@ dependencies = [
 
 [[package]]
 name = "harn-skills"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 
 [[package]]
 name = "harn-source-fingerprint"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 dependencies = [
  "sha2-const",
 ]
 
 [[package]]
 name = "harn-source-fingerprint-build"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 dependencies = [
  "harn-source-fingerprint",
  "sha2 0.11.1",
@@ -4570,8 +4570,8 @@ dependencies = [
 
 [[package]]
 name = "harn-sqlite"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 dependencies = [
  "harn-flock",
  "rusqlite",
@@ -4579,8 +4579,8 @@ dependencies = [
 
 [[package]]
 name = "harn-stdlib"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 dependencies = [
  "harn-stdlib-catalog",
  "zstd",
@@ -4588,8 +4588,8 @@ dependencies = [
 
 [[package]]
 name = "harn-stdlib-artifacts"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 dependencies = [
  "harn-stdlib-compiler",
  "harn-vm",
@@ -4598,13 +4598,13 @@ dependencies = [
 
 [[package]]
 name = "harn-stdlib-catalog"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 
 [[package]]
 name = "harn-stdlib-compiler"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 dependencies = [
  "harn-builtin-macros",
  "harn-builtin-meta",
@@ -4614,8 +4614,8 @@ dependencies = [
 
 [[package]]
 name = "harn-terminal"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 dependencies = [
  "portable-pty",
  "serde",
@@ -4625,8 +4625,8 @@ dependencies = [
 
 [[package]]
 name = "harn-test-runner"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 dependencies = [
  "harn-lexer",
  "harn-modules",
@@ -4638,8 +4638,8 @@ dependencies = [
 
 [[package]]
 name = "harn-vm"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 dependencies = [
  "apple-native-keyring-store",
  "arcstr",
@@ -4766,8 +4766,8 @@ dependencies = [
 
 [[package]]
 name = "harn-vm-core"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 dependencies = [
  "arcstr",
  "base64 0.23.1",
@@ -10235,8 +10235,8 @@ dependencies = [
 
 [[package]]
 name = "tree-sitter-harn"
-version = "0.10.207"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.207#9261b53207d50c27e0a17c8e527b4f306f8a8255"
+version = "0.10.208"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.208#e6d90bba84d15223bbf1979dba980e347867e757"
 dependencies = [
  "cc",
  "tree-sitter-language",

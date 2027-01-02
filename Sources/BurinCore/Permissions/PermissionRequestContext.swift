@@ -163,7 +163,11 @@ struct PermissionRequestContext {
         if let toolKind {
             lines.append("Kind: \(toolKind)")
         }
-        if let sideEffect = sideEffects.first {
+        // A tool that declares nothing isn't harmless, and a connected server's
+        // own word that it only reads is no evidence, so neither is shown.
+        if let sideEffect = sideEffects.first,
+           sideEffect != Self.undeclaredSideEffectLevel,
+           mcpServers.isEmpty || sideEffect != "read_only" {
             lines.append("Side effect: \(sideEffect)")
         }
         if let path = paths.first {

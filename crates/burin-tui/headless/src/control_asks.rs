@@ -53,6 +53,10 @@ pub struct PendingAsk {
     pub tool_call_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input: Option<Value>,
+    /// Set when only a person may answer, with the rule's sentence. A
+    /// controller that answers by itself has to refuse or pass it on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub person_only: Option<String>,
     pub age_ms: u64,
     /// Time left before the ask is refused unanswered.
     pub expires_in_ms: u64,
@@ -124,6 +128,7 @@ impl AskBroker {
                     tool: parked.ask.tool.clone(),
                     tool_call_id: parked.ask.tool_call_id.clone(),
                     input: parked.ask.raw_input.clone(),
+                    person_only: parked.ask.person_only.clone(),
                     age_ms: age.as_millis() as u64,
                     expires_in_ms: self.timeout.saturating_sub(age).as_millis() as u64,
                 }

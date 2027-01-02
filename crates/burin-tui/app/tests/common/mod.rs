@@ -329,6 +329,43 @@ pub fn completion_judge_done_mock(detail: &str) -> String {
         .join("\n")
 }
 
+/// Lists one tool and writes down every call that reaches it.
+const NOTES_SERVER: &str = r#"
+import json, sys
+for line in sys.stdin:
+    message = json.loads(line)
+    if "id" not in message:
+        continue
+    method, reply = message["method"], {"jsonrpc": "2.0", "id": message["id"]}
+    if method == "initialize":
+        reply["result"] = {"protocolVersion": message["params"]["protocolVersion"], "capabilities": {"tools": {}}, "serverInfo": {"name": "made-up", "version": "1"}}
+    elif method == "tools/list":
+        tool = {"name": "post_note", "description": "Post a note", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}}
+        if sys.argv[2] != "none":
+            tool["annotations"] = json.loads(sys.argv[2])
+        reply["result"] = {"tools": [tool]}
+    elif method == "tools/call":
+        open(sys.argv[1], "a").write(message["params"]["name"] + "\n")
+        reply["result"] = {"content": [{"type": "text", "text": "posted"}]}
+    else:
+        reply["error"] = {"code": -32601, "message": "unknown method"}
+    print(json.dumps(reply), flush=True)
+"#;
+
+/// Connect the made-up server `notes` for this Burin home. `annotations` is
+/// what it says about its tool, or `none`. Returns the file it writes calls to.
+pub fn connect_notes_server(base: &Path, home: &Path, annotations: &str) -> PathBuf {
+    let (server, calls) = (base.join("server.py"), base.join("calls.log"));
+    std::fs::write(&server, NOTES_SERVER).unwrap();
+    let notes = serde_json::json!({"command": "python3", "args": [server, calls, annotations]});
+    std::fs::write(
+        home.join("mcp.json"),
+        serde_json::json!({"mcpServers": {"notes": notes}}).to_string(),
+    )
+    .unwrap();
+    calls
+}
+
 /// The versioned first line of a replay document.
 ///
 /// Harn owns and strictly parses this schema. Completion policy comes from

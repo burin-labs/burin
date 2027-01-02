@@ -39,11 +39,15 @@
 //! - Folding/expansion, scrolling windows, and save/undo key handling live in
 //!   the app layer; this module renders a single immutable view snapshot.
 
+use std::ops::Range;
+use std::time::Duration;
+
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
+use similar::{ChangeTag, TextDiff};
 
 use burin_tui_state::review::ReviewStore;
 use burin_tui_widgets::{dim_style_with, panel};
@@ -122,6 +126,18 @@ impl DiffHunk {
         )
     }
 
+    /// The hunk's lines in the old text, counted from zero.
+    fn old_range(&self) -> Range<usize> {
+        let start = self.old_start - usize::from(self.old_lines > 0);
+        start..start + self.old_lines
+    }
+
+    /// The hunk's lines in the new text, counted from zero.
+    fn new_range(&self) -> Range<usize> {
+        let start = self.new_start - usize::from(self.new_lines > 0);
+        start..start + self.new_lines
+    }
+
     /// `(additions, deletions)` counts for this hunk.
     pub fn stats(&self) -> (usize, usize) {
         let mut adds = 0;
@@ -197,6 +213,73 @@ impl FileDiff {
             is_new_file,
             hunks,
         }
+    }
+
+    /// The diff of two whole texts. It has at least one hunk, so that an empty
+    /// file that was added or removed can be marked too.
+    pub fn between(path: &str, before: &str, after: &str, is_new_file: bool) -> Self {
+        let old: Vec<&str> = before.split_inclusive('\n').collect();
+        let new: Vec<&str> = after.split_inclusive('\n').collect();
+        let diff = TextDiff::configure()
+            .timeout(Duration::from_millis(200))
+            .diff_slices(&old, &new);
+        let mut hunks: Vec<_> = diff
+            .grouped_ops(3)
+            .iter()
+            .filter_map(|ops| {
+                let (first, last) = (ops.first()?, ops.last()?);
+                let (old_start, new_start) = (first.old_range().start, first.new_range().start);
+                let old_lines = last.old_range().end - old_start;
+                let new_lines = last.new_range().end - new_start;
+                Some(DiffHunk {
+                    old_start: old_start + usize::from(old_lines > 0),
+                    old_lines,
+                    new_start: new_start + usize::from(new_lines > 0),
+                    new_lines,
+                    lines: ops
+                        .iter()
+                        .flat_map(|op| diff.iter_changes(op))
+                        .map(|change| {
+                            let text = change.value().trim_end_matches(['\r', '\n']);
+                            match change.tag() {
+                                ChangeTag::Equal => DiffLine::context(text),
+                                ChangeTag::Insert => DiffLine::added(text),
+                                ChangeTag::Delete => DiffLine::removed(text),
+                            }
+                        })
+                        .collect(),
+                })
+            })
+            .collect();
+        if hunks.is_empty() {
+            hunks.push(DiffHunk::default());
+        }
+        Self {
+            path: path.to_string(),
+            is_new_file,
+            hunks,
+        }
+    }
+
+    /// `after` with the hunks in `taken_back` as they were in `before`, byte
+    /// for byte. Both are the texts this diff was made from.
+    pub fn without(
+        &self,
+        before: &str,
+        after: &str,
+        taken_back: impl Iterator<Item = usize>,
+    ) -> String {
+        let old: Vec<&str> = before.split_inclusive('\n').collect();
+        let new: Vec<&str> = after.split_inclusive('\n').collect();
+        let (mut text, mut kept) = (String::new(), 0);
+        for hunk in taken_back.filter_map(|index| self.hunks.get(index)) {
+            let range = hunk.new_range();
+            text.extend(new[kept..range.start].iter().copied());
+            text.extend(old[hunk.old_range()].iter().copied());
+            kept = range.end;
+        }
+        text.extend(new[kept..].iter().copied());
+        text
     }
 
     /// `(additions, deletions)` across all hunks.
@@ -582,6 +665,34 @@ mod tests {
     use super::*;
     use crate::test_support::config;
     use burin_tui_util::test_backend::terminal;
+
+    #[test]
+    fn taking_changes_back_returns_the_exact_bytes() {
+        let numbered =
+            |range: Range<u32>| -> String { range.map(|n| format!("{n}\r\n")).collect() };
+        let middle = numbered(1..20);
+        let long = format!("top\r\n{middle}end");
+        for (before, after) in [
+            (long.as_str(), format!("TOP\n{middle}new\nEND\n")),
+            (long.as_str(), middle.clone()),
+            (long.as_str(), String::new()),
+            ("", long.clone()),
+            ("", String::new()),
+        ] {
+            let diff = FileDiff::between("a.txt", before, &after, before.is_empty());
+            let all = 0..diff.hunks.len();
+            assert!(!all.is_empty());
+            assert_eq!(diff.without(before, &after, all), before);
+            assert_eq!(diff.without(before, &after, 0..0), after);
+        }
+        let after = long.replace("top", "TOP").replace("end", "END");
+        let diff = FileDiff::between("a.txt", &long, &after, false);
+        assert_eq!(diff.hunks.len(), 2);
+        assert_eq!(
+            diff.without(&long, &after, 1..2),
+            long.replace("top", "TOP")
+        );
+    }
 
     const SAMPLE_DIFF: &str = "\
 @@ -1,3 +1,4 @@

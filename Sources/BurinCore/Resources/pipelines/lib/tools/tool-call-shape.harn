@@ -19,3 +19,15 @@ pub fn burin_tool_args(call: dict) -> dict {
     {}
   }
 }
+
+/**
+ * The connected server that owns a tool and the tool's own name there, or nil
+ * for Burin's and Harn's tools. Harn's approval rules read the name the same way.
+ */
+pub fn connected_tool(tool_name: string) -> {server: string, tool: string}? {
+  const server = tool_name.split("__")[0] ?? ""
+  if server == "" || len(tool_name) <= len(server) + 2 {
+    return nil
+  }
+  return {server: server, tool: tool_name.substring(len(server) + 2)}
+}

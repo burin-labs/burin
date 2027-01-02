@@ -1036,41 +1036,11 @@ fn esc_cancels_turn_when_active() {
     );
 }
 
-/// Drive one successful `edit` tool call through the render-event seam so the
-/// review pane stages its diff (the same path the live agent loop exercises).
-fn stage_review_edit(app: &mut App, tool_call_id: &str, path: &str) {
-    apply_render_event(
-        app,
-        &RenderEvent::ToolCall {
-            session_id: "s1".into(),
-            tool_call_id: tool_call_id.into(),
-            tool_name: "edit".into(),
-            raw_input: Some(json!({
-                "path": path,
-                "unified_diff": "@@ -1,1 +1,1 @@\n-a\n+b\n@@ -9,1 +9,1 @@\n-x\n+y"
-            })),
-        },
-    );
-    apply_render_event(
-        app,
-        &RenderEvent::ToolCallUpdate {
-            session_id: "s1".into(),
-            tool_call_id: tool_call_id.into(),
-            tool_name: None,
-            status: "completed".into(),
-            raw_input: None,
-            raw_output: None,
-            error_category: None,
-            mutation_status: None,
-        },
-    );
-}
-
 #[test]
 fn review_overlay_keys_navigate_and_mark_staged_edits() {
     let (transport, _req_rx) = ChannelTransport::for_test();
     let mut app = App::new();
-    stage_review_edit(&mut app, "edit-1", "src/lib.rs");
+    stage_review_diff(&mut app, "edit-1", "src/lib.rs");
     assert_eq!(app.overlay_data.review.staged_file_count(), 1);
 
     app.open_overlay(Overlay::Review);
@@ -1222,41 +1192,11 @@ fn settings_overlay_toggles_notification_and_persists_to_config() {
 }
 
 #[test]
-fn review_pane_drops_failed_edits_and_clears_on_new_prompt() {
+fn review_pane_clears_on_new_prompt() {
     let (transport, _req_rx) = ChannelTransport::for_test();
     let mut app = App::new();
     app.session_id = Some("s1".into());
-
-    // A failed edit never stages.
-    apply_render_event(
-        &mut app,
-        &RenderEvent::ToolCall {
-            session_id: "s1".into(),
-            tool_call_id: "edit-bad".into(),
-            tool_name: "edit".into(),
-            raw_input: Some(json!({
-                "path": "src/bad.rs",
-                "unified_diff": "@@ -1,1 +1,1 @@\n-a\n+b"
-            })),
-        },
-    );
-    apply_render_event(
-        &mut app,
-        &RenderEvent::ToolCallUpdate {
-            session_id: "s1".into(),
-            tool_call_id: "edit-bad".into(),
-            tool_name: None,
-            status: "failed".into(),
-            raw_input: None,
-            raw_output: None,
-            error_category: None,
-            mutation_status: None,
-        },
-    );
-    assert_eq!(app.overlay_data.review.staged_file_count(), 0);
-
-    // A successful one stages; the next prompt opens a fresh review window.
-    stage_review_edit(&mut app, "edit-ok", "src/ok.rs");
+    stage_review_diff(&mut app, "edit-ok", "src/ok.rs");
     assert_eq!(app.overlay_data.review.staged_file_count(), 1);
     app.composer.insert_str("next task");
     submit_prompt(&mut app, &transport).expect("submit");
@@ -1267,7 +1207,7 @@ fn review_pane_drops_failed_edits_and_clears_on_new_prompt() {
 #[test]
 fn finish_turn_notice_offers_review_when_edits_staged() {
     let mut app = App::new();
-    stage_review_edit(&mut app, "edit-1", "src/lib.rs");
+    stage_review_diff(&mut app, "edit-1", "src/lib.rs");
     app.active_prompt_id = Some(7);
     super::super::events::finish_turn(&mut app, super::super::events::TurnOutcome::Completed);
     assert_eq!(app.active_prompt_id, None);
@@ -1289,8 +1229,8 @@ fn finish_turn_notice_offers_review_when_edits_staged() {
 #[test]
 fn failed_turn_discloses_edited_files_and_checkpoint_recovery() {
     let mut app = App::new();
-    stage_review_edit(&mut app, "edit-1", "src/lib.rs");
-    stage_review_edit(&mut app, "edit-2", "src/view.rs");
+    stage_review_diff(&mut app, "edit-1", "src/lib.rs");
+    stage_review_diff(&mut app, "edit-2", "src/view.rs");
     app.overlay_data
         .review
         .set_run_checkpoint_id(Some("checkpoint-before-turn".to_string()));

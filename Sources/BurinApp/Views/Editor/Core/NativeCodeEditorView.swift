@@ -425,7 +425,7 @@ final class NativeEditorTextView: NSTextView {
         // Not now: SwiftUI is still putting the window together.
         guard window != nil else { return }
         DispatchQueue.main.async { [weak self] in self?.editorCoordinator?.postCaret(hasMoved: false) }
-        editorCoordinator?.takeKeyboardSoon()
+        editorCoordinator?.takeRequestsSoon()
     }
 
     func takeKeyboard() {

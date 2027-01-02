@@ -443,7 +443,7 @@ impl App {
         self.turn_final_reply = None;
         self.turn_route = self.host_session_controls.selected_model().route();
         // A new turn starts a fresh review window (mirrors the TS `clearTurn`).
-        self.overlay_data.review.clear_turn();
+        self.clear_review();
         self.runtime.mark_running(None);
         self.ignore_late_turn_frames = false;
         self.stopped_tool_calls.clear();
@@ -516,6 +516,11 @@ impl App {
         self.session_allowed_tools.contains(tool_name)
     }
 
+    /// Whether a remembered yes answers this request.
+    pub fn is_session_allowed(&self, request: &ApprovalRequest) -> bool {
+        !request.person_only && self.is_tool_session_allowed(&request.tool_name)
+    }
+
     /// Remember one exact command for this session. Both approval cards read
     /// the rule through the evaluator.
     pub fn remember_session_command(&mut self, tool_name: &str, command: &str) {
@@ -586,7 +591,7 @@ impl App {
         }
         // Honor an existing session allowlist so "always allow this session"
         // covers program-runner tools too.
-        if self.is_tool_session_allowed(&request.tool_name) {
+        if self.is_session_allowed(&request) {
             let decision = burin_tui_render::permission_grant_option_id(&request)
                 .map(|id| {
                     crate::commands::run_program::ProgramApprovalDecision::Selected(id.to_string())

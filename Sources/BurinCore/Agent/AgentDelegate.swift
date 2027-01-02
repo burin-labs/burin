@@ -280,7 +280,10 @@ public extension AgentDelegate {
     func agentDidAskQuestion(_ question: AgentQuestionRequest) async -> String? { nil }
     func agentCanAskQuestion() async -> Bool { false }
     func agentShouldExecuteTool(_ request: PermissionApprovalRequest) async -> AgentToolApprovalDecision {
-        AgentToolApprovalDecision(approved: true)
+        guard request.needsThePerson else { return AgentToolApprovalDecision(approved: true) }
+        return AgentToolApprovalDecision(approved: false, reason: [
+            request.policyReason, "Nobody is here to answer, so the call was refused."
+        ].compactMap(\.self).joined(separator: " "))
     }
     func agentShowsCard(for request: PermissionApprovalRequest) async -> Bool { false }
     func agentShouldTrustWorkspace(for request: PermissionApprovalRequest) async -> AgentToolApprovalDecision {

@@ -96,7 +96,7 @@ final class UnsavedWorkTests: XCTestCase {
         try edit(window, "one/notes.txt")
         func openTwo() {
             NotificationCenter.default.post(name: .openRecentProject, object: nil, userInfo: ["path": path("two")])
-            settle(1)
+            wait("the question about notes.txt") { asked.count == (answer == .cancel ? 1 : 2) }
         }
 
         answer = .cancel
@@ -107,7 +107,7 @@ final class UnsavedWorkTests: XCTestCase {
 
         answer = .save
         openTwo()
-        wait { window.services.conversation.projectRoot == self.path("two") }
+        waitForProject("two", in: window)
         XCTAssertEqual(text("one/notes.txt"), "edited")
         XCTAssertEqual(window.services.conversation.projectRoot, path("two"))
         XCTAssertEqual(asked.count, 2)
@@ -128,22 +128,17 @@ final class UnsavedWorkTests: XCTestCase {
     func testSwitchingProjectsInAgentModeAsksToo() throws {
         let window = try open("one")
         try edit(window, "one/notes.txt")
-        UserDefaults.standard.set(true, forKey: SettingsRegistry.agentModeEnabled.key)
-        NotificationCenter.default.post(name: .toggleAgentMode, object: nil)
-        settle(0.5)
-        func openTwo() { window.files.openFolder(at: path("two")) }
+        switchToAgentMode(in: window)
 
-        openTwo()
-        settle(1)
+        XCTAssertFalse(window.files.openFolder(at: path("two")))
         XCTAssertEqual(asked.map(\.files), [["notes.txt"]])
         XCTAssertEqual(window.services.conversation.projectRoot, path("one"))
         XCTAssertEqual(unsaved(window), ["edited"])
 
         answer = .discard
-        openTwo()
-        wait { window.services.conversation.projectRoot == self.path("two") }
+        XCTAssertTrue(window.files.openFolder(at: path("two")))
+        waitForProject("two", in: window)
         XCTAssertEqual(window.services.conversation.projectRoot, path("two"))
-        wait { unsaved(window).isEmpty }
         XCTAssertEqual(unsaved(window), [], "quitting would ask again")
         XCTAssertEqual(text("one/notes.txt"), "saved")
     }
@@ -166,8 +161,8 @@ final class UnsavedWorkTests: XCTestCase {
         defer { conversation.runtimeState.isProcessing = false }
         XCTAssertEqual(window.files.reanchorWorkspace(to: path("two"), keepsReply: true), .reanchored)
         _ = conversation.reanchorWorkspace(path: path("two"), carryConversation: true, compactTranscript: false)
-        wait { conversation.chatHistory.isFor(self.path("two")) }
-        settle(2)
+        waitForProject("two", in: window)
+        wait("the second worktree's chat history") { conversation.chatHistory.isFor(self.path("two")) }
         XCTAssertTrue(asked.isEmpty)
         XCTAssertEqual(conversation.projectRoot, path("two"))
         XCTAssertTrue(conversation.isProcessing, "the reply stopped unasked")
@@ -197,7 +192,7 @@ final class UnsavedWorkTests: XCTestCase {
         window.services.conversation.runtimeState.isProcessing = true
         answer = .cancel
         NotificationCenter.default.post(name: .openRecentProject, object: nil, userInfo: ["path": path("two")])
-        settle(1)
+        wait("the question about stopping the reply") { !asked.isEmpty }
         XCTAssertEqual(asked.map(\.stopsReply), [true])
         XCTAssertEqual(window.services.conversation.projectRoot, path("one"))
         XCTAssertEqual(window.services.conversation.isProcessing, true)
@@ -300,8 +295,8 @@ final class UnsavedWorkTests: XCTestCase {
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: URL(fileURLWithPath: path("one")))
         choose([link.appendingPathComponent("notes.txt").path])
         XCTAssertTrue(LeaveProjectQuestion.saveUntitled(draft), line: line)
-        // Long enough for a watcher to report the write.
-        settle(1)
+        // Read the change a watcher would report, even if the event has yet to arrive.
+        draft.readDiskChange()
         XCTAssertEqual(refused, [], line: line)
         XCTAssertEqual(text("one/notes.txt"), "a draft", line: line)
         for shown in [window, other] {
@@ -321,7 +316,9 @@ final class UnsavedWorkTests: XCTestCase {
             ProjectWindows.shared.bringToFront(window.window)
             NotificationCenter.default.post(name: .newFile, object: nil)
         }
-        wait { !drafts().isEmpty && other.services.documents.all.values.contains(where: \.isUntitledDraft) }
+        wait("a draft in each window") {
+            !drafts().isEmpty && other.services.documents.all.values.contains(where: \.isUntitledDraft)
+        }
         let first = try XCTUnwrap(drafts().first)
         first.change(to: "draft one", basedOn: first.content)
         let untitled = first.filePath
@@ -353,9 +350,9 @@ final class UnsavedWorkTests: XCTestCase {
         other.window.performClose(nil)
         for project in ["two", "one"] {
             XCTAssertTrue(window.files.openFolder(at: path(project)))
-            wait { window.services.conversation.projectRoot == self.path(project) }
+            waitForProject(project, in: window)
         }
-        wait { window.services.documents.all[chosen] != nil }
+        wait("the renamed draft back in its tab") { window.services.documents.all[chosen] != nil }
         XCTAssertNotNil(window.services.documents.all[chosen], "its tab comes back")
     }
 
@@ -410,7 +407,7 @@ final class UnsavedWorkTests: XCTestCase {
         XCTAssertEqual(asked.map(\.files), [["notes.txt"]], "quitting asks about each file once")
 
         first.window.standardWindowButton(.closeButton)?.performClick(nil)
-        settle(0.5)
+        wait("the first window to close") { !first.services.documents.isInWindow }
         XCTAssertEqual(asked.count, 1, "the other window still has the file")
         XCTAssertEqual(unsaved(last), ["edited"])
         XCTAssertFalse(last.services.mayLeaveProject())
@@ -424,17 +421,21 @@ final class UnsavedWorkTests: XCTestCase {
         let window = try open("one")
         let gate = holdOpening(of: "two")
         XCTAssertTrue(window.files.openFolder(at: path("two")))
-        wait { gate.isWaiting }
+        wait("the second project to pause") { gate.isWaiting }
         XCTAssertTrue(window.files.openFolder(at: path("three")))
-        wait { window.services.documents.all[self.path("three/notes.txt")] != nil }
+        waitForProject("three", in: window)
+        XCTAssertNotNil(window.services.documents.all[path("three/notes.txt")])
         gate.letGo()
-        settle(1)
+        wait("the old scan to return") { gate.hasReturned }
 
         try openFile("three/more.txt", in: window)
         XCTAssertEqual(Set(window.services.documents.all.keys), [path("three/notes.txt"), path("three/more.txt")])
         XCTAssertTrue(window.files.openFolder(at: path("one")))
-        wait { window.services.conversation.projectRoot == self.path("one") }
-        settle(2)
+        waitForProject("one", in: window)
+        wait("the third project's tabs on disk") {
+            let state = WorkspaceStateManager.shared.load(for: Workspace(primaryPath: path("three")))
+            return state?.openTabPaths.contains(path("three/more.txt")) == true
+        }
         let saved = WorkspaceStateManager.shared.load(for: Workspace(primaryPath: path("three")))?.openTabPaths ?? []
         XCTAssertEqual(Set(saved), [path("three/notes.txt"), path("three/more.txt")])
     }
@@ -444,15 +445,13 @@ final class UnsavedWorkTests: XCTestCase {
     func testAProjectFinishesOpeningWhileAnotherWindowOpensItsOwn() throws {
         let gate = holdOpening(of: "one")
         let first = try open("one")
-        wait { gate.isWaiting }
         let request = ask(for: "one/more.txt", in: "one")
         XCTAssertFalse(request.follow(in: first.services), "the project was open already")
 
         let second = try open("two")
-        wait(turns: 300) { second.services.conversation.openingWorkspace == nil }
         XCTAssertNil(second.services.conversation.openingWorkspace)
         gate.letGo()
-        wait(turns: 300) { request.follow(in: first.services) }
+        wait("the file in the first project") { request.follow(in: first.services) }
         XCTAssertNil(first.services.conversation.openingWorkspace, "the project never finished opening")
         XCTAssertTrue(request.follow(in: first.services), request.report)
     }
@@ -477,15 +476,19 @@ final class UnsavedWorkTests: XCTestCase {
                 $0.message == "The project is still opening" && $0.detail == "more.txt opens when it is ready."
             }
         }
-        wait(turns: 300) { isSaid() }
+        wait("the notice about the project still opening") { isSaid() }
         XCTAssertTrue(isSaid())
         XCTAssertFalse(request.follow(in: window.services))
         gate.letGo()
-        wait(turns: 300) { request.follow(in: window.services) }
+        wait("the file that waited for the project") { request.follow(in: window.services) }
         XCTAssertTrue(request.follow(in: window.services), request.report)
     }
 
-    // MARK: - Closing
+}
+
+// MARK: - Closing
+
+extension UnsavedWorkTests {
 
     /// The question opens under the pointer, which then leaves the editor. An
     /// owner that can't take that event ended the question, and Burin with it.
@@ -498,7 +501,7 @@ final class UnsavedWorkTests: XCTestCase {
                 (area.owner as? NSObject).map { ($0, area.options) }
             }
         }
-        wait { owners().contains { $0.0 is HoverEvalController } }
+        wait("the hover controller") { owners().contains { $0.0 is HoverEvalController } }
 
         for (owner, options) in owners() {
             var selectors: [Selector] = []
@@ -550,7 +553,7 @@ final class UnsavedWorkTests: XCTestCase {
                 forGlyphRange: NSRange(location: 1, length: 1), in: try XCTUnwrap(editor.textContainer))
             let origin = editor.textContainerOrigin
             hover.pointerMoved(to: NSPoint(x: letter.midX + origin.x, y: letter.midY + origin.y))
-            wait { HoverTooltipWindow.current?.showsValue == true }
+            wait("the paused value") { HoverTooltipWindow.current?.showsValue == true }
             XCTAssertEqual(HoverTooltipWindow.current?.showsValue, true)
         }
         func assertGone(_ when: String) {
@@ -564,10 +567,10 @@ final class UnsavedWorkTests: XCTestCase {
         }
 
         try openFile("one/notes.txt", in: window)
-        settle(0.5)
+        wait("the editor for notes.txt") { self.editorTexts(window) == ["saved"] }
         try showValue()
         try openFile("one/more.txt", in: window)
-        settle(0.5)
+        wait("the old tooltip to close") { HoverTooltipWindow.current == nil }
         assertGone("after another tab was opened")
 
         try showValue()
@@ -582,11 +585,11 @@ final class UnsavedWorkTests: XCTestCase {
 
         answer = .cancel
         button.performClick(nil)
-        settle(0.5)
+        wait("the close button's question") { asked.count == 1 }
         XCTAssertTrue(window.services.documents.isInWindow)
         // Command-W and the Close menu item.
         window.window.performClose(nil)
-        settle(0.5)
+        wait("the Close command's question") { asked.count == 2 }
         XCTAssertTrue(window.services.documents.isInWindow)
         XCTAssertEqual(asked.count, 2)
         XCTAssertEqual(unsaved(window), ["edited"])
@@ -595,7 +598,7 @@ final class UnsavedWorkTests: XCTestCase {
 
         answer = .discard
         button.performClick(nil)
-        settle(0.5)
+        wait("the window to close") { !window.services.documents.isInWindow }
         XCTAssertEqual(CrashCopies.files(in: directory), [], "a crash would offer what was given up")
         XCTAssertFalse(window.services.documents.isInWindow)
         XCTAssertEqual(asked.count, 3)
@@ -613,14 +616,14 @@ final class UnsavedWorkTests: XCTestCase {
         conversation.sessionInputs.onWindowClose = nil
 
         window.window.performClose(nil)
-        settle(0.5)
+        wait("the question about the running reply") { !asked.isEmpty }
         XCTAssertEqual(asked.map(\.stopsReply), [true])
         XCTAssertFalse(reply.isCancelled)
         XCTAssertTrue(conversation.isProcessing)
 
         answer = .discard
         window.window.performClose(nil)
-        settle(0.5)
+        wait("the reply to stop") { reply.isCancelled && !conversation.isProcessing }
         XCTAssertTrue(reply.isCancelled)
         XCTAssertFalse(conversation.isProcessing)
     }
@@ -631,7 +634,7 @@ final class UnsavedWorkTests: XCTestCase {
         try edit(window, "one/notes.txt")
         try openFile("one/more.txt", in: window)
         window.window.close()
-        settle(1)
+        wait("the window to close") { !window.services.documents.isInWindow }
         XCTAssertEqual(UnsavedChangesManager.shared.unsavedDocuments.map(\.doc.content), ["edited"])
         XCTAssertNil(OpenDocuments.document(at: path("one/more.txt")), "its saved files are no longer open")
     }
@@ -646,7 +649,7 @@ extension UnsavedWorkTests {
         try edit(changed, "two/notes.txt")
 
         ProjectWindows.shared.closeAll()
-        settle(0.5)
+        wait("the Close All question") { !asked.isEmpty }
         XCTAssertEqual(asked.map(\.files), [["notes.txt"]])
         for window in [unchanged, changed] {
             XCTAssertTrue(window.services.documents.isInWindow, "a window closed although the person cancelled")
@@ -655,7 +658,7 @@ extension UnsavedWorkTests {
 
         answer = .discard
         ProjectWindows.shared.closeAll()
-        settle(0.5)
+        wait("both windows to close") { !unchanged.services.documents.isInWindow && !changed.services.documents.isInWindow }
         XCTAssertEqual(asked.count, 2)
         for window in [unchanged, changed] { XCTAssertFalse(window.services.documents.isInWindow) }
         XCTAssertFalse(UnsavedChangesManager.shared.hasUnsavedChanges, "quitting would ask again")
@@ -668,11 +671,11 @@ extension UnsavedWorkTests {
         let window = try open("one")
         let first = try newFile(in: window)
         NotificationCenter.default.post(name: .newFile, object: nil)
-        wait { window.services.documents.all.values.filter(\.isUntitledDraft).count == 2 }
+        wait("both drafts") { window.services.documents.all.values.filter(\.isUntitledDraft).count == 2 }
         let (untitled, inFront) = (first.filePath, try XCTUnwrap(window.services.selection.path))
         XCTAssertNotEqual(inFront, untitled)
         window.services.documents.all[inFront]?.change(to: "another draft", basedOn: "")
-        wait { self.editorTexts(window) == ["another draft"] }
+        wait("the second draft in the editor") { self.editorTexts(window) == ["another draft"] }
 
         var shown: [String?] = []
         var named: [String?] = []
@@ -690,7 +693,7 @@ extension UnsavedWorkTests {
         XCTAssertEqual(shown, named)
         XCTAssertEqual(read, [["a draft"], ["another draft"]], "the text in the window; all editors: \(mounted)")
         XCTAssertEqual(window.services.selection.path, inFront, "the file from before did not come back")
-        wait { self.editors(window).count == 1 }
+        wait("only one editor") { self.editors(window).count == 1 }
         XCTAssertEqual(editors(window).map(\.text), ["another draft"], "an editor stayed behind: \(editors(window))")
     }
 
@@ -699,12 +702,13 @@ extension UnsavedWorkTests {
         let draft = try newFile(in: window)
         let split = window.services.selection.splitState
         try openFile("one/notes.txt", in: window)
-        wait { split.fileInFocusedPane == self.path("one/notes.txt") }
+        wait("notes.txt in the first pane") { split.fileInFocusedPane == self.path("one/notes.txt") }
         let first = split.focusedPane
         split.split(direction: .horizontal)
         try openFile("one/more.txt", in: window)
-        wait { split.fileInFocusedPane == self.path("one/more.txt") }
-        settle(0.5)
+        wait("both panes to show their files") {
+            split.fileInFocusedPane == self.path("one/more.txt") && split.file(for: first) == self.path("one/notes.txt")
+        }
         split.focusedPane = first
         let before = split.paneFiles
         XCTAssertEqual(Set(before.values), [path("one/notes.txt"), path("one/more.txt")])
@@ -728,7 +732,7 @@ extension UnsavedWorkTests {
         let draft = try newFile(in: window)
         choose([path("one/notes.txt"), path("one/chosen.txt")])
         NotificationCenter.default.post(name: .saveFile, object: nil)
-        wait(turns: 50) { self.text("one/chosen.txt") != nil }
+        wait("chosen.txt on disk") { self.text("one/chosen.txt") != nil }
         XCTAssertEqual(refused, ["notes.txt"])
         XCTAssertEqual(text("one/chosen.txt"), "a draft")
         XCTAssertTrue(window.services.documents.all[path("one/chosen.txt")] === draft)
@@ -742,14 +746,14 @@ extension UnsavedWorkTests {
         let first = try newFile(in: window)
         NotificationCenter.default.post(name: .newFile, object: nil)
         func drafts() -> [DocumentModel] { window.services.documents.all.values.filter(\.isUntitledDraft) }
-        wait { drafts().count == 2 }
+        wait("both drafts") { drafts().count == 2 }
         let second = try XCTUnwrap(drafts().first { $0 !== first })
         second.change(to: "another draft", basedOn: second.content)
 
         // A second panel would find nothing to choose, and stop the test.
         choose([nil])
         NotificationCenter.default.post(name: .saveAllFiles, object: nil)
-        wait(turns: 50) { self.text("one/notes.txt") == "edited" }
+        wait("the edit saved to notes.txt") { self.text("one/notes.txt") == "edited" }
         XCTAssertEqual(places, [], "no panel opened")
         XCTAssertEqual(text("one/notes.txt"), "edited")
         XCTAssertEqual(unsaved(window).sorted(), ["a draft", "another draft"])
@@ -757,7 +761,7 @@ extension UnsavedWorkTests {
 
         choose([path("one/chosen.txt"), nil])
         NotificationCenter.default.post(name: .saveAllFiles, object: nil)
-        wait(turns: 50) { self.text("one/chosen.txt") != nil }
+        wait("chosen.txt on disk") { self.text("one/chosen.txt") != nil }
         XCTAssertEqual(places, [])
         XCTAssertEqual(text("one/chosen.txt"), "a draft")
         XCTAssertEqual(unsaved(window), ["another draft"])
@@ -783,16 +787,12 @@ extension UnsavedWorkTests {
         defer { FileSystemModel.chooseFolder = chooseFolder }
         let conversation = window.services.conversation
         for mode in ["the editor", "agent mode"] {
-            if mode == "agent mode" {
-                UserDefaults.standard.set(true, forKey: SettingsRegistry.agentModeEnabled.key)
-                NotificationCenter.default.post(name: .toggleAgentMode, object: nil)
-                settle(0.5)
-            }
+            if mode == "agent mode" { switchToAgentMode(in: window) }
             for way in waysToAnotherProject(from: window) {
                 let name = "\(way.name) in \(mode)"
                 asked = []
                 way.open()
-                settle(0.5)
+                wait("the question from \(name)") { !asked.isEmpty }
                 XCTAssertEqual(asked.map(\.files), [["notes.txt"]], name)
                 XCTAssertEqual(window.files.rootPath, path("one"), name)
                 XCTAssertEqual(conversation.projectRoot, path("one"), name)
@@ -803,11 +803,18 @@ extension UnsavedWorkTests {
         }
     }
 
+    private func switchToAgentMode(in window: TestWindow) {
+        XCTAssertEqual(window.window.titleVisibility, .hidden)
+        UserDefaults.standard.set(true, forKey: SettingsRegistry.agentModeEnabled.key)
+        NotificationCenter.default.post(name: .toggleAgentMode, object: nil)
+        wait("agent mode to show the window title") { window.window.titleVisibility == .visible }
+    }
+
     private func newFile(in window: TestWindow) throws -> DocumentModel {
         ProjectWindows.shared.bringToFront(window.window)
         NotificationCenter.default.post(name: .newFile, object: nil)
         func drafts() -> [DocumentModel] { window.services.documents.all.values.filter(\.isUntitledDraft) }
-        wait { !drafts().isEmpty }
+        wait("a new draft") { !drafts().isEmpty }
         let draft = try XCTUnwrap(drafts().first)
         draft.change(to: "a draft", basedOn: draft.content)
         return draft
@@ -851,19 +858,26 @@ extension UnsavedWorkTests {
     private func open(_ project: String) throws -> TestWindow {
         let window = TestWindow()
         windows.append(window)
-        wait { window.services.window != nil }
+        wait("the window to mount") { window.services.window != nil }
         XCTAssertTrue(window.files.openFolder(at: path(project)))
-        wait { window.services.conversation.projectRoot == self.path(project) }
-        XCTAssertEqual(window.services.conversation.projectRoot, path(project))
-        settle(1)
+        let gate = Self.gates.withLock { $0[path(project)] }
+        waitForProject(project, in: window, heldBy: gate)
         return window
+    }
+
+    private func waitForProject(_ project: String, in window: TestWindow, heldBy gate: OpeningGate? = nil) {
+        let conversation = window.services.conversation
+        let expected = gate == nil ? "to open" : "to reach its held scan"
+        wait("project \(project) \(expected)") {
+            conversation.projectRoot == path(project) && (gate?.isWaiting ?? (conversation.openingWorkspace == nil))
+        }
     }
 
     @discardableResult
     private func edit(_ window: TestWindow, _ name: String) throws -> DocumentModel {
         let document = try openFile(name, in: window)
         document.change(to: "edited", basedOn: document.content)
-        settle(0.3)
+        XCTAssertTrue(document.hasUnsavedChanges)
         return document
     }
 
@@ -872,13 +886,7 @@ extension UnsavedWorkTests {
     private func openFile(_ name: String, in window: TestWindow) throws -> DocumentModel {
         XCTAssertTrue(window === windows.last)
         let request = ask(for: name, in: String(name.prefix { $0 != "/" }))
-        wait { request.follow(in: window.services) }
-        if window.services.documents.all[path(name)] == nil {
-            // Slow or lost? A slow one still opens the file.
-            request.note("the limit was reached")
-            wait(turns: 600) { request.follow(in: window.services) }
-            XCTFail("\(name) did not open in time. \(request.report)")
-        }
+        wait("the file \(name)", lastSeen: request.report) { request.follow(in: window.services) }
         return try XCTUnwrap(window.services.documents.all[path(name)])
     }
 
@@ -890,23 +898,15 @@ extension UnsavedWorkTests {
         return request
     }
 
-    private func settle(_ seconds: TimeInterval) {
-        let end = Date().addingTimeInterval(seconds)
-        while Date() < end {
+    private func wait(
+        _ what: String, file: StaticString = #filePath, line: UInt = #line,
+        lastSeen: @autoclosure () -> String = "", until isDone: () -> Bool
+    ) {
+        TestWait.until(what, limit: 300, file: file, line: line, lastSeen: lastSeen()) {
             autoreleasepool {
-                TestWait.oneTurn()
                 for window in windows { window.window.contentView?.layoutSubtreeIfNeeded() }
+                return isDone()
             }
-        }
-    }
-
-    /// The app says when it is done. The limit only ends a hang. It counts the
-    /// turns the app got, not time: a busy machine can pause it for minutes.
-    private func wait(turns: Int = 3000, until isDone: () -> Bool) {
-        for _ in 0..<turns {
-            // Never asked again after that: asking may itself open a project.
-            if isDone() { return }
-            settle(0.1)
         }
     }
 }

@@ -210,8 +210,21 @@ public struct PermissionApprovalRequest: Sendable, Equatable {
     /// authority Harn stamps on the untrusted-folder rule's required approval;
     /// a person's rule cannot claim it, and a reused rule id is not evidence.
     public var isWorkspaceTrustAsk: Bool {
-        policyDecision["required_approval"]?.objectValue?["metadata"]?.objectValue?["authority"]?.stringValue
-            == PermissionPolicyStore.workspaceTrustAuthority
+        approvalMetadata["authority"]?.stringValue == PermissionPolicyStore.workspaceTrustAuthority
+    }
+
+    private var approvalMetadata: [String: ACPValue] {
+        policyDecision["required_approval"]?.objectValue?["metadata"]?.objectValue ?? [:]
+    }
+
+    /// The one place that decides whether only the person may answer, each
+    /// time: no remembered, automatic or default yes counts. Every authority a
+    /// rule names counts, also one this app does not know, so a newer pipeline
+    /// never gets a yes the person did not give. The folder question by itself
+    /// is the exception: a trusted folder's ordinary rules answer the call.
+    public var needsThePerson: Bool {
+        guard let authority = approvalMetadata["authority"], authority != .null else { return false }
+        return !isWorkspaceTrustAsk || approvalMetadata["mode"]?.stringValue != nil
     }
 
     /// True when the Auto review model judged this call before it reached the
@@ -226,6 +239,10 @@ public struct PermissionApprovalRequest: Sendable, Equatable {
         // The trust rule's verdict, not this call's: dropped so an ordinary
         // card does not still say the folder is untrusted.
         for key in ["required_approval", "matched_rule", "reason"] { decision.removeValue(forKey: key) }
+        // The mode still asks about the call itself.
+        if let mode = approvalMetadata["mode"] {
+            decision["required_approval"] = .object(["metadata": .object(["authority": .string("mode"), "mode": mode])])
+        }
         return PermissionApprovalRequest(
             sessionId: sessionId, id: id, toolCallId: toolCallId, toolName: toolName,
             rawArguments: rawArguments, approvalRequest: approvalRequest,
@@ -249,6 +266,13 @@ public struct PermissionApprovalRequest: Sendable, Equatable {
     public var heldReason: String? {
         if riskLabels.contains("lethal_trifecta") {
             return policyDecision["reason"]?.stringValue
+        }
+        if needsThePerson {
+            guard let mode = approvalMetadata["mode"]?.stringValue else { return policyReason }
+            return String(format: NSLocalizedString(
+                "%@ mode asks before every call to a connected server.",
+                comment: "Approval card explanation; the placeholder is a mode's name, such as Ask or Plan."
+            ), mode.prefix(1).uppercased() + mode.dropFirst())
         }
         guard let review = policyDecision["auto_review"]?.objectValue,
               review["reviewer_answered"]?.boolValue == true,
@@ -275,7 +299,18 @@ public struct PermissionApprovalRequest: Sendable, Equatable {
     }
 
     public var scopeDetails: [String] {
-        PermissionRequestContext(request: self).detailLines
+        let context = PermissionRequestContext(request: self)
+        var lines = context.detailLines
+        // Harn sends a masked copy for display. Keep nested fields and the end
+        // of long messages visible in the same scroll area as the decision.
+        if !context.mcpServers.isEmpty, !rawArguments.isEmpty {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+            if let data = try? encoder.encode(rawArguments) {
+                lines.append(String(decoding: data, as: UTF8.self))
+            }
+        }
+        return lines
     }
 
     public func stringArgument(_ key: String) -> String? {

@@ -202,6 +202,34 @@ final class ApprovalQueueTests: XCTestCase {
 
     // MARK: - Helpers
 
+    /// Only the person answers such a question, each time: neither the yes kept
+    /// for the session nor a scope chosen on a shared card stands in.
+    func testAQuestionForThePersonIsNeverAnsweredFromMemory() async throws {
+        func request(_ metadata: [String: ACPValue]) -> PermissionApprovalRequest {
+            PermissionApprovalRequest(
+                toolName: "notes__post", rawArguments: ["text": .string("made up")],
+                policyDecision: ["required_approval": .object(["metadata": .object(metadata)])]
+            )
+        }
+        let yes = AgentToolApprovalDecision(approved: true)
+        for metadata: [String: ACPValue] in [
+            ["authority": .string("mode"), "mode": .string("ask")], ["authority": .string("made_up_later")]
+        ] {
+            let queue = try sessionQueue()
+            await queue.resolve(id: await queue.enqueue(request([:])), decision: yes, scope: .session)
+            let ordinary = await queue.sessionCachedAction(for: request([:]))
+            XCTAssertEqual(ordinary, .allow)
+            for _ in 0..<2 {
+                let id = await queue.enqueue(request(metadata))
+                let waiting = await queue.snapshot().map(\.id)
+                XCTAssertEqual(waiting, [id], "\(metadata)")
+                await queue.resolve(id: id, decision: yes, scope: .session)
+            }
+            let back = await queue.sessionCachedAction(for: request([:]))
+            XCTAssertEqual(back, .allow, "an ordinary call still uses what was remembered")
+        }
+    }
+
     private func sessionQueue() throws -> ApprovalQueue {
         let fixture = try makeTempFixture()
         return ApprovalQueue(policyStore: PermissionPolicyStore(

@@ -598,10 +598,9 @@ mod spend_ceiling_owner_tests {
     /// holds the app to the same bytes.
     #[test]
     fn a_limit_saved_in_the_mac_app_applies_here() {
-        let file: serde_json::Value = serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../../Tests/Fixtures/config-spending-limit-from-mac.json"
-        )))
+        let file: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../Tests/Fixtures/config-spending-limit-from-mac.json"
+        ))
         .expect("fixture parses");
         let config: AgentConfig =
             serde_json::from_value(file["agent"].clone()).expect("agent block parses");

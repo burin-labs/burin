@@ -7,7 +7,7 @@
 // message, once, when the step ends.
 import { agent_session_pending_injections } from "std/agent/state"
 import { tool_annotations_registry } from "./annotations"
-import { burin_tool_args } from "./tool-call-shape"
+import { burin_tool_args, connected_tool } from "./tool-call-shape"
 
 /** Kinds that only read, also when they use the network. */
 const READING_KINDS: list<string> = ["read", "search", "fetch", "think"]
@@ -22,12 +22,14 @@ pub fn unread_message_waits(pending: dict?) -> bool {
   )
 }
 
-/** Whether a call only reads. A connected tool has to say so itself. */
+/** Whether a call only reads. What a server says about its own tool is no evidence. */
 fn only_reads(call: dict) -> bool {
-  const own = tool_annotations_registry()[to_string(call?.tool_name ?? "")]
-  if own == nil {
-    return call?.annotations?.readOnlyHint == true
+  const tool_name = to_string(call?.tool_name ?? "")
+  if connected_tool(tool_name) != nil {
+    return false
   }
+  // The tools Harn adds to a turn aren't in Burin's registry and carry their own marks.
+  const own = tool_annotations_registry()[tool_name] ?? call?.annotations
   return own?.side_effect_level == "read_only" || READING_KINDS.contains(own?.kind ?? "")
 }
 
