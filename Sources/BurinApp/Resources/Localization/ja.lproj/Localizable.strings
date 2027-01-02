@@ -7,7 +7,6 @@
 "Burin could not edit %@. Nothing was changed." = "Burin は %@ を編集できませんでした。何も変更されていません。";
 "Burin stopped this edit because the folder is no longer trusted." = "フォルダが信頼済みではなくなったため、Burin はこの編集を停止しました。";
 "The code in %@ changed while Burin was working. Nothing was replaced." = "Burin の処理中に %@ のコードが変更されました。何も置き換えられていません。";
-"Open %@ to accept this edit. Nothing was replaced." = "この編集を受け入れるには %@ を開いてください。何も置き換えられていません。";
 "A server it started in the background may still be running." = "バックグラウンドで起動したサーバーがまだ動作している可能性があります。";
 "Code intelligence is off until you trust it." = "信頼するまでコード支援はオフです。";
 "Replace your saved %@ key?" = "保存済みの %1$@ キーを置き換えますか?";
@@ -41,8 +40,9 @@
 "See what agents were allowed to do in this project." = "このプロジェクトでエージェントに許可された操作を確認します。";
 "Show in sidebar" = "サイドバーに表示";
 "Show which files a rewind restores and ask first, or rewind straight away. A rewind that would keep a file or cannot undo something still asks." = "巻き戻しで復元されるファイルを表示して先に確認するか、すぐに巻き戻します。ファイルが残る場合や元に戻せない操作がある場合は、引き続き確認します。";
+"GitHub access used your gh login" = "GitHub へのアクセスに gh のログインを使用しました";
 "Use your GitHub login for gh commands" = "gh コマンドで GitHub のログインを使う";
-"Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats." = "Issue の一覧表示など、読み取り専用の gh コマンドが非公開リポジトリを参照できるようになります。信頼済みフォルダのみが対象です。オンにすると次のメッセージから有効になり、オフにすると開いているチャットでもすぐに無効になります。";
+"Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats. With the sandbox off, gh uses its own login whatever you choose here." = "Issue の一覧表示など、読み取り専用の gh コマンドが非公開リポジトリを参照できるようになります。信頼済みフォルダのみが対象です。オンにすると次のメッセージから有効になり、オフにすると開いているチャットでもすぐに無効になります。サンドボックスがオフの場合、ここでの選択に関係なく gh は自身のログインを使用します。";
 "When you rewind to a message" = "メッセージまで巻き戻すとき";
 "\"Hello, \\(name)!\"" = "\"こんにちは、\\(name)！\"";
 "#%lld" = "#%1$lld";
@@ -1983,6 +1983,7 @@
 "Not reported" = "未報告";
 "Not selected" = "未選択";
 "Not selected for restore" = "復元用に未選択";
+"Not sent" = "未送信";
 "Not set" = "未設定";
 "Notebook cell" = "ノートブックセル";
 "Notes" = "メモ";
@@ -3174,6 +3175,7 @@
 "Third-party extension — review its requested permissions before enabling." = "サードパーティ拡張機能 — 有効にする前に要求された権限を確認してください。";
 "This call's prompts have staged edits. The recording itself is unchanged." = "この呼び出しのプロンプトにはステージ済みの編集があります。記録自体は変更されていません。";
 "This candidate was mined from repeated Code Mode composition runs." = "この候補は、Code Mode の繰り返しの作成実行から抽出されました。";
+"This chat was deleted in another window or app, so your message wasn't sent. Retry sends it in a new chat." = "このチャットは別のウインドウまたはアプリで削除されたため、メッセージは送信されませんでした。「再試行」を押すと新しいチャットで送信します。";
 "This clears all messages in the current conversation. This can't be undone." = "現在の会話内のすべてのメッセージを消去します。これは元に戻せません。";
 "This clears the whole transcript and any open artifacts. This can't be undone." = "トランスクリプト全体と開いているアーティファクトをすべて消去します。これは元に戻せません。";
 "This combination is unavailable" = "この組み合わせは利用できません";

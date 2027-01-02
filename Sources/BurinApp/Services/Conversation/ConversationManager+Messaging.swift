@@ -13,7 +13,7 @@ private let conversationMessagingLogger = Logger(subsystem: "com.burin.code", ca
 
 extension ConversationManager {
     var canSubmitComposerMessage: Bool {
-        guard !admittingTurn else { return false }
+        guard !admittingTurn, !isBeingDeleted else { return false }
         // The draft stays in the field until such a question is answered.
         if let question = pendingPlannerQuestion?.request, !question.yesOptions.isEmpty { return false }
         return !isProcessing || canSteerActiveRun
@@ -56,7 +56,7 @@ extension ConversationManager {
             return
         }
 
-        guard provider != nil else { return }
+        guard provider != nil, !isBeingDeleted else { return }
 
         // Warm the on-device title model during this turn so it is resident when
         // the turn finalizes and a title is generated. Idempotent and a no-op
@@ -376,6 +376,7 @@ extension ConversationManager {
         guard provider != nil,
               !isProcessing,
               !admittingTurn,
+              !isBeingDeleted,
               pendingPlannerQuestion == nil,
               pendingChatDebugLaunch == nil,
               !trimmed.isEmpty || !images.isEmpty,

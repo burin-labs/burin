@@ -570,11 +570,6 @@ extension Notification.Name {
     static let addRootToWorkspace = Notification.Name("burin.addRootToWorkspace")
     static let reanchorWorkspace = Notification.Name("burin.reanchorWorkspace")
     static let openRepoWithHandoff = Notification.Name("burin.openRepoWithHandoff")
-    static let getEditorSelection = Notification.Name("burin.getEditorSelection")
-    static let editorSelectionResult = Notification.Name("burin.editorSelectionResult")
-    static let getEditorSelectionForInlineEdit = Notification.Name("burin.getEditorSelectionForInlineEdit")
-    static let editorSelectionForInlineEdit = Notification.Name("burin.editorSelectionForInlineEdit")
-    static let applyInlineEdit = Notification.Name("burin.applyInlineEdit")
 
     // MARK: - Menu names for editor and debugger commands
     // `MenuCommand` sends these to the focused editor or the debugger. Nothing
@@ -593,11 +588,6 @@ extension Notification.Name {
     static let debugStepIn = Notification.Name("burin.debugStepIn")
     static let debugStepOut = Notification.Name("burin.debugStepOut")
     static let debugStop = Notification.Name("burin.debugStop")
-
-    // MARK: - Code Application
-    static let applyCodeReplaceSelection = Notification.Name("burin.applyCodeReplaceSelection")
-    static let applyCodeInsertAtCursor = Notification.Name("burin.applyCodeInsertAtCursor")
-    static let applyCodeCreateNewFile = Notification.Name("burin.applyCodeCreateNewFile")
 
     // MARK: - Git & Version Control
     static let gitCommit = Notification.Name("burin.gitCommit")
