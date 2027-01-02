@@ -1,0 +1,1 @@
+- A chat on Automatic keeps its model until your settings or the installed models change.

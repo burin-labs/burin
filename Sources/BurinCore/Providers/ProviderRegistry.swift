@@ -19,8 +19,8 @@ public final class ProviderRegistry: @unchecked Sendable {
     /// bypassing the process-wide `.shared` singleton.
     ///
     /// `.shared` is mutated at runtime: `HarnVMBridge.refreshProviderRegistryFromRuntime`
-    /// replaces its storage with the Harn *runtime* catalog after any pipeline
-    /// `start()`. Code that needs the vendored catalog's own contents
+    /// replaces its storage with the Harn *runtime* catalog when a chat's engine
+    /// starts. Code that needs the vendored catalog's own contents
     /// deterministically — e.g. catalog-content tests that would otherwise be
     /// poisoned by an earlier pipeline test under a shared-process (non-parallel)
     /// run — must build its own instance instead of reading `.shared`.
@@ -277,6 +277,8 @@ public final class ProviderRegistry: @unchecked Sendable {
     }
 
     public func refresh(catalogJSON data: Data) throws {
+        // The same list is no change, so nothing chooses a model again.
+        if withStorage({ $0.source == data }) { return }
         let refreshed = try Self.effectiveStorage(catalogJSON: data)
         installEffectiveStorage(refreshed)
     }
@@ -304,6 +306,7 @@ public final class ProviderRegistry: @unchecked Sendable {
         }
         let policy = try HostCoreDefaults(catalogJSON: json)
         var refreshed = Self.storage(from: catalog)
+        refreshed.source = data
         refreshed.defaultSelectionPolicy = policy
         refreshed.hostedCredentialSets = try HostCoreDefaults.hostedCredentialSets(catalogJSON: json)
         return refreshed
@@ -756,6 +759,8 @@ extension ProviderRegistry {
         let models: [ModelEntry]
         let families: [ModelFamily]
         let qcDefaults: [String: String]
+        /// What a runtime sent, to tell a new list from the same one.
+        var source: Data?
         var defaultSelectionPolicy: HostCoreDefaults?
         /// Hosted provider id to every credential name that unlocks it, from the
         /// shared first-run rule in the host core.

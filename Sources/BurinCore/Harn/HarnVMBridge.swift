@@ -290,8 +290,9 @@ public final class HarnVMBridge: @unchecked Sendable {
         )
         turnLifecycleLog.info("start: runtime launched (pid \(process.processIdentifier)); initializing")
         try await initializeAgent()
-        turnLifecycleLog.info("start: runtime initialized; refreshing providers")
-        try await refreshProviderRegistryFromRuntime()
+        turnLifecycleLog.info("start: runtime initialized")
+        // A chat's engine sets the app's model list. Helper runs leave it alone.
+        if keepsRuntimeAlive { try await refreshProviderRegistryFromRuntime() }
         launchedSessionPolicy = policy
         return policy
     }

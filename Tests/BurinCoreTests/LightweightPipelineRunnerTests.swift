@@ -23,7 +23,7 @@ final class LightweightPipelineRunnerTests: XCTestCase {
         // argv. Its host/call uses the same runtime.set_result wire request
         // that HarnHostServer dispatches into LightweightPipelineRunner's
         // registered host.runtime.set_result callback.
-        for name in ["result", "empty", "no-result", "process-error", "exit-initialize", "exit-catalog", "exit-session", "exit-late", "exit-held"] {
+        for name in ["result", "empty", "no-result", "process-error", "exit-initialize", "exit-session", "exit-late", "exit-held"] {
             try "pipeline default(harness: Harness) { }\n".write(
                 to: pipelines.appendingPathComponent("\(name).harn"),
                 atomically: true,
@@ -83,7 +83,7 @@ final class LightweightPipelineRunnerTests: XCTestCase {
         }
 
         for (name, method) in [
-            ("exit-initialize", "initialize"), ("exit-catalog", "_harn/providerCatalog"), ("exit-session", "session/new"),
+            ("exit-initialize", "initialize"), ("exit-session", "session/new"),
             ("exit-late", "session/new"), ("exit-held", "session/new")
         ] {
             do {
@@ -228,7 +228,7 @@ private func lightweightResultTransportScript() -> String {
         method = message.get("method")
         request_id = message.get("id")
 
-        exit_at = {"exit-initialize.harn": "initialize", "exit-catalog.harn": "_harn/providerCatalog", "exit-session.harn": "session/new"}
+        exit_at = {"exit-initialize.harn": "initialize", "exit-session.harn": "session/new"}
         if pipeline in exit_at and method == exit_at[pipeline]:
             print("fixture request exited before reply", file=sys.stderr, flush=True)
             sys.exit(2)
@@ -238,9 +238,6 @@ private func lightweightResultTransportScript() -> String {
 
         if method == "initialize":
             send({"jsonrpc": "2.0", "id": request_id, "result": {}})
-        elif method == "_harn/providerCatalog":
-            send({"jsonrpc": "2.0", "id": request_id,
-                  "error": {"code": -32000, "message": "catalog unavailable in fixture"}})
         elif method == "session/new":
             send({"jsonrpc": "2.0", "id": request_id, "result": {"sessionId": "fixture"}})
         elif method == "session/set_mode":
