@@ -721,13 +721,12 @@ extension EditorView {
         }
         // Last, because it walks the project tree: everything above is cheap
         // and should land before the launcher finishes detecting (bc#6610).
-        await RunConfigurationManager.shared.loadForProject(root)
+        await services.runConfigurations(in: root).findConfigurations()
     }
 
     func launchPreferredRunConfiguration() {
         guard canLaunchProjectCommand() else { return }
-        let manager = RunConfigurationManager.shared
-        guard let config = manager.configurationToRun(in: fileSystem.rootPath, activeFilePath: selectedFilePath) else {
+        guard let config = runConfigurations?.configurationToRun(activeFilePath: selectedFilePath) else {
             // Where one is made.
             if fileSystem.rootPath == nil { NSSound.beep() } else { showRunConfigurationEditor = true }
             return
@@ -749,7 +748,7 @@ extension EditorView {
         showTerminal = true
         bottomPanelTab = .terminal
         terminalTabManager.launch(request)
-        RunConfigurationManager.shared.selectConfiguration(id: config.id)
+        runConfigurations?.selectConfiguration(id: config.id)
     }
 
     func canLaunchProjectCommand() -> Bool {

@@ -82,6 +82,19 @@ final class MenuCommandTests: XCTestCase {
         try waitUntil(.gitCommit, isEnabled: true)
     }
 
+    func testRunConfigurationsNeedAProject() throws {
+        let window = try MountedEditorWindow(opensProject: false)
+        defer { window.close() }
+        TestWait.until("the window takes commands") { MenuCommand.isTaken(.toggleSidebar) }
+        XCTAssertFalse(MenuCommand.isTaken(.runSelectedConfiguration))
+        XCTAssertFalse(MenuCommand.isTaken(.editRunConfigurations), "it would open an empty sheet")
+
+        window.fileSystem.openFolder(at: window.directory.path)
+        TestWait.until("both usable with a project") {
+            MenuCommand.isTaken(.runSelectedConfiguration) && MenuCommand.isTaken(.editRunConfigurations)
+        }
+    }
+
     func testCommandsOfTheEditorAreDimInAgentMode() throws {
         let setting = SettingsRegistry.agentModeEnabled.key
         let before = UserDefaults.standard.object(forKey: setting)
