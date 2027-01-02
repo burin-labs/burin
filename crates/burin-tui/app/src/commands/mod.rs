@@ -78,7 +78,7 @@ use burin_tui_commands::{CommandResult, Overlay as CmdOverlay};
 use burin_tui_engine::AcpClientTransport;
 use burin_tui_host::ProviderCredentialStore;
 use burin_tui_state::Overlay as UiOverlay;
-use burin_tui_util::{connectors, session_config};
+use burin_tui_util::connectors;
 #[cfg(test)]
 use std::path::Path;
 use std::path::PathBuf;
@@ -86,7 +86,6 @@ use std::path::PathBuf;
 use crate::core::{App, InterruptOutcome};
 
 use connector_credentials::{apply_burin_connector_credentials, connector_api_key_target};
-use services::run_native_harn_command;
 use util::model_selector_arg;
 
 pub(crate) use util::budget_rearm_params;
