@@ -2007,6 +2007,7 @@
 "Not reported" = "보고되지 않음";
 "Not selected" = "선택되지 않음";
 "Not selected for restore" = "복원용으로 선택되지 않음";
+"Not sent" = "전송되지 않음";
 "Not set" = "설정되지 않음";
 "Notebook cell" = "노트북 셀";
 "Notes" = "메모";
@@ -3207,6 +3208,7 @@
 "Third-party extension — review its requested permissions before enabling." = "타사 확장 프로그램 — 활성화하기 전에 요청한 권한을 검토하세요.";
 "This call's prompts have staged edits. The recording itself is unchanged." = "이 호출의 프롬프트에는 준비된 편집이 있습니다. 녹화 자체는 변경되지 않았습니다.";
 "This candidate was mined from repeated Code Mode composition runs." = "이 후보는 반복된 Code Mode 작성 실행에서 추출되었습니다.";
+"This chat was deleted in another window or app, so your message wasn't sent. Retry sends it in a new chat." = "이 채팅은 다른 창이나 앱에서 삭제되어 메시지가 전송되지 않았습니다. ‘다시 시도’를 누르면 새 채팅에서 보냅니다.";
 "This clears all messages in the current conversation. This can't be undone." = "현재 대화의 모든 메시지를 지웁니다. 이 작업은 되돌릴 수 없습니다.";
 "This clears the whole transcript and any open artifacts. This can't be undone." = "전체 대화 기록과 열려 있는 모든 아티팩트를 지웁니다. 이 작업은 되돌릴 수 없습니다.";
 "This combination is unavailable" = "이 조합은 사용할 수 없습니다";

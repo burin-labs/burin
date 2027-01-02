@@ -2007,6 +2007,7 @@
 "Not reported" = "未報告";
 "Not selected" = "未選択";
 "Not selected for restore" = "復元用に未選択";
+"Not sent" = "未送信";
 "Not set" = "未設定";
 "Notebook cell" = "ノートブックセル";
 "Notes" = "メモ";
@@ -3207,6 +3208,7 @@
 "Third-party extension — review its requested permissions before enabling." = "サードパーティ拡張機能 — 有効にする前に要求された権限を確認してください。";
 "This call's prompts have staged edits. The recording itself is unchanged." = "この呼び出しのプロンプトにはステージ済みの編集があります。記録自体は変更されていません。";
 "This candidate was mined from repeated Code Mode composition runs." = "この候補は、Code Mode の繰り返しの作成実行から抽出されました。";
+"This chat was deleted in another window or app, so your message wasn't sent. Retry sends it in a new chat." = "このチャットは別のウインドウまたはアプリで削除されたため、メッセージは送信されませんでした。「再試行」を押すと新しいチャットで送信します。";
 "This clears all messages in the current conversation. This can't be undone." = "現在の会話内のすべてのメッセージを消去します。これは元に戻せません。";
 "This clears the whole transcript and any open artifacts. This can't be undone." = "トランスクリプト全体と開いているアーティファクトをすべて消去します。これは元に戻せません。";
 "This combination is unavailable" = "この組み合わせは利用できません";

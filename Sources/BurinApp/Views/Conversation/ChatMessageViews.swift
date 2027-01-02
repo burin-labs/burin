@@ -60,6 +60,7 @@ struct ChatEntryView: View {
     var projectRoot: String = ""
     var onRollback: ((UUID) -> Void)?
     var onRetry: (() -> Void)?
+    var canRetryUnsent = false
     var onSwitchBranch: ((Int) -> Void)?
     var onStartSideChat: (() -> Void)?
     var onReplacePendingInject: ((UUID, String) -> Void)?
@@ -95,6 +96,8 @@ struct ChatEntryView: View {
                         text: entry.displayText ?? entry.text,
                         entryId: entry.id,
                         injectState: entry.injectState,
+                        isUnsent: entry.isUnsent,
+                        onRetryUnsent: canRetryUnsent ? onRetry : nil,
                         canRewind: entry.historyAnchor != nil && entry.callerMessageId != nil,
                         onRollback: onRollback,
                         onStartSideChat: onStartSideChat,
@@ -318,6 +321,8 @@ struct UserMessageView: View {
     let text: String
     let entryId: UUID
     var injectState: ChatEntryInjectState?
+    var isUnsent = false
+    var onRetryUnsent: (() -> Void)?
     /// Harn's history holds this message, so the conversation can fork before it.
     var canRewind = false
     var onRollback: ((UUID) -> Void)?
@@ -373,7 +378,7 @@ struct UserMessageView: View {
         case .revoked:
             return ", revoked before delivery"
         case .delivered, .none:
-            return ""
+            return isUnsent ? ", \(L10n.Chat.notSent)" : ""
         }
     }
 
@@ -427,6 +432,7 @@ struct UserMessageView: View {
                 }
                 inlineStateBadge
                     .accessibilityHidden(true)
+                if isUnsent { MessageRetryLine(text: L10n.Chat.notSent, onRetry: onRetryUnsent) }
                 if canPreviewTurnRewind {
                     Button(action: { onPreviewTurnRewind?(entryId) }, label: {
                         Image(systemName: "arrow.uturn.backward.circle")

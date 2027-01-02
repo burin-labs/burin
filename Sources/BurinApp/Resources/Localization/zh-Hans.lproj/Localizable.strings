@@ -2007,6 +2007,7 @@
 "Not reported" = "未报告";
 "Not selected" = "未选择";
 "Not selected for restore" = "未选择恢复项";
+"Not sent" = "未发送";
 "Not set" = "未设置";
 "Notebook cell" = "笔记本单元";
 "Notes" = "笔记";
@@ -3207,6 +3208,7 @@
 "Third-party extension — review its requested permissions before enabling." = "第三方扩展 — 启用前请查看其请求的权限。";
 "This call's prompts have staged edits. The recording itself is unchanged." = "此调用的提示词已有已暂存的编辑。录制本身未被更改。";
 "This candidate was mined from repeated Code Mode composition runs." = "此候选项是从重复的 Code Mode 组合运行中挖掘出来的。";
+"This chat was deleted in another window or app, so your message wasn't sent. Retry sends it in a new chat." = "此聊天已在其他窗口或应用中删除，因此你的消息未发送。“重试”会在新聊天中发送它。";
 "This clears all messages in the current conversation. This can't be undone." = "这会清除当前对话中的所有消息。此操作无法撤销。";
 "This clears the whole transcript and any open artifacts. This can't be undone." = "这会清除整个转录以及所有打开的工件。此操作无法撤销。";
 "This combination is unavailable" = "此组合不可用";
