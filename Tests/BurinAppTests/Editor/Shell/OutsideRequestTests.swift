@@ -265,6 +265,25 @@ final class OutsideRequestTests: XCTestCase {
         expectProjects([one.directory, two.directory], front: one.directory, "a file")
     }
 
+    /// The window in front has a project the file is not part of.
+    func testAFileWithoutAProjectOpensInAWindowWithoutOne() throws {
+        let one = try open()
+        let folder = try makeFolder()
+        for name in ["first.txt", "second.txt"] {
+            let file = folder.appendingPathComponent(name)
+            try "text".write(to: file, atomically: true, encoding: .utf8)
+            SystemIntegrationActionHandler.shared.handle(.openFile(path: file.path, projectPath: nil))
+            TestWait.until("a window for \(name)") { windows.count == 2 }
+            let window = try XCTUnwrap(windows.last)
+            expect(name, in: window)
+            XCTAssertTrue(window.wait { window.services.conversation.activeFilePath == file.path }, "\(name) is not shown")
+            XCTAssertNil(window.fileSystem.rootPath, "its folder became the project")
+        }
+        XCTAssertEqual(TestWait.steady("the windows", turns: 30) { windows.count }, 2)
+        XCTAssertFalse(one.services.documents.all.keys.contains { $0.hasPrefix(folder.path) })
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted(), ["first.txt", "second.txt"])
+    }
+
     // MARK: - Files
 
     func testAFileOpensInTheWindowThatHasItsProject() throws {
