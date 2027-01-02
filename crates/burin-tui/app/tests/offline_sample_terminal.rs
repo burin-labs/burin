@@ -110,6 +110,8 @@ impl SampleTerminal {
                     self.output.extend_from_slice(&buffer[..count]);
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+                // Linux: the product is gone. Its exit and last words follow.
+                Err(error) if error.raw_os_error() == Some(libc::EIO) => break,
                 Err(error) => panic!("read terminal: {error}"),
             }
         }
@@ -157,6 +159,7 @@ impl SampleTerminal {
         self.master = File::open("/dev/null").unwrap();
         self.child.0.wait().unwrap();
         let (master, child) = spawn_terminal(
+            Terminal::Controlling,
             self.dirs[0].path(),
             self.dirs[1].path(),
             self.dirs[2].path(),
@@ -174,7 +177,14 @@ impl SampleTerminal {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Terminal {
+    Controlling,
+    NotControlling,
+}
+
 fn spawn_terminal(
+    kind: Terminal,
     home: &Path,
     project: &Path,
     install: &Path,
@@ -219,12 +229,15 @@ fn spawn_terminal(
         .stderr(Stdio::from(slave.try_clone().unwrap()));
     command.args(arguments).envs(environment.iter().copied());
     unsafe {
-        command.pre_exec(|| {
+        command.pre_exec(move || {
             #[cfg(target_vendor = "apple")]
             let set_controlling_terminal = libc::TIOCSCTTY.into();
             #[cfg(not(target_vendor = "apple"))]
             let set_controlling_terminal = libc::TIOCSCTTY;
-            if libc::setsid() < 0 || libc::ioctl(0, set_controlling_terminal, 0) < 0 {
+            if libc::setsid() < 0
+                || (kind == Terminal::Controlling
+                    && libc::ioctl(0, set_controlling_terminal, 0) < 0)
+            {
                 return Err(std::io::Error::last_os_error());
             }
             // Start the product with hangup ignored, as `nohup` and some
@@ -242,11 +255,16 @@ fn spawn_terminal(
 }
 
 fn start_sample() -> SampleTerminal {
+    start_sample_in(Terminal::Controlling)
+}
+
+fn start_sample_in(kind: Terminal) -> SampleTerminal {
     let home = tempfile::tempdir().unwrap();
     let project = tempfile::tempdir().unwrap();
     let install = tempfile::tempdir().unwrap();
     std::fs::create_dir(home.path().join(".burin")).unwrap();
-    let (master, child) = spawn_terminal(home.path(), project.path(), install.path(), &[], &[]);
+    let (master, child) =
+        spawn_terminal(kind, home.path(), project.path(), install.path(), &[], &[]);
     let mut terminal = SampleTerminal {
         child,
         master,
@@ -287,6 +305,8 @@ fn run_sample(git: bool) -> SampleTerminal {
             submitted = true;
         }
         if submitted && !approved && visible.contains("[Ctrl+Y] Allow") {
+            // A new card ignores keys for half a second.
+            std::thread::sleep(Duration::from_millis(700));
             terminal.send(b"\x19");
             approved = true;
         }
@@ -322,7 +342,16 @@ fn run_sample(git: bool) -> SampleTerminal {
 
 #[test]
 fn closing_the_terminal_owner_ends_the_product() {
-    let mut terminal = start_sample();
+    closing_the_terminal_ends_the_product(start_sample());
+}
+
+/// The system signals only the programs a terminal controls.
+#[test]
+fn closing_a_terminal_that_sends_no_signal_ends_the_product() {
+    closing_the_terminal_ends_the_product(start_sample_in(Terminal::NotControlling));
+}
+
+fn closing_the_terminal_ends_the_product(mut terminal: SampleTerminal) {
     let owner = terminal.child.0.id();
     // Startup draws the first frame before spawning the warm. Keep pumping
     // its terminal until a child exists, so shutdown cannot pass vacuously.
@@ -632,14 +661,14 @@ fn conversation_only_rewind_leaves_the_sample_file_edited() {
 fn opening_a_folder_runs_none_of_its_programs_before_the_trust_question() {
     let project = tempfile::tempdir().unwrap();
     let ran = common::init_repo_naming_programs(project.path());
-    let mut undecided = open_folder(project.path(), false);
+    let mut undecided = open_folder(project.path(), false, None);
     undecided.wait_for("the trust question", |visible| {
         visible.contains("Trust this folder")
     });
     assert_eq!(ran(), Vec::<String>::new(), "before the question");
     drop(undecided);
 
-    let mut trusted = open_folder(project.path(), true);
+    let mut trusted = open_folder(project.path(), true, None);
     trusted.wait_for("the composer", |visible| visible.contains("enter: send"));
     assert!(
         ran().contains(&"ran-fsmonitor".to_string()),
@@ -648,7 +677,9 @@ fn opening_a_folder_runs_none_of_its_programs_before_the_trust_question() {
     );
 }
 
-fn open_folder(project: &Path, trusted: bool) -> SampleTerminal {
+/// Open `project`. `replies` is a recorded model's script, one JSON value per
+/// line; with one, edits inside the folder need no approval card.
+fn open_folder(project: &Path, trusted: bool, replies: Option<&str>) -> SampleTerminal {
     let dirs = [(); 3].map(|()| tempfile::tempdir().unwrap());
     let burin = dirs[0].path().join(".burin");
     std::fs::create_dir(&burin).unwrap();
@@ -661,15 +692,31 @@ fn open_folder(project: &Path, trusted: bool) -> SampleTerminal {
         )
         .unwrap();
     }
+    let script = dirs[2].path().join("replies.jsonl");
+    let mut environment = vec![
+        ("HARN_LLM_PROVIDER", "ollama"),
+        ("HARN_LLM_MODEL", "devstral-small-2:24b"),
+    ];
+    if let Some(replies) = replies {
+        std::fs::write(&script, replies).unwrap();
+        std::fs::write(
+            burin.join("config.json"),
+            r#"{"privacy":{"inferenceReach":"localOnly","allowTrainingDiscounts":false},"tui":{"session":{"approvalRung":"auto"}}}"#,
+        )
+        .unwrap();
+        environment = vec![
+            ("HARN_LLM_PROVIDER", "mock"),
+            ("HARN_LLM_MODEL", "recorded-replies"),
+            ("BURIN_LLM_MOCK_PATH", script.to_str().unwrap()),
+        ];
+    }
     let (master, child) = spawn_terminal(
+        Terminal::Controlling,
         dirs[0].path(),
         project,
         dirs[2].path(),
         &[project.as_ref()],
-        &[
-            ("HARN_LLM_PROVIDER", "ollama"),
-            ("HARN_LLM_MODEL", "devstral-small-2:24b"),
-        ],
+        &environment,
     );
     SampleTerminal {
         master,
@@ -679,4 +726,73 @@ fn open_folder(project: &Path, trusted: bool) -> SampleTerminal {
         sample: PathBuf::new(),
         dirs,
     }
+}
+
+/// Let a recorded model make `edits` in `project`, one `edit` call each, and
+/// return once its turn is over.
+fn edit_files(project: &Path, edits: &[serde_json::Value]) -> SampleTerminal {
+    let auxiliary =
+        r#"{"id":"auxiliary","scope":"default","consume":"sticky","match":"*","text":"{}"}"#;
+    let mut replies = format!("{{\"schemaVersion\":1,\"strictScopes\":false}}\n{auxiliary}\n");
+    for (index, edit) in edits.iter().enumerate() {
+        let reply = serde_json::json!({
+            "id": format!("edit-{index}"), "scope": "agent.main", "consume": "once", "match": "*",
+            "text": "Working.", "tool_calls": [{"name": "edit", "arguments": edit}]
+        });
+        replies.push_str(&format!("{reply}\n"));
+    }
+    let complete = serde_json::json!({
+        "id": "complete", "scope": "agent.main", "consume": "sticky", "match": "*",
+        "text": "<user_response>The edits are made.</user_response><done>##DONE##</done>"
+    });
+    replies.push_str(&format!("{complete}\n"));
+    let mut terminal = open_folder(project, true, Some(&replies));
+    terminal.wait_for("the composer", |visible| visible.contains("enter: send"));
+    terminal.send(b"Change the file.\r");
+    terminal.wait_for("the finished turn", |visible| {
+        visible.contains("The edits are made.") && visible.contains(" idle ")
+    });
+    terminal
+}
+
+/// The review cannot take back this edit, which is not at the top of its file.
+/// That is an answer about one file, not the end of the program.
+#[test]
+fn a_refused_review_decision_names_the_file_and_keeps_it_listed() {
+    let project = tempfile::tempdir().unwrap();
+    let file = project.path().join("a.txt");
+    let lines = |range: std::ops::RangeInclusive<u32>| -> String {
+        range.map(|line| format!("line {line}\n")).collect()
+    };
+    std::fs::write(&file, lines(1..=40)).unwrap();
+    let old = lines(20..=34);
+    let new = old
+        .replace("line 20\n", "first change\n")
+        .replace("line 34\n", "second change\n");
+    let mut terminal = edit_files(
+        project.path(),
+        &[serde_json::json!({
+            "action": "exact_patch", "path": "a.txt", "old_string": old, "new_string": new
+        })],
+    );
+    let edited = std::fs::read_to_string(&file).unwrap();
+    assert!(edited.contains("line 19\nfirst change\n"), "{edited}");
+
+    terminal.send(b"/review\r");
+    terminal.wait_for("the two changes", |visible| {
+        visible.contains("a.txt, hunks: 2")
+    });
+    terminal.send(b" ");
+    terminal.wait_for("the mark", |visible| {
+        visible.contains(", ↩ marked for revert")
+    });
+    terminal.send(b"\r");
+    let screen = terminal.wait_for("the refusal", |visible| {
+        visible.contains("Cannot apply review decision for a.txt")
+    });
+    assert!(
+        screen.contains("a.txt, hunks: 2") && screen.contains(", ↩ marked for revert"),
+        "the file stays listed with its mark: {screen}"
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), edited);
 }

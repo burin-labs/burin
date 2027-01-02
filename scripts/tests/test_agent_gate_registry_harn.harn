@@ -23,7 +23,7 @@ pipeline test_every_product_selector_reads_a_known_key_and_rejects_a_new_key(
     "burin-host-input": "func example() { let value = payload(\"__KEY__\") }",
     "burin-host-agent-settings":
       "struct Example { var fields: [String: String] { [\"__KEY__\": \"a value, never a key\"] } }",
-    "burin-env-escalation": "fn example(harness: Harness) { return harness.env.get(\"__KEY__\") }",
+    "burin-env-provider-catalog": "fn example(harness: Harness) { return harness.env.get(\"__KEY__\") }",
     "burin-env-flags": "fn example(env: HarnessEnv) { return env.get(\"__KEY__\") }",
     "burin-timeout-input": "fn example(input: dict) { return input.__KEY__ }",
   }

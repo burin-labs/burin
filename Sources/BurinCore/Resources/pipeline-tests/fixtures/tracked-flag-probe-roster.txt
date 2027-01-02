@@ -9,8 +9,6 @@ agent.created_file_narrow_verify
 agent.digest_injection
 agent.dispatch.parallel_tool_calls
 agent.experiment_prompt_variant
-agent.escalate_on_compile_error
-agent.escalate_on_verify_fail
 agent.feature_audit_trail
 agent.goal_scoped_context
 agent.learned_gotcha_cards
@@ -27,7 +25,6 @@ agent.repair_skip_when_unconverged
 agent.search_hybrid_rerank
 agent.spec_contract
 agent.static_pattern_version_gate
-agent.stop_policy
 agent.structural_repo_map_context
 agent.symbol_grounding
 agent.feature_task_scope_guard
@@ -36,6 +33,5 @@ agent.verbatim_edit_body
 agent.tool_use_calibration
 agent.turn_cap
 agent.verification_profile_gate
-agent.verify_fail_churn_credit_cap
 harness.compaction.no_compact_pin
 harness.compaction.observation_mask_tuning

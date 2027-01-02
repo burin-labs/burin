@@ -45,17 +45,23 @@ enum BoundedCLIProcessRunner {
         arguments: [String],
         projectRoot: String,
         environment: [String: String],
-        timeoutSeconds: TimeInterval = 10
+        timeoutSeconds: TimeInterval = 10,
+        endsWhenCancelled: Bool = false
     ) async -> BoundedCLIProcessResult {
-        await Task.detached(priority: .utility) {
-            runBlocking(
-                binaryPath: binaryPath,
-                arguments: arguments,
-                projectRoot: projectRoot,
-                environment: environment,
-                timeoutSeconds: timeoutSeconds
-            )
-        }.value
+        let child = RunningChild()
+        return await withTaskCancellationHandler {
+            await Task.detached(priority: .utility) {
+                runBlocking(
+                    BoundedCLIProcessInvocation(
+                        binaryPath: binaryPath, arguments: arguments, projectRoot: projectRoot,
+                        environment: environment, timeoutSeconds: timeoutSeconds
+                    ),
+                    child: child
+                )
+            }.value
+        } onCancel: {
+            if endsWhenCancelled { child.terminate(grace: 1) }
+        }
     }
 
     /// Run a long-lived Harn command while delivering stdout one line at a
@@ -68,7 +74,7 @@ enum BoundedCLIProcessRunner {
         _ invocation: BoundedCLIProcessInvocation,
         onLine: @escaping @Sendable (String) -> Void
     ) async -> BoundedCLIProcessResult {
-        let child = StreamingChild()
+        let child = RunningChild()
         return await withTaskCancellationHandler {
             await Task.detached(priority: .utility) {
                 runStreamingBlocking(
@@ -83,7 +89,7 @@ enum BoundedCLIProcessRunner {
     }
 
     /// The running child, so a cancel that races its launch still stops it.
-    private final class StreamingChild: @unchecked Sendable {
+    private final class RunningChild: @unchecked Sendable {
         private let lock = NSLock()
         private var process: Process?
         private var cancelled = false
@@ -111,19 +117,16 @@ enum BoundedCLIProcessRunner {
     }
 
     private static func runBlocking(
-        binaryPath: String,
-        arguments: [String],
-        projectRoot: String,
-        environment: [String: String],
-        timeoutSeconds: TimeInterval
+        _ invocation: BoundedCLIProcessInvocation, child: RunningChild
     ) -> BoundedCLIProcessResult {
-        var commandEnvironment = environment
+        var commandEnvironment = invocation.environment
         commandEnvironment["TERM"] = commandEnvironment["TERM"] ?? "dumb"
         commandEnvironment["LANG"] = commandEnvironment["LANG"] ?? "en_US.UTF-8"
         switch SubprocessDrain.capture(
-            executable: binaryPath, arguments: arguments,
-            currentDirectory: projectRoot, environment: commandEnvironment,
-            timeout: timeoutSeconds, outputMode: .combined
+            executable: invocation.binaryPath, arguments: invocation.arguments,
+            currentDirectory: invocation.projectRoot, environment: commandEnvironment,
+            timeout: invocation.timeoutSeconds, outputMode: .combined,
+            onLaunch: { if !child.attach($0) { $0.terminate() } }
         ) {
         case .success(let result):
             return completedResult(capturedOutput: result.stdout, exitCode: result.exitCode)
@@ -143,7 +146,7 @@ enum BoundedCLIProcessRunner {
 
     private static func runStreamingBlocking(
         _ invocation: BoundedCLIProcessInvocation,
-        child: StreamingChild,
+        child: RunningChild,
         onLine: @escaping @Sendable (String) -> Void
     ) -> BoundedCLIProcessResult {
         let process = Process()

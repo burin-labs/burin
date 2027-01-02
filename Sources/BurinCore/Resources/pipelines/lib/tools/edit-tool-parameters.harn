@@ -1,5 +1,3 @@
-import { precise_edit_schema_compact_enabled } from "../host/precise-edit-tools"
-import { compact_edit_parameter_descriptions } from "./compact-edit-schema"
 import {
   base_edit_actions,
   edit_schema_is_compact,
@@ -67,33 +65,31 @@ pub fn edit_tool_parameters(harness: Harness, options: dict = {}) -> dict {
       },
     }
   }
-  let parameters: dict = {
+  return {
     action: {
       type: "string",
       enum: full_actions,
       // The wrong-action guard is in the tool description; stated once.
-      description: "Single edit action. Omit only for same-file `ops` batch mode.",
+      description: "Omit only for an `ops` batch.",
       required: false,
     },
     range_start: {
       type: "number",
-      description:
-        "1-based start line for replace_range/insert_after/insert_before/delete_range; pass `anchor` instead when safer.",
+      description: "1-based start line; or use `anchor`.",
       required: false,
     },
     range_end: {
       type: "number",
       description:
-        "1-based inclusive end line for replace_range/delete_range. replace_range defaults to range_start (single line) when omitted; delete_range requires an explicit end.",
+        "Inclusive end line. Required for delete_range; replace_range defaults to one line.",
       required: false,
     },
     anchor: {
       type: "string",
-      description:
-        "Exact current line text or a unique substring identifying WHERE to insert/replace; alternative to range_start. Runtime resolves it and errors on a missing/ambiguous anchor.",
+      description: "Exact current line or unique substring, instead of range_start.",
       required: false,
     },
-    path: {type: "string", description: "Relative path to the file being edited", required: true},
+    path: {type: "string", description: "Workspace-relative file.", required: true},
     content: {
       type: "string",
       description: multiline_string_description(
@@ -102,27 +98,16 @@ pub fn edit_tool_parameters(harness: Harness, options: dict = {}) -> dict {
           "prompts/edit-tool-parameters/full-file-contents-for-action-create.harn.prompt",
           {},
         ),
-        "Full file contents for action='create', or replacement text for replace_range/insert_after/insert_before.",
+        "Full file text for create, or the new text for append and line actions.",
         options,
       ),
       required: false,
     },
-    name: {
-      type: "string",
-      description:
-        "New function/method or symbol name for action='insert_function' or 'insert_method'",
-      required: false,
-    },
-    class: {
-      type: "string",
-      description:
-        "Enclosing class/struct/type name for action='insert_method' — the new method is added inside this type's body.",
-      required: false,
-    },
+    name: {type: "string", description: "New function/method name.", required: false},
+    class: {type: "string", description: "Enclosing type for insert_method.", required: false},
     signature: {
       type: "string",
-      description:
-        "Full signature line for action='insert_function'/'insert_method' such as `func TestX(t *testing.T)`",
+      description: "Full signature line, e.g. `func TestX(t *testing.T)`.",
       required: false,
     },
     body: {
@@ -133,7 +118,7 @@ pub fn edit_tool_parameters(harness: Harness, options: dict = {}) -> dict {
           "prompts/edit-tool-parameters/function-method-body-for-action-insert.harn.prompt",
           {},
         ),
-        "Function/method body for action='insert_function'/'insert_method', without outer braces when appropriate.",
+        "New function/method body, without outer braces when appropriate.",
         options,
       ),
       required: false,
@@ -141,13 +126,12 @@ pub fn edit_tool_parameters(harness: Harness, options: dict = {}) -> dict {
     position: {
       type: "string",
       description:
-        "insert_function position: end (default), start, after:Symbol, before:Symbol. insert_method position: after:Member or before:Member inside the class (default: end of the class). For line-range actions it aliases `anchor`.",
+        "insert_function: end (default), start, after:Symbol, before:Symbol. insert_method: end (default), after:Member, before:Member.",
       required: false,
     },
     function_name: {
       type: "string",
-      description:
-        "Existing function/method name for action='replace_body', or symbol/function name for action='remove_symbol'. Do not pass a class/struct/type name to replace_body.",
+      description: "Existing function/method for replace_body, or declaration for remove_symbol.",
       required: false,
     },
     new_body: {
@@ -157,8 +141,7 @@ pub fn edit_tool_parameters(harness: Harness, options: dict = {}) -> dict {
     },
     symbol_name: {
       type: "string",
-      description:
-        "Existing symbol name for action='replace_symbol'; use only when replacing exactly one declaration.",
+      description: "Existing declaration for replace_symbol.",
       required: false,
     },
     new_text: {
@@ -169,20 +152,15 @@ pub fn edit_tool_parameters(harness: Harness, options: dict = {}) -> dict {
           "prompts/edit-tool-parameters/complete-replacement-text-for-action-replace.harn.prompt",
           {},
         ),
-        "Complete replacement text for action='replace_symbol' — exactly one full declaration (preamble + signature + body); no siblings or whole-file content.",
+        "Exactly one full declaration for replace_symbol; no siblings or whole-file content.",
         options,
       ),
       required: false,
     },
-    import_statement: {
-      type: "string",
-      description: "Import line for action='add_import'",
-      required: false,
-    },
+    import_statement: {type: "string", description: "Import line for add_import.", required: false},
     old_string: {
       type: "string",
-      description:
-        "Exact current text to replace for action='exact_patch'. Copy it exactly, including whitespace and blank lines.",
+      description: "Exact current text, including whitespace and blank lines.",
       required: false,
     },
     new_string: {
@@ -190,7 +168,7 @@ pub fn edit_tool_parameters(harness: Harness, options: dict = {}) -> dict {
       description: multiline_string_description(
         harness,
         "Replacement text for action='exact_patch'. Use heredoc for multiline strings: `<<EOF\\n...\\nEOF`.",
-        "Replacement text for action='exact_patch'.",
+        "Replacement text for exact_patch.",
         options,
       ),
       required: false,
@@ -198,21 +176,13 @@ pub fn edit_tool_parameters(harness: Harness, options: dict = {}) -> dict {
     ops: {
       type: "list",
       description:
-        "Atomic same-file batch edit list; each entry is `{ op, ...fields }`, e.g. `{ op: \"replace_body\", function_name: \"handle\", new_body: \"...\" }`.",
+        "All-or-nothing batch: `{ op, ...fields }`, e.g. `{ op: \"replace_body\", function_name: \"handle\", new_body: \"...\" }`.",
       required: false,
     },
-  }
-  parameters = parameters
-    + {
-      overwrite: {
-        type: "boolean",
-        description: "True only to replace an existing file with action='create'.",
-        required: false,
-      },
-    }
-  return if precise_edit_schema_compact_enabled(harness) {
-    compact_edit_parameter_descriptions(parameters)
-  } else {
-    parameters
+    overwrite: {
+      type: "boolean",
+      description: "True only when create replaces an existing file.",
+      required: false,
+    },
   }
 }

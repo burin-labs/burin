@@ -76,7 +76,7 @@ pub import { unified_loop_user_language_directive } from "../context/user-langua
 import { feature_flags_freeze, purpose_labels_enabled, turn_cap } from "../host/feature-flags"
 import { host_metadata_cache_reset, host_metadata_log_snapshot_stats } from "../host/metadata"
 import { host_pipeline_input, host_workspace, task_message_opts } from "../host/runtime"
-import { burin_tool_caller, burin_tools_with_middleware } from "../tools/middleware"
+import { burin_tool_caller } from "../tools/middleware"
 import { burin_tool_precheck_supported, with_burin_command_policy } from "../tools/run-policy"
 import { burin_command_precheck } from "../tools/run-policy-steering"
 import { ToolRegistryExtension, select_tools } from "../tools/surface"
@@ -89,6 +89,7 @@ import {
   assistant_unavailable_service_lines,
   private_workspace_mode_lines_for_input,
 } from "./assistant"
+import { begin_change_consent_turn } from "./change-consent"
 import { unified_loop_auto_compact_policy } from "./compaction-policy"
 import { completion_message_guidance } from "./completion-guidance"
 import { render_agent_loop_dry_run } from "./dry-run-render"
@@ -115,7 +116,7 @@ import { ensure_session_id } from "./run-session"
 import { emit_runtime_preflight_receipt } from "./runtime-preflight"
 import { preview_served_system } from "./served-system-preview"
 import { stall_diagnostics_config } from "./stall-diagnostics"
-import { active_task_intent, task_intent_skill_ids } from "./task-intent"
+import { active_task_intent, begin_task_intent_turn, task_intent_skill_ids } from "./task-intent"
 import { terminal_wrapup_loop_options } from "./terminal-wrapup"
 import { tool_contract_options_for_input } from "./tool-contract-options"
 import {
@@ -130,7 +131,6 @@ import { resolve_turn_authority } from "./turn-authority"
 import { activate_loop_runtime } from "./turn-runtime-activation"
 import {
   burin_agent_post_turn_callback,
-  burin_terminal_post_turn_callback,
   emitted_plan_from_run,
   finalized_first_order_plan,
   first_order_plan_artifact,
@@ -213,8 +213,7 @@ fn resolve_provider_tool_surface(
     agent_context_profile,
     live_turn,
   )
-  const selected_tools = select_tools(harness, names, contracts, extend_tools)
-  const base_tools = burin_tools_with_middleware(harness, selected_tools)
+  const base_tools = select_tools(harness, names, contracts, extend_tools)
   const project_workspace_root = loop_project_workspace_root(harness, precomputed_project_root)
   const project_signature = loop_project_signature(
     pick(harness, ["obs", "project"]),
@@ -742,11 +741,6 @@ fn build_loop_options(
         post_turn_callback: { info ->
           burin_agent_post_turn_callback(harness, info + {active_tool_names: names})
         },
-        // Harn consults the terminal callback on stuck/max-iteration loop exits
-        // (a one-shot continue seam). Without it wired here, the terminal
-        // escalation converters only exist on the workflow-stage surface and a
-        // stuck agent-mode run can never hand off at its terminal.
-        terminal_callback: { info -> burin_terminal_post_turn_callback(harness, info) },
       }
     if delegated_lane_kind == "" {
       model_policy = model_policy
@@ -1089,6 +1083,8 @@ pub fn run_turn(
       // The goal turn opens before the input or pin reads the goal, so a dropped
       // predecessor's goal is retired first; Harn closes the mark at the run's end.
       begin_session_goal_turn(harness.agent, session_id, input)
+      begin_task_intent_turn(harness, session_id)
+      begin_change_consent_turn(harness, session_id, message)
       return run_session_turn(
         harness,
         message,
@@ -1133,7 +1129,7 @@ fn run_session_turn(
     {session_id: session_id, profile: agent_context_profile},
   )
   if normalized_mode == "agent" {
-    install_workflow_stage_sinks(harness, session_id, "agent")
+    install_workflow_stage_sinks(harness, session_id)
   }
   const project_workspace_root = context_profile_root(harness)
   const project_signature = project_signature_for(

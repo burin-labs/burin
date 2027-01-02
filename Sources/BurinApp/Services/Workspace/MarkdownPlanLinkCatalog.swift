@@ -7,6 +7,7 @@
 
 import Foundation
 import BurinCore
+import BurinServices
 import CanvasCore
 import CollaborationEngine
 

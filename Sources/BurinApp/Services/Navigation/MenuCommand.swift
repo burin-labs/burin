@@ -79,6 +79,26 @@ extension KeybindingAction {
 /// What choosing a menu item does.
 @MainActor
 enum MenuCommand {
+    /// Taken by the app, not by a project window. Command-W also closes
+    /// Settings and other windows, whatever the window behind them shows.
+    private static let appWide: Set<Notification.Name> = [
+        .openSettings, .cycleTranscriptDensity, .zoomIn, .zoomOut, .zoomReset, .closeTab
+    ]
+
+    /// Whether the window in front can carry out a command now. What the
+    /// debugger can do is up to `DebugCommand`.
+    static func isTaken(_ name: Notification.Name) -> Bool {
+        let commands = ProjectWindows.shared.commands
+        switch KeybindingAction.behindMenuItem(name)?.route {
+        case .debugger: return true
+        // Every editor can be searched, so this tells whether there is one.
+        case .editor: return commands.contains(.findInFile)
+        case .notification, nil:
+            let isSearch = name == .findNext || name == .findPrevious || name == .triggerSuggestions
+            return appWide.contains(name) || commands.contains(isSearch ? .findInFile : name)
+        }
+    }
+
     static func perform(_ name: Notification.Name, keyWindow: NSWindow? = NSApp.keyWindow) {
         // Command-W in Settings closes Settings, not a tab in the window behind it.
         if name == .closeTab, let keyWindow, !keyWindow.isProjectWindow,
@@ -89,6 +109,13 @@ enum MenuCommand {
         if name == .findNext || name == .findPrevious, !FindReplaceView.isOpen {
             NotificationCenter.default.post(name: .findInFile, object: nil)
             return
+        }
+        // The zoom is the whole app's. Posted, every open window would take a step.
+        switch name {
+        case .zoomIn: BurinZoom.shared[.ui] += 1; return
+        case .zoomOut: BurinZoom.shared[.ui] -= 1; return
+        case .zoomReset: BurinZoom.shared[.ui] = 0; return
+        default: break
         }
         switch KeybindingAction.behindMenuItem(name)?.route {
         case .debugger(let command):
@@ -107,17 +134,21 @@ enum MenuCommand {
     }
 }
 
-/// A menu item named by the shortcut catalog. A command that Settings can
+/// A menu item, dim while its command can do nothing. The shortcut catalog
+/// names it, unless it has a title of its own. A command that Settings can
 /// remap shows the key it has now, so the menu never advertises a dead one.
 struct CommandMenuItem: View {
+    var title: String?
     let name: Notification.Name
     let defaultKey: CommandKey?
     @ObservedObject var keybindings: KeybindingsManager = .shared
+    @ObservedObject var windows = ProjectWindows.shared
 
     var body: some View {
         if FeatureFlags.shared.isNotificationVisible(name) {
-            Button(CommandLabel.menuLabel(name) ?? name.rawValue) { MenuCommand.perform(name) }
+            Button(title ?? CommandLabel.menuLabel(name) ?? name.rawValue) { MenuCommand.perform(name) }
                 .keyboardShortcut(key?.keyboardShortcut)
+                .disabled(!MenuCommand.isTaken(name))
         }
     }
 

@@ -8,7 +8,7 @@
 import { is_absolute } from "std/path"
 import { dict_without_key } from "../runtime/dict-utils"
 import { tool_annotations_registry } from "../tools/annotations"
-import { host_pipeline_input, host_runtime_paths } from "./runtime"
+import { host_pipeline_input, host_runtime_paths, host_user_state_root } from "./runtime"
 import { host_project_root, host_read_text } from "./workspace"
 
 /**
@@ -176,15 +176,36 @@ fn is_copy(store: CopyStore, inner: string) -> bool {
     )
 }
 
-/** Where `path` really lies inside `folder`, or nil when it lies elsewhere. */
+/** Where `path` really lies inside `folder`, or nil when it lies elsewhere or can't be told. */
 fn place_inside(fs: HarnessFs, path: string, folder: string) -> string? {
+  return walk_to_folder(fs, path, folder, { _message -> nil })
+}
+
+/** `place_inside` that throws when it can't be told, such as for a link that leads nowhere. */
+fn resolved_place(fs: HarnessFs, path: string, folder: string) -> string? {
+  return walk_to_folder(
+    fs,
+    path,
+    folder,
+    { message ->
+      throw message
+    },
+  )
+}
+
+fn walk_to_folder(
+  fs: HarnessFs,
+  path: string,
+  folder: string,
+  unresolved: fn(string) -> nil,
+) -> string? {
   let existing = path
   let rest: list<string> = []
   while true {
     const found = try {
       fs.workspace_canonicalize_existing(existing, folder)
-    } catch {
-      nil
+    } catch (e) {
+      unresolved(to_string(e))
     }
     if found != nil {
       const inner = join((found == "." ? [] : [found]) + rest, "/")
@@ -194,9 +215,169 @@ fn place_inside(fs: HarnessFs, path: string, folder: string) -> string? {
     if fs.exists(existing) || parent == existing || parent == "" {
       return nil
     }
+    const link = try {
+      fs.stat(existing, {follow_symlinks: false}).is_symlink
+    } catch {
+      false
+    }
+    if link {
+      unresolved("${existing} is a link that leads nowhere")
+    }
     rest = [basename(existing)] + rest
     existing = parent
   }
+}
+
+/**
+ * What stays readable in Burin's own folder. It can never be changed.
+ *
+ * Everything else there is closed to the assistant: keys, settings, permission
+ * rules, and the chats and records of every project.
+ */
+const OWN_READABLE: list<string> = [
+  // A skill tells the assistant to open the files that come with it.
+  "skills",
+  // Programs the person installed. They hold no records.
+  "pipelines",
+  "runtime-packages",
+]
+
+/** Projects that Burin keeps in its folder, and how deep one of them lies. */
+const OWN_PROJECTS: dict<string, int> = {
+  // One worker's checkout of a repository.
+  workers: 3,
+  "demo-projects": 2,
+  // Where the assistant works when no project is open.
+  "assistant-workspace": 1,
+  // The copy a recorded run or a replay works in: seeds/<name>/workspace.
+  studio: 4,
+}
+
+/**
+ * One of Burin's folders. This run may have no access to it (`reached` is
+ * false), while the app that writes files for it does.
+ */
+type OwnPlace = {folder: string, reached: bool}
+
+/**
+ * Burin's own folder, and its settings folder beside it.
+ *
+ * `project` is the opened project when Burin keeps it in its own folder.
+ */
+type OwnPlaces = {folder: OwnPlace, closed: list<OwnPlace>, root: string, project: string?}
+
+/** `path` as written inside `folder`, whatever its case, or nil when it names another place. */
+fn named_inside(fs: HarnessFs, path: string, folder: string) -> string? {
+  const info = fs.workspace_info(path.lower(), folder.lower())
+  return info?.recovered_root_drift ? nil : info?.workspace_path
+}
+
+/**
+ * Where `path` lies inside one of Burin's folders, or nil.
+ *
+ * Throws when it can't be told, such as for a link in the project `root` that
+ * leads out of this run's reach. The app can know folders beside the project
+ * that the run can't reach, so a path written outside `root` goes by its name.
+ */
+fn place_in_own(fs: HarnessFs, path: string, place: OwnPlace, root: string) -> string? {
+  const found = try {
+    resolved_place(fs, path, place.reached ? place.folder : path)
+  }
+  if place.reached && !is_err(found) {
+    return unwrap(found)
+  }
+  const named = named_inside(fs, path, place.folder)
+  if named != nil || !is_err(found) {
+    return named
+  }
+  const access = try {
+    fs.workspace_canonicalize_existing(path, path)
+  }
+  if is_err(access) && root != "" && named_inside(fs, path, root) == nil {
+    return nil
+  }
+  throw unwrap_err(found)
+}
+
+fn own_places(harness: Harness) -> OwnPlaces {
+  const fs = harness.fs
+  const place = { folder ->
+    const reached = try {
+      fs.workspace_canonicalize_existing(folder, folder) != nil
+    } catch {
+      false
+    }
+    return {folder: folder, reached: reached}
+  }
+  const own = place(dirname(host_user_state_root(pick(harness, ["fs", "env"]))))
+  const configured = to_string(harness.env.get("XDG_CONFIG_HOME") ?? "").trim()
+  const settings = path_join(
+    configured == "" ? path_join(fs.home_dir(), ".config") : configured,
+    "burin",
+  )
+  const root = host_project_root(harness)
+  const inner = root == "" ? nil : try {
+    place_in_own(fs, root, own, root)
+  } catch {
+    nil
+  }
+  const parts = (inner ?? "").split("/")
+  const depth = OWN_PROJECTS[parts[0]]
+  const kept = depth != nil && len(parts) >= depth && !(parts[depth - 1] ?? ".").starts_with(".")
+  return {folder: own, closed: [place(settings)], root: root, project: kept ? root : nil}
+}
+
+/** Whether a call may not use `full`. Throws when the path can't be resolved. */
+fn is_closed(fs: HarnessFs, places: OwnPlaces, full: string, reads: bool) -> bool {
+  if places.closed.any({ place -> place_in_own(fs, full, place, places.root) != nil }) {
+    return true
+  }
+  const inner = place_in_own(fs, full, places.folder, places.root)
+  if inner == nil
+    || (places.project != nil && resolved_place(fs, full, to_string(places.project)) != nil) {
+    return false
+  }
+  // The person's own instructions, and the notes beside them that they name.
+  const instructions = inner.ends_with(".md") && !inner.contains("/")
+  return !reads || !(instructions || OWN_READABLE.contains(inner.split("/")[0]))
+}
+
+/**
+ * Why a call that reads, or one that changes, can't use this path, or "".
+ *
+ * A path that can't be resolved is refused, because it may lead there.
+ */
+fn own_folder_reason(harness: Harness, places: OwnPlaces, path: string, reads: bool) -> string {
+  const root = host_project_root(harness)
+  for name in [path, written_path(harness, path) ?? path].unique() {
+    const full = is_absolute(name) ? name : path_join(root, name)
+    const closed = try {
+      is_closed(harness.fs, places, full, reads)
+    }
+    if is_err(closed) {
+      return "`${path}` can't be resolved, so Burin can't tell whether it leads into its own folder. That folder is closed to the assistant."
+    }
+    if unwrap(closed) {
+      return "`${path}` is in Burin's own folder, which is closed to the assistant."
+    }
+  }
+  return ""
+}
+
+/**
+ * Why a call can't use one of `paths` in Burin's own folder, or "".
+ *
+ * Which project is open and which folders the person allowed don't matter here.
+ */
+pub fn own_folder_refusal(harness: Harness, paths: list<string>, reads: bool) -> string {
+  const places = own_places(harness)
+  for path in paths {
+    const reason = own_folder_reason(harness, places, path, reads)
+    if reason != "" {
+      return reason
+    }
+  }
+  return ""
 }
 
 /** The folders of this run that hold copies. Harn says where its own are. */
@@ -257,9 +438,20 @@ pub fn kept_copy_path(harness: Harness, paths: list<string>) -> string? {
   return nil
 }
 
-/** Whether a folder holds a place with such copies, so deleting it would take them along. */
+/**
+ * Whether a folder holds a place with such copies, or Burin's own folder, so
+ * deleting it would take them along.
+ */
 pub fn holds_kept_copies(harness: Harness, path: string) -> bool {
   const full = is_absolute(path) ? path : path_join(host_project_root(harness), path)
+  const own = own_places(harness)
+  for place in own.closed + [own.folder] {
+    const held = named_inside(harness.fs, place.folder, full)
+      ?? place_inside(harness.fs, place.folder, full)
+    if held != nil {
+      return true
+    }
+  }
   for store in copy_stores(harness) {
     for name in len(store.names) == 0 ? ["."] : store.names {
       const place = path_join(store.folder, name)
@@ -283,6 +475,7 @@ pub fn select_files_to_show(harness: Harness, paths: list<string>) -> FileSelect
   const rules = tool_rules(harness, "look")
   const asks_for_every_read = rule_action(harness.runtime, rules, {}) == "ask"
   const stores = copy_stores(harness)
+  const own = own_places(harness)
   let unchecked = false
   let seen: dict<string, bool> = {}
   let withheld: list<string> = []
@@ -295,7 +488,8 @@ pub fn select_files_to_show(harness: Harness, paths: list<string>) -> FileSelect
     // Evaluation follows links itself, so the file's own name is covered too.
     const action = rule_action(harness.runtime, rules, {file: path})
     if (action == "allow" || (action == "ask" && asks_for_every_read))
-      && !in_copy_store(harness, stores, path) {
+      && !in_copy_store(harness, stores, path)
+      && own_folder_reason(harness, own, path, true) == "" {
       continue
     }
     unchecked = unchecked || action == UNCHECKED

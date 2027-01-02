@@ -42,14 +42,7 @@ extension AgentModeView {
 
     private func launchHandoff(targetPath: String, scopeAlert: ScopeAlertReminderContext?) {
         let envelope = makeHandoffEnvelope(targetPath: targetPath, scopeAlert: scopeAlert)
-        if HandoffLaunchStore.shared.launch(envelope) {
-            NotificationManager.shared.addNotification(
-                .success(
-                    "Opening handoff window",
-                    detail: URL(fileURLWithPath: envelope.targetPrimaryPath, isDirectory: true).lastPathComponent
-                )
-            )
-        }
+        HandoffLaunchStore.shared.launch(envelope)
     }
 
     private func makeHandoffEnvelope(
@@ -82,7 +75,8 @@ extension AgentModeView {
         carryConversation: Bool,
         compactTranscript: Bool
     ) {
-        let fileSystemChange = fileSystem.reanchorWorkspace(to: request.path)
+        let fileSystemChange = fileSystem.reanchorWorkspace(to: request.path, keepsReply: carryConversation)
+        guard fileSystemChange != .cancelled else { return }
         let conversationChange = conversation.reanchorWorkspace(
             path: request.path,
             carryConversation: carryConversation,
@@ -119,6 +113,8 @@ extension AgentModeView {
         switch change {
         case .reanchored:
             NotificationManager.shared.addNotification(.success("Re-anchored workspace", detail: name))
+        case .cancelled:
+            break
         case .alreadyPrimary:
             NotificationManager.shared.addNotification(.info("That folder is already the primary root", detail: name))
         case .missingWorkspace:

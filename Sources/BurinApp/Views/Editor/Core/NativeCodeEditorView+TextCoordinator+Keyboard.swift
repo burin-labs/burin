@@ -82,7 +82,7 @@ extension NativeCodeEditorView.Coordinator {
             return true
         }
         if event.keyCode == 9 && event.modifierFlags.contains(.command) && !event.modifierFlags.contains(.shift) {
-            textView.pasteAsPlainText(nil)
+            textView.paste(nil)
             return true
         }
         return false
@@ -137,8 +137,14 @@ extension NativeCodeEditorView.Coordinator {
     // false when it needs a saved file and there is none.
     // swiftlint:disable:next cyclomatic_complexity function_body_length
     func perform(_ action: KeybindingAction, in textView: NSTextView) -> Bool {
+        let changesOnePlace: Set<KeybindingAction> = [
+            .toggleLineComment, .deleteLine, .duplicateLine, .moveLineUp, .moveLineDown, .indentLines, .outdentLines,
+            .deleteToBeginningOfLine, .deleteToEndOfLine, .joinLines, .insertLineAbove, .insertLineBelow
+        ]
+        if changesOnePlace.contains(action) { collapseExtraSelections(in: textView) }
         let pos = textView.lspPosition(at: textView.selectedRange.location)
-        let cursorLine = max(0, currentLine(in: textView) - 1)
+        // Counted from 0, as folds are.
+        let cursorLine = MainActor.assumeIsolated { lineIndex.line(at: textView.selectedRange().location) }
 
         switch action {
         case .gotoDefinition:

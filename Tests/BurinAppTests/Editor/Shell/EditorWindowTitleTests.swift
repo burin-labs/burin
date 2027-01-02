@@ -1,3 +1,4 @@
+import AcceptanceSupport
 import BurinCore
 import SwiftUI
 import XCTest
@@ -16,10 +17,13 @@ final class EditorWindowTitleTests: XCTestCase {
         override var titleVisibility: NSWindow.TitleVisibility {
             didSet { shown.append(titleVisibility == .visible) }
         }
+        /// A request from outside brings its window forward. A test's stays off the screen.
+        override func makeKeyAndOrderFront(_ sender: Any?) {}
     }
 
     private var project: URL!
     private var windows: [TitleWindow] = []
+    private var opened: [EditorServices] = []
 
     override func setUp() async throws {
         project = FileManager.default.temporaryDirectory
@@ -28,15 +32,16 @@ final class EditorWindowTitleTests: XCTestCase {
         for name in ["one.txt", "two.txt"] {
             try name.write(to: project.appendingPathComponent(name), atomically: true, encoding: .utf8)
         }
-        setenv("BURIN_UI_AUTOMATION", "1", 1)
-        setenv("BURIN_UI_TEST_PROJECT_PATH", project.path, 1)
     }
 
     override func tearDown() async throws {
-        for window in windows { window.contentView = nil }
+        for window in windows {
+            window.close()
+            window.contentView = nil
+        }
         windows = []
-        unsetenv("BURIN_UI_AUTOMATION")
-        unsetenv("BURIN_UI_TEST_PROJECT_PATH")
+        for services in opened { services.documents.closeAll() }
+        opened = []
         saveAgentMode(false)
         // The project scan may still be writing here, which makes this fail.
         try? FileManager.default.removeItem(at: project)
@@ -52,7 +57,7 @@ final class EditorWindowTitleTests: XCTestCase {
             expectTitle("\(name) \u{2014} \(file)", in: first, "switching to \(file)")
         }
 
-        let document = try XCTUnwrap(UnsavedChangesManager.shared.openDocuments.first { $0.key.hasSuffix("one.txt") }?.value)
+        let document = try XCTUnwrap(opened[0].documents.all.first { $0.key.hasSuffix("one.txt") }?.value)
         document.change(to: document.content + "edited", basedOn: document.content)
         defer { document.discardEdits() }
         XCTAssertTrue(wait { first.isDocumentEdited })
@@ -131,7 +136,7 @@ final class EditorWindowTitleTests: XCTestCase {
         let services = EditorServices()
         let window = openWindow(services)
         waitUntilOpened(project, services)
-        XCTAssertTrue(SystemIntegrationActionHandler.shared.handle(.openProject(path: other.path)))
+        XCTAssertEqual(services.fileSystem?.openFolder(at: other.path), true)
         waitUntilOpened(other, services)
         setAgentMode(false)
         expectTitle("\(other.lastPathComponent) \u{2014} four.txt", in: window, "the other project")
@@ -144,10 +149,10 @@ final class EditorWindowTitleTests: XCTestCase {
         let other = try makeOtherProject()
         saveTabs(["four.txt"], of: other)
         let services = EditorServices()
-        let window = openWindow(services)
-        waitUntilOpened(project, services)
+        let window = openWindow(services, on: nil)
+        XCTAssertTrue(wait { services.window != nil })
         let file = other.appendingPathComponent("five.txt").path
-        XCTAssertTrue(SystemIntegrationActionHandler.shared.handle(.openFile(path: file, projectPath: other.path)))
+        SystemIntegrationActionHandler.shared.handle(.openFile(path: file, projectPath: other.path))
         waitUntilOpened(other, services)
         expectTitle("\(other.lastPathComponent) \u{2014} five.txt", in: window, "the file asked for")
         XCTAssertEqual(openFiles(), ["five.txt", "four.txt"])
@@ -184,8 +189,7 @@ final class EditorWindowTitleTests: XCTestCase {
     }
 
     private func openFiles() -> [String] {
-        // Unsaved edits of an earlier test's window count as open too.
-        UnsavedChangesManager.shared.openDocuments.keys.filter { $0.hasPrefix(project.path) }.map { ($0 as NSString).lastPathComponent }.sorted()
+        opened[0].documents.all.keys.map { ($0 as NSString).lastPathComponent }.sorted()
     }
 
     /// Waits for the project too, since its last tabs come back at the end.
@@ -196,9 +200,12 @@ final class EditorWindowTitleTests: XCTestCase {
         return window
     }
 
-    private func openWindow(_ services: EditorServices = EditorServices()) -> TitleWindow {
+    private func openWindow(_ services: EditorServices) -> TitleWindow { openWindow(services, on: project) }
+
+    private func openWindow(_ services: EditorServices, on project: URL?) -> TitleWindow {
+        if let project { services.take(.openProject(path: project.path)) }
         let hosting = NSHostingView(rootView: EditorView(
-            initialProjectPath: project.path, launchOptions: FirstRunLaunchOptions(arguments: []), services: services
+            launchOptions: FirstRunLaunchOptions(arguments: []), services: services
         ))
         hosting.sceneBridgingOptions = .all
         let frame = CGRect(x: 0, y: 0, width: 1280, height: 800)
@@ -208,6 +215,7 @@ final class EditorWindowTitleTests: XCTestCase {
         hosting.frame = frame
         window.shown = []
         windows.append(window)
+        opened.append(services)
         return window
     }
 
@@ -245,7 +253,7 @@ final class EditorWindowTitleTests: XCTestCase {
     private func wait(_ seconds: TimeInterval = 30, until isDone: () -> Bool) -> Bool {
         let end = Date().addingTimeInterval(seconds)
         while !isDone(), Date() < end {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+            TestWait.oneTurn()
             for window in windows { window.contentView?.layoutSubtreeIfNeeded() }
         }
         return isDone()

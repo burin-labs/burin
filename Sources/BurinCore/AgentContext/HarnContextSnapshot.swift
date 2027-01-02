@@ -114,19 +114,15 @@ public final class HarnContextSnapshotStore {
     }
 
     public func write(_ snapshot: HarnContextSnapshot, workspaceRoot: String) throws {
-        let url = try snapshotURL(workspaceRoot: workspaceRoot)
-        try fileManager.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
+        let root = try projectURL(workspaceRoot: workspaceRoot)
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(snapshot).write(to: url, options: .atomic)
+        try ProjectHousekeeping.write(encoder.encode(snapshot), to: Self.path, in: root.path)
     }
 
     public func read(workspaceRoot: String) -> HarnContextSnapshot? {
-        guard let url = try? snapshotURL(workspaceRoot: workspaceRoot),
+        guard let url = try? projectURL(workspaceRoot: workspaceRoot).appendingPathComponent(Self.path),
               fileManager.fileExists(atPath: url.path),
               let data = try? Data(contentsOf: url) else {
             return nil
@@ -137,20 +133,17 @@ public final class HarnContextSnapshotStore {
     }
 
     public func clear(workspaceRoot: String) throws {
-        let url = try snapshotURL(workspaceRoot: workspaceRoot)
-        if fileManager.fileExists(atPath: url.path) {
-            try fileManager.removeItem(at: url)
-        }
+        try ProjectHousekeeping.removeFile(Self.path, in: projectURL(workspaceRoot: workspaceRoot).path)
     }
 
-    private func snapshotURL(workspaceRoot: String) throws -> URL {
+    private static let path = ".burin/last-context.json"
+
+    private func projectURL(workspaceRoot: String) throws -> URL {
         let trimmed = workspaceRoot.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed != "." else {
             throw HarnContextSnapshotStoreError.emptyWorkspaceRoot
         }
         return URL(fileURLWithPath: trimmed).standardizedFileURL
-            .appendingPathComponent(".burin", isDirectory: true)
-            .appendingPathComponent("last-context.json")
     }
 }
 

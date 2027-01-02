@@ -188,18 +188,9 @@ struct AssistantTextView: View {
 
     private func openAsFile() {
         let tempDir = (projectRoot as NSString).appendingPathComponent(".burin/temp")
-        do {
-            try BurinGitignoreManager.ensureProjectBurinSubdirectory(
-                projectRoot: projectRoot,
-                relativePath: "temp"
-            )
-        } catch {
-            chatSubviewsLogger.error("Failed to create message temp directory \(tempDir, privacy: .private(mask: .hash)): \(error.localizedDescription)")
-            return
-        }
         let filePath = (tempDir as NSString).appendingPathComponent("message-\(entryId.uuidString.prefix(8)).md")
         do {
-            try text.write(toFile: filePath, atomically: true, encoding: .utf8)
+            try ProjectHousekeeping.write(Data(text.utf8), to: ".burin/temp/\((filePath as NSString).lastPathComponent)", in: projectRoot)
         } catch {
             chatSubviewsLogger.error("Failed to write assistant message temp file \(filePath, privacy: .private(mask: .hash)): \(error.localizedDescription)")
             return
@@ -628,5 +619,24 @@ struct InternalStepView: View {
         case .subAgentActivity: return "arrow.triangle.branch"
         default: return "text.alignleft"
         }
+    }
+}
+
+/// What happened to the person's message instead of a reply, and a way to send it again.
+struct MessageRetryLine: View {
+    let text: String
+    var onRetry: (() -> Void)?
+
+    var body: some View {
+        HStack(spacing: BurinSpacing.sm) {
+            Text(text)
+                .foregroundColor(BurinColors.danger)
+            if let onRetry {
+                Button(L10n.Chat.sendAgain, action: onRetry)
+                    .buttonStyle(.plain)
+                    .plainButtonHover()
+            }
+        }
+        .font(.burin(BurinFontSize.caption))
     }
 }

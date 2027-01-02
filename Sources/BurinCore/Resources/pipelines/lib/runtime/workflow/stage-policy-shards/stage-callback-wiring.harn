@@ -2,7 +2,6 @@
  * Per-stage post-turn callbacks, workflow sink installation, and the write-turn verdict projection they share.
  */
 import { install_learned_card_feedback } from "../../../grounding/learned-card-feedback"
-import { install_grounding_sink } from "../../../grounding/mod"
 import { begin_recovery_scope } from "../../recovery/saved-action"
 import { install_tool_outcome_sink } from "../tool-outcome-sink"
 import { post_write_touched_targets_key } from "./write-recovery"
@@ -28,24 +27,28 @@ pub fn post_write_reset_session_state(runtime: HarnessRuntime, session_id: strin
   runtime.store_set(post_write_touched_targets_key(sid), [])
 }
 
+/** Remove what earlier versions of Burin kept in the project's store and nothing reads. */
+fn drop_retired_values(runtime: HarnessRuntime) -> nil {
+  for key in runtime.store_list() {
+    if key.starts_with("burin.grounding.") {
+      runtime.store_delete(key)
+    }
+  }
+  return nil
+}
+
 /**
  * Install the standard stage-scoped sinks under `session_id`. Returns
  * `session_id` so the call site can thread it back into the agent-loop
  * options dict with `{session_id: session_id}`.
  *
- * When several stages share one session id, the grounding + repeat-tool
- * sinks install exactly once — they self-gate via session-keyed store
- * flags. Stage-specific post-turn callbacks are passed directly to
+ * When several stages share one session id, each sink installs once per open
+ * session (`listen_once`). Stage-specific post-turn callbacks are passed directly to
  * `agent_loop` in each model policy.
  */
-pub fn install_workflow_stage_sinks(harness: Harness, session_id: string, stage: string) -> string {
+pub fn install_workflow_stage_sinks(harness: Harness, session_id: string) -> string {
   begin_recovery_scope(harness.runtime, session_id)
-  const callback_flag_key = "burin.workflow.${session_id}.${stage}.post_turn_installed"
-  if harness.runtime.store_get(callback_flag_key) {
-    return session_id
-  }
-  harness.runtime.store_set(callback_flag_key, true)
-  install_grounding_sink(harness, session_id)
+  drop_retired_values(harness.runtime)
   install_learned_card_feedback(harness, session_id)
   install_tool_outcome_sink(harness, session_id)
   return session_id

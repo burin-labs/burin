@@ -17,7 +17,6 @@ final class EditorTabLifetimeTests: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         services = EditorServices()
         hosting = NSHostingView(rootView: EditorView(
-            initialProjectPath: nil,
             launchOptions: FirstRunLaunchOptions(arguments: []),
             services: self.services
         ))
@@ -41,8 +40,9 @@ final class EditorTabLifetimeTests: XCTestCase {
         weak var closedView: NativeEditorTextView?
         weak var closedStorage: NSTextStorage?
         weak var closedCoordinator: NativeCodeEditorView.Coordinator?
-        weak var closedHighlighter: MultiLanguageHighlighter?
+        weak var closedSyntax: DocumentSyntax?
         weak var closedDocument: DocumentModel?
+        let freeing = FreeingThread()
         try open("first.swift")
         try autoreleasepool {
             let view = try XCTUnwrap(editor(showing: "first.swift"))
@@ -50,44 +50,49 @@ final class EditorTabLifetimeTests: XCTestCase {
             view.insertText("let edited = true\n", replacementRange: NSRange(location: 0, length: 0))
             closedView = view
             closedStorage = view.textStorage
+            freeing.watch(try XCTUnwrap(view.textStorage))
             closedCoordinator = view.editorCoordinator
-            closedHighlighter = view.editorCoordinator?.highlighter
-            let document = try XCTUnwrap(UnsavedChangesManager.shared.openDocuments.first { $0.key.hasSuffix("first.swift") }?.value)
+            closedSyntax = view.editorCoordinator?.syntax
+            let document = try XCTUnwrap(OpenDocuments.document(at: path("first.swift")))
             closedDocument = document
             XCTAssertTrue(document.saveNow())
         }
         try open("second.swift")
         until("the closed editor freed", lastSeen: """
-            view \(closedView != nil), text \(closedStorage != nil), coordinator \(closedCoordinator != nil), tree \(closedHighlighter != nil)
-            """) { closedView == nil && closedStorage == nil && closedCoordinator == nil && closedHighlighter == nil }
+            view \(closedView != nil), text \(closedStorage != nil), coordinator \(closedCoordinator != nil)
+            """) { closedView == nil && closedStorage == nil && closedCoordinator == nil }
         XCTAssertNil(closedView, "the view outlives switching away")
         XCTAssertNil(closedStorage, "the text and its layout outlive switching away")
+        until("the text freed") { freeing.wasMain.withLock { $0 } != nil }
+        XCTAssertEqual(freeing.wasMain.withLock { $0 }, true, "TextKit's objects must be freed on the main thread")
         XCTAssertNil(closedCoordinator, "the coordinator outlives switching away")
-        XCTAssertNil(closedHighlighter, "the syntax tree outlives switching away")
+        XCTAssertNotNil(closedSyntax, "switching away dropped the last colors")
 
         NotificationCenter.default.post(name: .openFileInEditor, object: nil, userInfo: ["filePath": path("first.swift")])
         until("the file again") { editor(showing: "first.swift") != nil }
         NotificationCenter.default.post(name: .closeTab, object: nil)
         until("the document freed") { closedDocument == nil }
-        XCTAssertFalse(UnsavedChangesManager.shared.openDocuments.keys.contains { $0.hasSuffix("first.swift") }, "the tab never closed")
+        XCTAssertNil(OpenDocuments.document(at: path("first.swift")), "the tab never closed")
         XCTAssertNil(closedDocument, "the document outlives its tab")
+        XCTAssertNil(closedSyntax, "the syntax tree outlives its tab")
     }
 
     /// Each window has its own open files. A rename must find a tab in any of
     /// them, or it writes to disk behind unsaved edits.
     func testARenameFindsUnsavedEditsInAnotherWindow() throws {
         try open("first.swift")
-        let document = try XCTUnwrap(UnsavedChangesManager.shared.openDocuments.first { $0.key.hasSuffix("first.swift") }?.value)
+        let document = try XCTUnwrap(OpenDocuments.document(at: path("first.swift")))
         document.change(to: "let unsaved = 1\n", basedOn: document.content)
         let otherServices = EditorServices()
         let other = NSHostingView(rootView: EditorView(
-            initialProjectPath: nil, launchOptions: FirstRunLaunchOptions(arguments: []), services: otherServices
+            launchOptions: FirstRunLaunchOptions(arguments: []), services: otherServices
         ))
         let otherWindow = NSWindow(contentRect: hosting.frame, styleMask: [.titled], backing: .buffered, defer: true)
         otherWindow.isReleasedWhenClosed = false
         otherWindow.contentView = other
         defer { otherWindow.contentView = nil }
         settle(other)
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
         try open("second.swift")
         settle(other)
 

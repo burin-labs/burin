@@ -280,17 +280,6 @@ final class ProviderRegistryTests: XCTestCase {
         XCTAssertEqual(registry.alias(named: "opus46")?.modelID, "claude-opus-4-6")
     }
 
-    func testBestAnthropicFrontierModelPrefersNewestOpus() {
-        let registry = ProviderRegistry.shared
-        // Fable 5 is in the catalog but must NOT hijack automatic escalation:
-        // it is a separate Mythos-class tier at 2x Opus pricing with
-        // safety-classifier refusals. Escalation stays on the newest Opus,
-        // which is by definition what the `opus` alias resolves to.
-        let best = registry.bestAnthropicFrontierModel()
-        XCTAssertEqual(best, registry.alias(named: "opus")?.modelID)
-        XCTAssertTrue(best?.hasPrefix("claude-opus-") ?? false, "got \(best ?? "nil")")
-    }
-
     func testClaudeGenerationParsing() {
         XCTAssertEqual(ProviderRegistry.claudeGeneration(in: "claude-opus-5"), 5.0)
         XCTAssertEqual(ProviderRegistry.claudeGeneration(in: "claude-fable-5"), 5.0)

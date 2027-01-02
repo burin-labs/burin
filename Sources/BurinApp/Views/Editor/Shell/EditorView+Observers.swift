@@ -62,7 +62,7 @@ extension EditorView {
     }
 
     var bodyWithEventObservers: some View {
-        bodyWithTerminationObserver
+        bodyWithPersistenceObservers
     }
 
     private var bodyWithSelectionObservers: some View {
@@ -87,10 +87,10 @@ extension EditorView {
             saveWorkspaceState()
             publishAutomationSnapshot()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .splitEditorRight)) { _ in
+        .onWindowCommand(.splitEditorRight, when: selectedFilePath != nil) { _ in
             splitState.split(direction: .horizontal)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .splitEditorDown)) { _ in
+        .onWindowCommand(.splitEditorDown, when: selectedFilePath != nil) { _ in
             splitState.split(direction: .vertical)
         }
     }
@@ -110,11 +110,6 @@ extension EditorView {
         .onChange(of: fileSystem.workspaceTrustLevel) { _, _ in
             Task { await handleWorkspaceTrustChanged() }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .workspaceTrustGranted)) { note in
-            // A turn's trust card was answered Trust; the window follows.
-            guard let root = note.object as? String, root == fileSystem.rootPath else { return }
-            fileSystem.trustCurrentWorkspace()
-        }
     }
 
     private var bodyWithPersistenceObservers: some View {
@@ -131,32 +126,9 @@ extension EditorView {
         .onChange(of: fileSystem.expandedDirectoryPaths) { _, newValue in
             handleExpandedDirectoriesChanged(newValue)
         }
-        .onChange(in: secrets, of: \.anthropicAPIKey) { _ in Task { await configureConversation() } }
-        .onChange(in: modelRegistry, of: \.selectedModelId) { _ in Task { await configureConversation() } }
+        .onChange(in: secrets, of: \.anthropicAPIKey) { _ in configureConversation() }
+        .onChange(in: modelRegistry, of: \.selectedModelId) { _ in configureConversation() }
         .task { await handleContentAppear() }
-    }
-
-    private var bodyWithTerminationObserver: some View {
-        bodyWithPersistenceObservers
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
-            // Save conversation state on app quit
-            if let id = conversation.savedChatID {
-                conversation.chatHistory.flushPendingSave()
-                let children = SubagentCheckpointBuilder.checkpointChildren(
-                    trace: conversation.runtimeState.pipelineTrace,
-                    transcriptStore: conversation.transcriptStore,
-                    existing: conversation.chatHistory.conversation(id: id)?.children
-                )
-                conversation.chatHistory.saveEntriesImmediately(
-                    conversation.entries,
-                    for: id,
-                    tokenCount: conversation.runtimeState.estimatedTokensUsed,
-                    lastRunRecordPath: conversation.runtimeState.pipelineTrace?.runRecord?.absolutePath,
-                    children: children
-                )
-            }
-        }
-        .preferredColorScheme(themeManager.activeScheme.swiftUIColorScheme)
     }
 
     var bodyWithObservers: some View {
@@ -165,14 +137,8 @@ extension EditorView {
 
     private var bodyWithSetupPresentation: some View {
         bodyWithEventObservers
-        .sheet(isPresented: $showAbout) { AboutView() }
         .sheet(isPresented: onboardingSheetBinding) {
             onboardingSheet
-        }
-        .sheet(isPresented: $showNewProjectWizard) {
-            NewProjectWizardView(colors: colors) { projectPath in
-                fileSystem.openFolder(at: projectPath)
-            }
         }
         .sheet(isPresented: $showEnvironmentSetup) {
             EnvironmentSetupSheet(prerequisites: environmentIssuePrereqs, colors: colors)
@@ -185,20 +151,6 @@ extension EditorView {
 
     private var bodyWithSavePresentation: some View {
         bodyWithSetupPresentation
-        .sheet(isPresented: $showFirstSavePrompt) {
-            FirstSavePromptView(
-                fileName: $firstSaveFileName,
-                onCancel: {
-                    cancelTabClosures()
-                    showFirstSavePrompt = false
-                    firstSaveDraftPath = nil
-                    firstSaveShouldCloseAfter = false
-                },
-                onSubmit: {
-                    Task { await completeFirstSavePrompt() }
-                }
-            )
-        }
         .sheet(isPresented: $showGitCommit) {
             GitCommitView(gitService: gitService)
         }
@@ -293,21 +245,8 @@ extension EditorView {
         .sheet(isPresented: $showWorktreeManager) {
             worktreeManagerSheet
         }
-        .sheet(isPresented: $showRecoveryPrompt) {
-            RecoveryPromptView(
-                files: recoverableFiles,
-                warning: { $0.warning(openDocuments: OpenDocuments.everywhere) },
-                onRestore: { restoreRecoveredFiles($0, of: recoverableFiles) },
-                onDiscard: { CrashCopies.shared.discard(recoverableFiles) }
-            )
-        }
-        // Also when another window on this project has answered.
-        .onReceive(CrashCopies.shared.answered) { answered in
-            recoverableFiles.removeAll { answered.contains($0.copy) }
-            if recoverableFiles.isEmpty { showRecoveryPrompt = false }
-        }
         .modifier(DiffReviewSheetModifier(reviewState: conversation.reviewState))
-        .onReceive(NotificationCenter.default.publisher(for: .openAgentReview)) { _ in
+        .onWindowCommand(.openAgentReview) { _ in
             conversation.reviewState.showDiffReview = true
         }
     }

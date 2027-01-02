@@ -80,6 +80,7 @@ pipeline test_test_digest_preserves_grounding_and_sanitizes_commands(harness: Ha
   )
   assert(!body.contains("Imports (use EXACTLY these)"), "import heading remains factual")
   assert(!body.contains("go mod tidy"), "dependency-mutating post-write commands are removed")
+  assert(!body.contains("- Test:"), "a language's default test command is not a project fact")
   assert(
     !body.contains("Dependency rule:"),
     "directory facts do not restate generic dependency policy",
@@ -107,7 +108,8 @@ pipeline test_digest_preserves_concrete_verification_facts_without_agent_policy(
   const body = to_string(digests[0]?.body ?? "")
   assert(body.contains("## Verification facts"), "verification commands remain labeled as facts")
   assert(body.contains("- Build: `python -m build`"), "build command remains projected")
-  assert(body.contains("- Test: `pytest -q`"), "test command remains projected")
+  assert(!body.contains("- Test:"), "the scanned test command stays with lib/project/checks.harn")
+  assert(!body.contains("- Fast check:"), "a catalog default is not a fact about this project")
   assert(body.contains("- Lint: `ruff check src`"), "lint command remains projected")
   assert(!body.contains("Agent loop:"), "digest contains no generic loop order")
   assert(!body.contains("Dependency rule:"), "digest contains no generic dependency order")
@@ -128,5 +130,9 @@ pipeline test_identical_siblings_promote_deterministically(harness: Harness) {
   assert(len(first) == 1, "identical siblings collapse")
   assert(first[0]?.id == "tests-tests", "promoted id uses the task and common parent")
   assert(first[0]?.directory == "tests", "common parent owns the promoted digest")
+  assert(
+    first[0]?.source_directories.sorted() == ["tests/integration", "tests/unit"],
+    "the promoted digest names the folders it was built from",
+  )
   assert(first[0]?.body.starts_with("# Create test file in tests/"), "header follows promotion")
 }

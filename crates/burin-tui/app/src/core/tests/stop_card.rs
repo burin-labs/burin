@@ -105,6 +105,46 @@ fn stop_card_stop_finalizes_turn_without_raising() {
     assert!(app.notice_text().unwrap().contains("Stopped"));
 }
 
+/// The line that stays after the card names the limit that ended the run, and
+/// the commands that lead on from it.
+#[test]
+fn a_closed_stop_card_names_its_own_limit_and_the_way_on() {
+    for (kind, limit, limit_command, model_command) in [
+        ("max_iterations", "96 steps", false, true),
+        ("wall_clock", "time limit", false, true),
+        ("llm_tokens", "50,000-token", true, true),
+        ("unpriced_call", "no known price", false, true),
+        (
+            "reserved_terminal_verify_failed",
+            "still failing",
+            false,
+            true,
+        ),
+        ("llm_cost_usd", "$1.00", true, false),
+    ] {
+        let (transport, _req_rx) = ChannelTransport::for_test();
+        let mut app = App::new();
+        app.active_prompt_id = Some(9);
+        let facts = BudgetCeilingFacts {
+            kind: Some(kind.to_string()),
+            max_iterations: Some(96),
+            spent_usd: Some(1.05),
+            ..Default::default()
+        };
+        let limits = SpendLimits {
+            max_cost_usd: Some(1.0),
+            max_tokens: Some(50_000),
+        };
+        park_approval(&mut app, stop_card_request(facts, limits), Value::Null);
+
+        dismiss_modal(&mut app, &transport).expect("stop");
+        let notice = app.notice_text().expect("closing line");
+        assert!(notice.contains(limit), "{kind}: {notice}");
+        assert_eq!(notice.contains("/limit"), limit_command, "{kind}: {notice}");
+        assert_eq!(notice.contains("/model"), model_command, "{kind}: {notice}");
+    }
+}
+
 #[test]
 fn stop_card_dismiss_is_equivalent_to_stop() {
     let (transport, _req_rx) = ChannelTransport::for_test();

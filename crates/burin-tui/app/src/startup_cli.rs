@@ -8,10 +8,11 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Context, Result};
 use burin_tui_engine::{StartupSessionRequest, WebSocketTransportConfig};
+use burin_tui_util::localization::{translate, Locale};
+use burin_tui_util::localized_format;
 use burin_tui_util::session_catalog::{
     conversations_dir, describe_project_session, load_project_sessions,
 };
-use burin_tui_util::{localization::translate, localized_format};
 
 const BURIN_TUI_ACP_URL_ENV: &str = "BURIN_TUI_ACP_URL";
 pub(crate) const BURIN_TUI_ACP_API_KEY_ENV: &str = "BURIN_TUI_ACP_API_KEY";
@@ -198,6 +199,25 @@ pub(crate) struct AcpServeRequest {
     pub(crate) pipeline: Option<String>,
     pub(crate) sandbox_profile: Option<String>,
     pub(crate) mode: String,
+    /// The version of the app that starts this program.
+    pub(crate) app_version: Option<String>,
+    /// Set for a person's own chat: the language to ask them about their
+    /// GitHub login in. Without it, no chat gets that login.
+    pub(crate) github_login: Option<Locale>,
+}
+
+impl AcpServeRequest {
+    /// The two change together, so a chat across versions could break anywhere.
+    pub(crate) fn require_same_version(&self, own: &str) -> Result<()> {
+        match self.app_version.as_deref() {
+            Some(app) if app != own => Err(anyhow!(
+                "Burin is version {app}, but the program its chats run on is version {own}. \
+                 In a Burin checkout, run `make swift-build`; otherwise reinstall Burin. \
+                 Then restart it."
+            )),
+            _ => Ok(()),
+        }
+    }
 }
 
 /// If argv invokes `burin acp-serve ...`, parse it. Returns `None` for every
@@ -226,6 +246,18 @@ where
                 request.mode = iter
                     .next()
                     .ok_or_else(|| anyhow!(translate("--mode requires a value")))?;
+            }
+            "--app-version" => {
+                request.app_version = Some(
+                    iter.next()
+                        .ok_or_else(|| anyhow!("--app-version requires a value"))?,
+                );
+            }
+            "--github-login" => {
+                let language = iter
+                    .next()
+                    .ok_or_else(|| anyhow!("--github-login requires a value"))?;
+                request.github_login = Some(Locale::from_identifier(&language));
             }
             other if other.starts_with('-') => {
                 return Err(anyhow!(localized_format!(
@@ -703,6 +735,8 @@ mod tests {
             "acp-serve",
             "--mode",
             "review",
+            "--github-login",
+            "de",
             "/pipelines/mode/auto.harn",
         ]))
         .expect("parse")
@@ -712,7 +746,23 @@ mod tests {
             Some("/pipelines/mode/auto.harn")
         );
         assert_eq!(request.mode, "review");
+        assert_eq!(request.github_login, Some(Locale::De));
         assert_eq!(request.sandbox_profile, None);
+    }
+
+    #[test]
+    fn acp_serve_refuses_an_app_of_another_version() {
+        let started_by = |version: &str| {
+            acp_serve_request(owned(&["burin", "acp-serve", "--app-version", version]))
+                .expect("parse")
+                .expect("acp-serve should be recognized")
+                .require_same_version("1.2.3")
+        };
+        assert!(started_by("1.2.3").is_ok());
+        let refusal = started_by("1.2.4").unwrap_err().to_string();
+        for part in ["1.2.4", "1.2.3", "make swift-build"] {
+            assert!(refusal.contains(part), "{refusal}");
+        }
     }
 
     #[test]

@@ -137,6 +137,5 @@ final class StringsTests: XCTestCase {
         XCTAssertFalse(L10n.ProjectSearch.includePlaceholder.isEmpty)
         XCTAssertFalse(L10n.ProjectSearch.excludePlaceholder.isEmpty)
         XCTAssertTrue(L10n.ProjectSearch.replaceConfirmation(occurrences: 3, files: 2).contains("3"))
-        XCTAssertFalse(L10n.UntitledDraft.saveAsHint.isEmpty)
     }
 }

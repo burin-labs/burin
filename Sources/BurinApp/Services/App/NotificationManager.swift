@@ -9,6 +9,7 @@
 import Foundation
 import BurinCore
 import AppKit
+import Combine
 import SwiftUI
 import UserNotifications
 
@@ -315,6 +316,8 @@ class NotificationManager: ObservableObject {
 
     @Published var notifications: [AppNotification] = []
 
+    private var linkedFolders: AnyCancellable?
+
     /// Max notifications to keep
     private let maxNotifications = 100
 
@@ -380,6 +383,19 @@ class NotificationManager: ObservableObject {
         if notifications.count > maxNotifications {
             notifications = Array(notifications.prefix(maxNotifications))
         }
+    }
+
+    /// Says so when a link keeps Burin from its folder in a project.
+    func reportLinkedFolders() {
+        linkedFolders = NotificationCenter.default.publisher(for: ProjectHousekeeping.isRefused)
+            .compactMap { ($0.object as? ProjectHousekeeping.LinkedFolder)?.path }
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] path in
+                self?.addNotification(.warning(
+                    String(localized: "Burin can't save its data for this project"),
+                    detail: String(localized: "\(path) is a link. Replace it with a real folder.")
+                ))
+            }
     }
 
     /// Record a workflow event and, when the user's settings allow it, raise the

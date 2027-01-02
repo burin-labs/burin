@@ -14,11 +14,10 @@
 // would be inert (no reader consults it) and would misrepresent this file as
 // flag coverage.
 //
-// REGRESSION CONTEXT: these directives were originally wired ONLY into
-// `builder_build_system_prompt` (lib/context/builder-shards/system-prompt.harn),
-// which the unified agent loop NEVER calls — the loop assembles its system
-// prompt via `build_system_prompt_parts_for_turn` -> `mode_overlay_lines`
-// (lib/runtime/agent-loop.harn). So flipping either flag ON in a real eval/meter run
+// REGRESSION CONTEXT: these directives were originally wired ONLY into a prompt
+// builder (since removed) that the unified agent loop NEVER called — the loop
+// assembles its system prompt via `build_system_prompt_parts_for_turn` ->
+// `mode_overlay_lines` (lib/runtime/agent-loop.harn). So flipping either flag ON in a real eval/meter run
 // changed nothing the model saw (directive present in 0/N transcripts), even
 // though the per-run flag overlay resolved correctly. These tests assert the
 // nudges land in the SAME `mode_overlay_lines("agent", ...)` overlay the live

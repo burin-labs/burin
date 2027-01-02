@@ -41,12 +41,9 @@ extension L10n {
         static let redactionApplied = String(localized: "Applied")
         static let redactionNotApplied = String(localized: "Not applied")
 
-        // Field labels
-        static let candidateIdLabel = String(localized: "Candidate id")
         static let externalKeyLabel = String(localized: "External key")
         static let teamLabel = String(localized: "Team")
         static let repoLabel = String(localized: "Repo")
-        static let riskLabel = String(localized: "Risk")
         static let confidenceLabel = String(localized: "Confidence")
         static let workflowNameLabel = String(localized: "Workflow")
         static let packageLabel = String(localized: "Package")
@@ -81,9 +78,6 @@ extension L10n {
         static let kindCandidate = String(localized: "Candidate")
         static let kindPlanOnly = String(localized: "Plan-only")
         static let kindRejected = String(localized: "Rejected")
-
-        // Source modes
-        static let sourceLocal = String(localized: "Local bundle")
 
         // Inbox controls
         static let importBundleAction = String(localized: "Import workflow bundle…")

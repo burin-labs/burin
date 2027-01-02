@@ -67,13 +67,11 @@ public struct DirectoryContextReviewStore {
     }
 
     public func save(_ state: DirectoryContextReviewState) throws {
-        let directory = (path as NSString).deletingLastPathComponent
-        try fileManager.createDirectory(atPath: directory, withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(state)
-        try data.write(to: URL(fileURLWithPath: path), options: [.atomic])
+        try ProjectHousekeeping.write(data, to: "\(ContextDigestManifest.folder)/\(Self.fileName)", in: projectRoot)
     }
 
     public func mark(

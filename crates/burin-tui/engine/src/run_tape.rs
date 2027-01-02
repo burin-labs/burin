@@ -10,23 +10,26 @@
 //! A Studio run directory holds `run.tape` (and its `run.tape.cas/`),
 //! `studio-run.json`, which names the task, model, run flags and workspace seed, and
 //! `studio-result.json`, written when the run closes with the result of the run's
-//! check command, its wall time and cost. Seeds live in
-//! `~/.burin/studio/seeds/`, outside every project, so a run directory can sit
-//! in the project's `.harn-runs/`. A branch writes its own directory of the
-//! same shape with its own retained seed, so it can be branched again.
+//! check command, its wall time and cost. Seeds live in `studio/seeds/` in
+//! Burin's home (`~/.burin`, or `BURIN_HOME`), outside every project. The caller names the run
+//! directory; the Mac app keeps its own in `~/.burin/studio/runs/`. A branch
+//! writes its own directory of the same shape with its own retained seed, so it
+//! can be branched again.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Instant;
 
 use anyhow::{anyhow, bail, Context, Result};
+use burin_tui_durable_file::{restrict_directory_to_owner, restrict_file_to_owner};
+use burin_tui_util::workspace_trust::declare_trusted_for_run;
 use harn_hostlib::workspace_checkpoint::{
     tape_effect_observer, ReplayWorkspace, SavedReplayWorkspace, SeedLimits,
 };
 use harn_vm::run_tape::{
-    plan_prompt_branch, start_branch_with_sources, start_recording, BranchGuard, BranchPlan,
-    BranchReport, BranchScope, PromptSourceEdit, RecordingLevel, ReplaySourceRoot, RunTapeGuard,
-    TapeWorkspace, TAPE_FILE_NAME,
+    plan_prompt_branch, start_branch_with_sources, start_recording, BranchDivergence, BranchGuard,
+    BranchPlan, BranchReport, BranchScope, PromptSourceEdit, RecordingLevel, ReplaySourceRoot,
+    RunTapeGuard, TapeWorkspace, TAPE_FILE_NAME,
 };
 use harn_vm::testbench::tape::{EventTape, TAPE_FORMAT_VERSION};
 use serde::{Deserialize, Serialize};
@@ -60,8 +63,9 @@ pub struct StudioRunFile {
 
 /// The headless agent flags that reach the run's pipeline input. A branch that
 /// changed one would diverge at its first model call, so it inherits them.
+///
+/// An unknown field is skipped: a recording may name a flag that is gone since.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct RunFlags {
     pub verify_command: Option<String>,
     #[serde(default)]
@@ -76,9 +80,6 @@ pub struct RunFlags {
     pub no_web: bool,
     pub thinking: bool,
     pub effort: Option<String>,
-    pub smart_model: Option<String>,
-    pub smart_provider: Option<String>,
-    pub smart_tool_format: Option<String>,
 }
 
 impl StudioRunFile {
@@ -104,6 +105,9 @@ const RECORDING_STARTED_NOTICE: &str = "Recording this run. The recording keeps 
 
 pub const OLDER_RECORDING: &str =
     "This recording is from an older version; record it again to replay it.";
+
+const TRUST_TAKEN_AWAY: &str = "This project was trusted when the run was recorded and isn't now, \
+     so the replay couldn't follow the recording. Trust the project and replay it again.";
 
 /// Burin has no share command, so this is said where a person gets the path.
 fn recording_saved_notice(dir: &Path) -> String {
@@ -136,6 +140,11 @@ impl StudioRequest {
 /// it owns the workspace lease, the recorder and the branch.
 pub struct StudioRun {
     workspace: ReplayWorkspace,
+    /// The project the copy came from, with the trust it had when this run
+    /// started. `None` when Burin didn't make the recorded copy itself.
+    origin: Option<SeedOrigin>,
+    /// The recorded run's project was trusted then and isn't now.
+    trust_taken_away: bool,
     record_dir: Option<PathBuf>,
     recording: Option<RunTapeGuard>,
     branch: Option<BranchGuard>,
@@ -150,7 +159,7 @@ pub struct StudioRun {
     /// that already passes there can't show the task was done.
     check_before: Option<check::CheckResult>,
     check_blocked_reason: Option<String>,
-    /// Why the replay could not run its commands, in the product's words.
+    /// Why the replay stopped or could not run its commands, in the product's words.
     replay_refusal: Option<serde_json::Value>,
     started: Instant,
     result: Option<serde_json::Value>,
@@ -229,13 +238,11 @@ fn user_state_roots() -> Result<Vec<PathBuf>> {
     Ok(vec![root])
 }
 
-/// Private storage for workspace seeds, outside every project, so a run
-/// directory can sit in the project's `.harn-runs/` where Studio lists runs.
+/// Private storage for workspace seeds, outside every project.
 fn seed_storage_path() -> Result<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| {
-        anyhow!("HOME is not set, so there is nowhere to keep the workspace seed")
-    })?;
-    Ok(home.join(".burin").join("studio").join("seeds"))
+    let home = burin_tui_util::paths::burin_home()
+        .ok_or_else(|| anyhow!("no home directory to keep the workspace seed in"))?;
+    Ok(home.join("studio").join("seeds"))
 }
 
 /// The retained Studio recordings that can still refer to staged runtime packages.
@@ -266,6 +273,12 @@ fn seed_storage() -> Result<PathBuf> {
     Ok(dir)
 }
 
+/// Remove every copy of a project that no run uses any more. The Mac app asks
+/// for this after it deletes a run.
+pub fn remove_unused_copies() -> Result<()> {
+    seed_storage().map(drop)
+}
+
 fn claim_record_directory(dir: &Path) -> Result<()> {
     if let Some(parent) = dir.parent().filter(|path| !path.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)
@@ -283,6 +296,21 @@ fn claim_record_directory(dir: &Path) -> Result<()> {
             dir.display()
         )
     })
+}
+
+/// Make every file of a closed recording readable only by its owner. Until
+/// then the run directory's own mode keeps others out.
+fn restrict_recording(dir: &Path) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() => {
+                restrict_directory_to_owner(&entry.path());
+                restrict_recording(&entry.path());
+            }
+            Ok(kind) if kind.is_file() => restrict_file_to_owner(&entry.path()),
+            _ => {}
+        }
+    }
 }
 
 /// The armed branch scope, if any, for the engine thread to enter.
@@ -326,14 +354,23 @@ impl StudioRun {
             .as_deref()
             .map(StudioRunFile::load)
             .transpose()?;
+        // Trust is asked anew for every run. A replay asks about the project
+        // its copy came from, which the seed store knows. The recording itself
+        // can't say, because anyone can write one.
+        let seeds = seed_storage()?;
+        let recorded_origin = baseline
+            .as_ref()
+            .and_then(|run| seed_store::origin(&seeds, run.workspace.storage_path()));
+        let origin = match (&baseline, &recorded_origin) {
+            (Some(_), recorded) => recorded.as_ref().map(|from| SeedOrigin::now(&from.project)),
+            (None, _) => Some(SeedOrigin::now(project_root)),
+        };
+        let trusted = origin.as_ref().is_some_and(|from| from.trusted);
+        let trust_taken_away = !trusted && recorded_origin.is_some_and(|from| from.trusted);
         let mut workspace = match (&baseline, &request.record) {
-            (Some(baseline), _) => {
-                let seeds = seed_storage()?;
-                ReplayWorkspace::fork_saved_in(&baseline.workspace, &seeds)
-                    .map_err(|error| anyhow!("fork the recorded workspace: {error}"))?
-            }
+            (Some(baseline), _) => ReplayWorkspace::fork_saved_in(&baseline.workspace, &seeds)
+                .map_err(|error| anyhow!("fork the recorded workspace: {error}"))?,
             (None, Some(_)) => {
-                let seeds = seed_storage()?;
                 // The seed carries the project's shared Burin context, which
                 // the agent reads, but not this machine's index, caches and
                 // transcripts: they can be most of the tree and a run never
@@ -355,6 +392,12 @@ impl StudioRun {
                 claim_record_directory(dir)?;
             }
         }
+        // Before the run's environment is made. Git limits set for an untrusted
+        // copy would be lifted command by command while recording and could
+        // not be in a replay, whose commands would then differ.
+        if trusted {
+            declare_trusted_for_run(&workspace.path().to_string_lossy());
+        }
         let check = flags
             .verify_command
             .clone()
@@ -373,6 +416,8 @@ impl StudioRun {
         };
         let mut run = Self {
             workspace,
+            origin,
+            trust_taken_away,
             record_dir: None,
             recording: None,
             branch: None,
@@ -409,6 +454,12 @@ impl StudioRun {
 
     pub fn baseline_model(&self) -> Option<&str> {
         self.baseline.as_ref().and_then(|run| run.model.as_deref())
+    }
+
+    /// Whether the project behind this run's copy is trusted, as asked at its
+    /// start. The copy has the same trust, for this run only.
+    pub fn is_trusted(&self) -> bool {
+        self.origin.as_ref().is_some_and(|from| from.trusted)
     }
 
     /// Where the agent runs.
@@ -497,6 +548,10 @@ impl StudioRun {
             .context("write the Studio run file")?;
         seed_store::record_owner(file.workspace.storage_path(), dir)
             .context("record the run as its seed's owner")?;
+        if let Some(origin) = &self.origin {
+            seed_store::record_origin(file.workspace.storage_path(), origin)
+                .context("record the project its seed came from")?;
+        }
         let _branch_scope = self.branch.as_ref().map(|branch| branch.scope().enter());
         self.recording = Some(
             start_recording(
@@ -541,6 +596,10 @@ impl StudioRun {
             *slot = None;
         }
         let branch: Option<BranchReport> = self.branch.take().map(|guard| guard.finish());
+        if self.trust_taken_away && self.replay_refusal.is_none() {
+            let divergence = branch.as_ref().and_then(|b| b.divergence.as_ref());
+            self.replay_refusal = divergence.map(trust_taken_away);
+        }
         // A branch that stopped matching its recording ran nothing of its own,
         // so its workspace says nothing about the edit.
         let (check, unchecked) = match (
@@ -583,10 +642,15 @@ impl StudioRun {
                 dir.join(RESULT_FILE_NAME),
                 serde_json::to_vec_pretty(&result).unwrap_or_default(),
             );
+            restrict_recording(dir);
             eprintln!("{}", recording_saved_notice(dir));
         }
-        if self.replay_refusal.is_some() {
-            eprintln!("{REPLAY_COMMANDS_REFUSED}");
+        if let Some(message) = self
+            .replay_refusal
+            .as_ref()
+            .and_then(|refusal| refusal["message"].as_str())
+        {
+            eprintln!("{message}");
         }
         self.branch_state = None;
         self.result = Some(result.clone());
@@ -604,6 +668,7 @@ impl Drop for StudioRun {
 mod check;
 pub mod seed_store;
 pub use check::CHECK_LOG_FILE_NAME;
+use seed_store::SeedOrigin;
 
 /// Harn's refusal of a live command in a replay whose workspace or pipeline
 /// sources moved, on a host that cannot confine the command to the replay's
@@ -634,6 +699,11 @@ fn replay_refusal(tool_call_events: &serde_json::Value) -> Option<serde_json::Va
     find(tool_call_events).map(|diagnostic| {
         serde_json::json!({ "message": REPLAY_COMMANDS_REFUSED, "diagnostic": diagnostic })
     })
+}
+
+/// Why a replay stopped matching, when its project lost its trust since.
+fn trust_taken_away(divergence: &BranchDivergence) -> serde_json::Value {
+    serde_json::json!({ "message": TRUST_TAKEN_AWAY, "diagnostic": divergence.detail })
 }
 
 /// The pipelines root this process executes, as the tape spells template paths.

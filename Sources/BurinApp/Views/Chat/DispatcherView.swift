@@ -49,6 +49,7 @@ struct DispatcherView: View {
                     Spacer(minLength: 0)
                     SessionDrawer(
                         chatHistory: chatHistory,
+                        shownChat: conversation.savedChatID,
                         onSelect: { id in
                             DispatcherConversationController.restore(
                                 conversation: conversation,

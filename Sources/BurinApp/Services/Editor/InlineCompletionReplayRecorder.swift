@@ -224,21 +224,15 @@ final class InlineCompletionReplayRecorder {
         let data = try Self.jsonEncoder.encode(value)
         var line = data
         line.append(0x0A)
-        try line.write(to: url, options: .atomic)
+        // The folder was made by `ensureSessionDirectory` just before.
+        try ProjectHousekeeping.write(line, to: url.lastPathComponent, in: url.deletingLastPathComponent().path)
     }
 
     private func appendJSONLine<T: Encodable>(_ value: T, to url: URL) throws {
         let data = try Self.jsonEncoder.encode(value)
         var line = data
         line.append(0x0A)
-        if fileManager.fileExists(atPath: url.path) {
-            let handle = try FileHandle(forWritingTo: url)
-            defer { try? handle.close() }
-            try handle.seekToEnd()
-            try handle.write(contentsOf: line)
-        } else {
-            try line.write(to: url, options: .atomic)
-        }
+        try ProjectHousekeeping.append(line, to: url.lastPathComponent, in: url.deletingLastPathComponent().path)
     }
 
     private static let jsonEncoder: JSONEncoder = {

@@ -19,7 +19,7 @@ public class DirectoryMetadataEnricher {
     }
 
     /// Cost estimate for enrichment.
-    public struct CostEstimate {
+    public struct CostEstimate: Sendable {
         public let directories: Int
         public let testDirectories: Int
         public let sourceDirectories: Int
@@ -98,11 +98,7 @@ public class DirectoryMetadataEnricher {
         ctx.scanResult = scanResult
         ctx.directoryMetadata = store
 
-        let config = AgentPipelineConfig(
-            selectedModelId: provider.modelId,
-            selectedProvider: provider.harnProviderName
-        )
-        ctx.config = config
+        ctx.config = AgentPipelineConfig(selectedModelId: provider.modelId, selectedProvider: provider.harnProviderName)
 
         let env = MinimalAgentEnvironment(projectRoot: projectRoot)
         env.provider = provider
@@ -134,15 +130,17 @@ public class DirectoryMetadataEnricher {
         if vmEnv["BURIN_HARN_ENRICH_CONCURRENCY"] == nil {
             vmEnv["BURIN_HARN_ENRICH_CONCURRENCY"] = "4"
         }
+        let trustedProject = WorkspaceTrustStore.shared.trustedProject(containing: projectRoot)
         let vmConfig = HarnVMConfig(
-            timeoutSeconds: 3600,
-            extraEnvironment: vmEnv
+            timeoutSeconds: 3600, extraEnvironment: vmEnv, folderIsTrusted: trustedProject == nil ? false : nil
         )
         guard let binaryPath = HarnVMBridge.findHarnBinary(config: vmConfig) else {
             writeToStandardError("[enrich] Harn VM binary not found\n")
             return
         }
-        guard let pipelinePath = HarnVMBridge.resolvePipeline(named: "infra/enrich", projectRoot: projectRoot) else {
+        guard let pipelinePath = HarnVMBridge.resolvePipeline(
+            named: "infra/enrich", projectRoot: projectRoot, workspaceTrust: trustedProject == nil ? .untrusted : nil
+        ) else {
             writeToStandardError("[enrich] enrich.harn pipeline not found\n")
             return
         }
@@ -173,7 +171,7 @@ public class DirectoryMetadataEnricher {
                 task: "enrich",
                 projectRoot: projectRoot,
                 resultSettlement: resultSettlement
-            ))
+            ), whileTrusted: trustedProject)
             if receipt.hostResult != nil || receipt.completedNaturally {
                 writeToStandardError("[enrich] Pipeline completed\n")
             } else {
@@ -183,7 +181,13 @@ public class DirectoryMetadataEnricher {
             writeToStandardError("[enrich] Pipeline failed: \(error.localizedDescription)\n")
         }
 
-        // Invalidate cache and reload — the Harn VM writes directly to disk
+        // Each phase saved its results. If the last of those saves failed, the caller gets the results unsaved, so
+        // that its own save tries again and can report the failure.
+        if let enriched = ctx.directoryMetadata, (try? enriched.save(to: projectRoot)) == nil {
+            store = enriched
+            return
+        }
+        // Reload: another program may have saved something too.
         MetadataStorage.shared.invalidateCache(for: projectRoot)
         if let refreshed = DirectoryMetadataStore.load(from: projectRoot) {
             store = refreshed

@@ -56,6 +56,8 @@ public final class ACPStdioClient: @unchecked Sendable {
         process.standardOutput = stdoutPipe
         process.standardError = stderrPipe
         installHandlers()
+        // It may stop reading before the last write.
+        ProcessSignalSupport.ignoreSIGPIPE()
         do {
             try ChildProcessLaunch.launch(process)
         } catch {

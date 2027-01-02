@@ -35,6 +35,12 @@
     "resolveExtensions": [
       "dart"
     ],
+    "nonTestCommands": [
+      "dart analyze",
+      "dart format",
+      "flutter analyze",
+      "flutter build"
+    ],
     "testCommands": {
       "flutter": "flutter test",
       "dart": "dart test"

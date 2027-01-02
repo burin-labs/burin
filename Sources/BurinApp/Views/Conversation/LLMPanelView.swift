@@ -134,6 +134,7 @@ struct LLMPanelView: View {
         self._agentFollowState = StateObject(
             wrappedValue: AgentFollowState(
                 projectRoot: conversation.projectRoot,
+                conversation: conversation,
                 defaults: conversation.userDefaults
             )
         )
@@ -258,17 +259,17 @@ struct LLMPanelView: View {
                 }
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .focusAIChatInput)) { notification in
+        .onWindowCommand(.focusAIChatInput) { notification in
             focusInputIfNotificationTargetsThisPane(notification)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .insertPromptLibrarianFragment)) { notification in
+        .onWindowCommand(.insertPromptLibrarianFragment) { notification in
             insertPromptLibrarianFragment(notification)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .focusAgentPane1)) { _ in focusPane(at: 0) }
-        .onReceive(NotificationCenter.default.publisher(for: .focusAgentPane2)) { _ in focusPane(at: 1) }
-        .onReceive(NotificationCenter.default.publisher(for: .focusAgentPane3)) { _ in focusPane(at: 2) }
-        .onReceive(NotificationCenter.default.publisher(for: .focusAgentPane4)) { _ in focusPane(at: 3) }
-        .onReceive(NotificationCenter.default.publisher(for: .exportConversation)) { _ in
+        .onWindowCommand(.focusAgentPane1) { _ in focusPane(at: 0) }
+        .onWindowCommand(.focusAgentPane2) { _ in focusPane(at: 1) }
+        .onWindowCommand(.focusAgentPane3) { _ in focusPane(at: 2) }
+        .onWindowCommand(.focusAgentPane4) { _ in focusPane(at: 3) }
+        .onWindowCommand(.exportConversation) { _ in
             exportConversation()
         }
         .voiceDictationLifecycle(service: voiceDictation, onDraft: applyVoiceDictationDraft)
@@ -319,6 +320,10 @@ struct LLMPanelView: View {
 
             if unreadState == .failed {
                 AssistantStatusBanner(banner: messagesNotLoaded)
+            }
+
+            if conversation.usesChatHistorySessionGoal {
+                ChatListStatus(chatHistory: chatHistory)
             }
 
             if let goal = conversation.activeSessionGoal {
@@ -480,7 +485,10 @@ struct LLMPanelView: View {
                                 canSteerActiveRun: conversation.canSteerActiveRun
                             )
                     )
-                    .onChange(of: inputText) { mentionManager.checkForMention(in: inputText) }
+                    .onChange(of: inputText) {
+                        mentionManager.checkForMention(in: inputText)
+                        conversation.noteTyping(inputText)
+                    }
                     .onChange(of: isInputFocused) { mentionManager.isInputFocused = isInputFocused }
                     .onAppear {
                         mentionManager.activate(
@@ -573,11 +581,10 @@ struct LLMPanelView: View {
         let canSteer = conversation.activeVMBridge?.promptDeliveryCapability.supportsSteer == true
         ChatEntryView(
             entry: entry,
-            branchInfo: conversation.branchCount(for: entry.id),
             projectRoot: conversation.projectRoot,
             onRollback: { id in conversation.rollbackTo(entryId: id) },
             onRetry: { conversation.retryLastResponse() },
-            onSwitchBranch: { idx in conversation.switchBranch(nodeId: entry.id, childIndex: idx) },
+            canRetryUnsent: conversation.canRetryUnsent(entry),
             onStartSideChat: showsSideChatWorkspace && entry.historyAnchor != nil ? { startSideChat(from: entry.id) } : nil,
             onReplacePendingInject: canSteer ? { id, replacement in
                 conversation.replacePendingUserMessage(entryId: id, content: replacement)
@@ -589,7 +596,7 @@ struct LLMPanelView: View {
             pendingPlannerQuestionID: conversation.pendingPlannerQuestion?.id,
             plannerActionsAllowed: conversation.canChangeAssistantAccess,
             onSubmitPlannerAnswer: { id, answer in conversation.submitPlannerAnswer(entryID: id, answer: answer) },
-            onSkipPlannerQuestion: { id in conversation.submitPlannerAnswer(entryID: id, answer: "whatever you think") },
+            onSkipPlannerQuestion: { id in conversation.submitPlannerAnswer(entryID: id, answer: nil) },
             onApprovePlannerPlan: { id in conversation.approvePlannerPlan(entryID: id) },
             onAskPlannerPlanChanges: { id, changes in conversation.askForPlannerPlanChanges(entryID: id, changeRequest: changes) },
             onDiscardPlannerPlan: { id in conversation.discardPlannerPlan(entryID: id) }

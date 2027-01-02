@@ -54,9 +54,9 @@ extension LLMPanelView {
                     }
                 }
                 .onAppear {
-                    if let id = chatHistory.activeConversationId { proxy.scrollTo(id) }
+                    if let id = conversation.savedChatID { proxy.scrollTo(id) }
                 }
-                .onChange(of: chatHistory.activeConversationId) { _, id in
+                .onChange(of: conversation.savedChatID) { _, id in
                     guard let id else { return }
                     withAnimation(BurinMotion.standard) { proxy.scrollTo(id) }
                 }
@@ -67,7 +67,7 @@ extension LLMPanelView {
 
     private var conversationTabs: some View {
         let chats = chatHistory.conversations
-        let active = chats.firstIndex { $0.id == chatHistory.activeConversationId }
+        let active = chats.firstIndex { $0.id == conversation.savedChatID }
         return ForEach(chats[ChatTabPage.range(count: chats.count, active: active)]) { conv in
             chatTab(conv, sessionMetadata: sessionInspector.metadata(for: conv))
                 .id(conv.id)
@@ -80,7 +80,7 @@ extension LLMPanelView {
                 Button {
                     switchToChat(conv.id)
                 } label: {
-                    if chatHistory.activeConversationId == conv.id {
+                    if conversation.savedChatID == conv.id {
                         Label(conv.title, systemImage: "checkmark")
                     } else {
                         Text(conv.title)
@@ -118,7 +118,7 @@ extension LLMPanelView {
 
     func renameActiveChat() {
         let title = chatTitleDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !title.isEmpty, let id = chatHistory.activeConversationId else { return }
+        guard !title.isEmpty, let id = conversation.savedChatID else { return }
         chatHistory.renameConversation(id: id, title: title)
     }
 
@@ -126,7 +126,7 @@ extension LLMPanelView {
         ChatTabView(
             conv: conv,
             sessionMetadata: sessionMetadata,
-            isActive: chatHistory.activeConversationId == conv.id,
+            isActive: conversation.savedChatID == conv.id,
             onSelect: { switchToChat(conv.id) },
             onClose: { if conv.canonicalSessionID == nil { closeChat(conv.id) } else { chatToDelete = conv } },
             onRename: { chatHistory.renameConversation(id: conv.id, title: $0) }
@@ -154,9 +154,8 @@ extension LLMPanelView {
     func newChat() {
         if conversation.usesChatHistorySessionGoal {
             saveCurrentConversationImmediately()
-            chatHistory.createConversation()
         }
-        conversation.clearConversation()
+        conversation.startNewChat()
         conversation.currentRunRecordPath = nil
         conversation.taskState.clear()
     }
@@ -201,6 +200,7 @@ extension LLMPanelView {
 
     private func makePaneConversation() -> ConversationManager {
         let paneConversation = ConversationManager(defaults: conversation.userDefaults)
+        paneConversation.windowServices = conversation.windowServices
         paneConversation.configure(apiKey: "", projectRoot: conversation.projectRoot)
         paneConversation.activeFilePath = conversation.activeFilePath
         paneConversation.worktreeInfo = paneWorkspace.isolationTier.usesIndependentWorkspace
@@ -263,13 +263,13 @@ extension LLMPanelView {
 
     func switchToChat(_ id: UUID) {
         // A chat of another project has no messages here and no session to go on.
-        guard id != chatHistory.activeConversationId, chatHistory.conversation(id: id) != nil else { return }
-
+        guard chatHistory.conversation(id: id) != nil else { return }
+        let isShown = id == conversation.savedChatID
         // Save current with full context
-        saveCurrentConversationImmediately()
-
-        // Restore selected
+        if !isShown { saveCurrentConversationImmediately() }
         chatHistory.activeConversationId = id
+        // Another window moved the selection away from the chat shown here.
+        if isShown { return }
         conversation.clearConversation()
         conversation.currentRunRecordPath = chatHistory.restoreRunRecordPath(for: id)
         conversation.taskState.restore(
@@ -341,7 +341,7 @@ extension LLMPanelView {
             conversation.clearConversation()
             return
         }
-        if hasTranscript && conversation.savedConversationID == activeId { return }
+        if hasTranscript && conversation.savedChatID == activeId { return }
         conversation.currentRunRecordPath = chatHistory.restoreRunRecordPath(for: activeId)
         conversation.taskState.restore(
             trace: runtime.pipelineTrace,
@@ -354,7 +354,7 @@ extension LLMPanelView {
     /// A selection that moved during a turn was held back. Apply it once the
     /// turn ends, after its reply is saved to its own chat.
     func applySelectionHeldDuringTurn() {
-        guard !dispatcherMode, let shown = conversation.savedConversationID,
+        guard !dispatcherMode, let shown = conversation.savedChatID,
               let selected = chatHistory.activeConversationId, shown != selected else { return }
         saveCurrentConversationImmediately()
         restoreActiveConversationIfNeeded(force: true)
@@ -394,7 +394,7 @@ extension LLMPanelView {
             await MainActor.run {
                 guard conversation.projectRoot == projectRoot,
                       conversation.executionGeneration == generation,
-                      chatHistory.activeConversationId == id,
+                      conversation.savedChatID == id,
                       !conversation.admittingTurn,
                       !runtime.isProcessing else { return }
                 conversation.entries = savedEntries.isEmpty ? restoredEntries : savedEntries

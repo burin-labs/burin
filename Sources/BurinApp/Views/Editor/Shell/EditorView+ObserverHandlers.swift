@@ -10,12 +10,11 @@ import os
 private let contentViewObserversLogger = Logger(subsystem: "com.burin.code", category: "ContentViewObservers")
 
 extension EditorView {
-    /// Configure everything a newly opened project needs.
+    /// Configure everything a newly opened project needs, in the editor and in
+    /// agent mode.
     ///
-    /// The scans this drives — the session-history query, run-configuration
-    /// detection, the landing-file walk — all run off the main actor now, so
-    /// the window stays live while they finish. `isOpeningProject` is what the
-    /// user sees during the gap (bc#6610).
+    /// A project is open as soon as its files are. Its chats and its commands
+    /// come when they come: both can take long, or never answer.
     func handleWorkspaceChanged(oldWorkspace: Workspace?, newWorkspace: Workspace?) async {
         let oldRoot = oldWorkspace?.primary.path
         let newRoot = newWorkspace?.primary.path
@@ -33,12 +32,10 @@ extension EditorView {
         let opening = beginOpening(newRoot)
         defer { finishOpening(opening) }
 
-        await configureConversation()
-        guard isStill(opening, newRoot) else { return }
+        configureConversation()
         configuredConversationRoot = newRoot
         if let workspace = newWorkspace {
-            await configureServices(for: workspace)
-            guard isStill(opening, newRoot) else { return }
+            configureServices(for: workspace)
             seedPendingHandoffIfNeeded(for: workspace)
         }
 
@@ -47,17 +44,18 @@ extension EditorView {
         } ?? false
         if let newRoot { bringBackProjectTabs(of: newRoot) }
         applyAutomationBootstrapIfNeeded()
-        if !isFileComing { await openInitialProjectLandingIfNeeded(opening, of: newRoot) }
+        if !isFileComing, !isAgentMode { await openInitialProjectLandingIfNeeded(opening, of: newRoot) }
         guard isStill(opening, newRoot) else { return }
 
         if let newRoot {
             let left = await CrashCopies.shared.left(in: newRoot)
             guard isStill(opening, newRoot) else { return }
             recoverableFiles = left
-            showRecoveryPrompt = !left.isEmpty
         }
 
         finishProjectBinding(newWorkspace)
+        // One that came while the project opened.
+        if let newWorkspace { seedPendingHandoffIfNeeded(for: newWorkspace) }
         drainPendingSystemIntegrationAction()
     }
 
@@ -75,9 +73,9 @@ extension EditorView {
     func handleWorkspaceTrustChanged() async {
         guard let workspace = fileSystem.workspace else { return }
         conversation.stopIfTrustWasTakenAway()
-        await configureConversation()
-        guard fileSystem.workspace?.primary.path == workspace.primary.path else { return }
-        await configureServices(for: workspace)
+        harnSidebarStore.stopIfTrustWasTakenAway()
+        configureConversation()
+        configureServices(for: workspace)
     }
 
     func resetEditorStateForWorkspaceSwitch() {
@@ -102,7 +100,7 @@ extension EditorView {
         enrichmentPhase = "Analyzing conventions..."
     }
 
-    func configureServices(for workspace: Workspace) async {
+    func configureServices(for workspace: Workspace) {
         let root = workspace.primary.path
         let trustLevel = WorkspaceTrustStore.effectiveTrustLevel(projectRoot: root)
         gitService.refresh(projectRoot: root)
@@ -112,12 +110,7 @@ extension EditorView {
             WorktreeBootstrapService.dispatchFromMainProjectIfNeeded(projectRoot: root)
         }
         TestRunnerService.shared.detectTestRunner(projectRoot: root)
-        await conversation.chatHistory.load()
-        guard fileSystem.workspace?.primary.path == root,
-              conversation.chatHistory.isFor(root) else { return }
-        if conversation.chatHistory.conversations.isEmpty {
-            conversation.chatHistory.createConversation()
-        }
+        conversation.chatHistory.loadInBackground()
         // Evaluate the preconditions a turn depends on while the user is still
         // orienting. The runtime check stages a copy of the package projection
         // and walks its content hashes, so paying for it here is what lets the
@@ -134,10 +127,7 @@ extension EditorView {
         RepoScanner.shared.configure(projectRoot: root)
         RepoScanner.shared.scan()
         recentProjects.recordProject(path: root, name: workspace.primary.displayName)
-        if secrets.hasGitHubToken {
-            gitHubService.configure(token: secrets.githubToken)
-            Task { await gitHubService.detectRepo(projectRoot: root) }
-        }
+        Task { await detectWorktree(of: root) }
         canvasStore = getOrCreateCanvasStore(projectRoot: root)
         extensionRegistry.scan(projectRoot: root, workspaceTrust: trustLevel)
         for entry in extensionRegistry.contributions(ofKind: ContributionKind.theme) {
@@ -158,10 +148,7 @@ extension EditorView {
     }
 
     func handleContentAppear() async {
-        LocalAgentConversationAttachCoordinator.shared.register(conversation: conversation) {
-            showLLMPanel = true
-        }
-        await configureConversation()
+        configureConversation()
         configuredConversationRoot = fileSystem.workspace?.primary.path
         applyAutomationBootstrapIfNeeded()
         registerSystemIntegrationHandler()
@@ -188,30 +175,24 @@ extension EditorView {
 
     var bodyWithWorkspaceFileHandlers: some View {
         bodyWithObservers
-        .onReceive(NotificationCenter.default.publisher(for: .openFolder)) { _ in
-            fileSystem.openFolderDialog()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .addRootToWorkspace)) { notification in
+        .onWindowCommand(.addRootToWorkspace) { notification in
             handleAddRootCommandSelection(scopeAlert: ScopeAlertReminderContext.request(from: notification))
         }
-        .onReceive(NotificationCenter.default.publisher(for: .reanchorWorkspace)) { notification in
+        .onWindowCommand(.reanchorWorkspace) { notification in
             handleReanchorCommandSelection(scopeAlert: ScopeAlertReminderContext.request(from: notification))
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .newProject)) { _ in
-            showNewProjectWizard = true
         }
     }
 
     var bodyWithEditorNavigationHandlers: some View {
         bodyWithWorkspaceFileHandlers
-        .onReceive(NotificationCenter.default.publisher(for: .openFileInEditor)) { notification in
+        .onWindowCommand(.openFileInEditor) { notification in
             if let path = notification.userInfo?["filePath"] as? String {
                 let resolved = resolveWorkspaceRelativePath(path)
                 fileSystem.revealFile(path: resolved)
                 show(resolved, askedBy: notification)
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .openPromptTemplateSpan)) { notification in
+        .onWindowCommand(.openPromptTemplateSpan) { notification in
             // Transcript → template navigation (#95). Look up the span
             // via the unified provenance service, then open the file
             // and reveal the originating line. Graceful no-op when no
@@ -246,7 +227,7 @@ extension EditorView {
                 }
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .revealDirectoryInTree)) { notification in
+        .onWindowCommand(.revealDirectoryInTree) { notification in
             if let path = notification.userInfo?["directoryPath"] as? String {
                 let resolved = resolveWorkspaceRelativePath(path)
                 fileSystem.revealDirectory(path: resolved)
@@ -259,47 +240,42 @@ extension EditorView {
                 }
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .openRecentProject)) { notification in
-            if let path = notification.userInfo?["path"] as? String {
-                fileSystem.openFolder(at: path)
-            }
-        }
     }
 
     var bodyWithTabFileHandlers: some View {
         bodyWithEditorNavigationHandlers
-        .onReceive(NotificationCenter.default.publisher(for: .closeTab)) { _ in
+        .onWindowCommand(.closeTab) { _ in
             if isHomeTabActive {
                 closeHomeDashboard()
             } else if let path = selectedFilePath {
                 closeTab(path: path)
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .newFile)) { _ in
+        .onWindowCommand(.newFile) { _ in
             createNewUntitledFile()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .saveFile)) { _ in
+        .onWindowCommand(.saveFile, when: selectedFilePath != nil) { _ in
             acceptPendingEditsAndSave()
             // Invalidate pragma cache for saved file so breadcrumbs pick up changes
             if let path = selectedFilePath {
                 caret.marksByPath.removeValue(forKey: path)
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .saveAllFiles)) { _ in
+        .onWindowCommand(.saveAllFiles) { _ in
             saveAllOpenFiles()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .fileTreeOpenPreview)) { notification in
+        .onWindowCommand(.fileTreeOpenPreview) { notification in
             if let path = notification.userInfo?["path"] as? String {
                 openFileAsPreview(at: path)
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .fileTreeOpenPermanent)) { notification in
+        .onWindowCommand(.fileTreeOpenPermanent) { notification in
             if let path = notification.userInfo?["path"] as? String {
                 openFile(at: path)
                 openToType(path)
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .previewTabPromote)) { notification in
+        .onWindowCommand(.previewTabPromote) { notification in
             if let path = notification.userInfo?["filePath"] as? String,
                previewTabPath == path {
                 promotePreviewTab()
@@ -323,7 +299,7 @@ extension EditorView {
 
     var bodyWithAuxiliaryCommandObservers: some View {
         bodyWithEnrichmentPrompt
-        .onReceive(NotificationCenter.default.publisher(for: .openProjectSearch)) { _ in
+        .onWindowCommand(.openProjectSearch, when: fileSystem.rootPath != nil) { _ in
             showProjectSearch = true
         }
         .modifier(HumanHypothesisCaptureObserverModifier(
@@ -335,7 +311,7 @@ extension EditorView {
             projectRoot: fileSystem.rootPath,
             showAgentContextWorkbench: $showAgentContextWorkbench
         ))
-        .onReceive(NotificationCenter.default.publisher(for: .openHarnNotebook)) { _ in
+        .onWindowCommand(.openHarnNotebook) { _ in
             guard FeatureFlags.shared.isNotificationVisible(.openHarnNotebook) else { return }
             openHarnNotebookFromCommand()
         }
@@ -352,26 +328,27 @@ extension EditorView {
 
     var bodyWithPanelCommandObservers: some View {
         bodyWithAuxiliaryCommandObservers
-        .onReceive(NotificationCenter.default.publisher(for: .toggleTerminal)) { _ in
+        .onWindowCommand(.toggleTerminal) { _ in
             showTerminal.toggle()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .newTerminalTab)) { _ in
+        .onWindowCommand(.newTerminalTab) { _ in
             openTerminalTab()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .analyzeProjectConventions)) { _ in
+        .onWindowCommand(.analyzeProjectConventions, when: fileSystem.rootPath != nil) { _ in
             reviewConventionAnalysis()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .revealProjectInFinder)) { _ in
+        .onWindowCommand(.revealProjectInFinder, when: fileSystem.rootPath != nil) { _ in
             revealProjectRootInFinder()
         }
         .modifier(RunConfigurationObserverModifier(
             isEditorPresented: $showRunConfigurationEditor,
+            configurations: runConfigurations,
             runSelectedConfiguration: launchPreferredRunConfiguration
         ))
-        .onReceive(NotificationCenter.default.publisher(for: .toggleSidebar)) { _ in
+        .onWindowCommand(.toggleSidebar) { _ in
             paneSizes.toggle(.agent, &showLLMPanel)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .toggleFileSidebar)) { _ in
+        .onWindowCommand(.toggleFileSidebar) { _ in
             paneSizes.toggle(.fileTree, &showFileSidebar)
         }
         .modifier(DebugObserversModifier(
@@ -388,30 +365,30 @@ extension EditorView {
 
     var bodyWithPaletteCommandHandlers: some View {
         bodyWithPanelCommandObservers
-        .onReceive(NotificationCenter.default.publisher(for: .symbolSearch)) { _ in
+        .onWindowCommand(.symbolSearch) { _ in
             showSymbolSearch.toggle()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .projectDiff)) { _ in
+        .onWindowCommand(.projectDiff, when: fileSystem.rootPath != nil) { _ in
             showProjectDiff.toggle()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .manageWorktrees)) { _ in
+        .onWindowCommand(.manageWorktrees) { _ in
             presentManageWorktrees()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .extensionBrowser)) { _ in
+        .onWindowCommand(.extensionBrowser) { _ in
             showExtensionBrowser.toggle()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .commandPalette)) { _ in
+        .onWindowCommand(.commandPalette) { _ in
             commandPaletteMode = .files
             showCommandPalette = true
         }
-        .onReceive(NotificationCenter.default.publisher(for: .actionPalette)) { _ in
+        .onWindowCommand(.actionPalette) { _ in
             commandPaletteMode = .actions
             showCommandPalette = true
         }
-        .onReceive(NotificationCenter.default.publisher(for: .openCanvas)) { note in
+        .onWindowCommand(.openCanvas) { note in
             openOrCreateCanvas(from: note.userInfo?["path"] as? String, createIfMissing: false)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .createCanvas)) { note in
+        .onWindowCommand(.createCanvas) { note in
             openOrCreateCanvas(from: note.userInfo?["path"] as? String, createIfMissing: true)
         }
     }
@@ -461,32 +438,30 @@ extension EditorView {
     }
 
     func checkEnrichmentNeeded() {
+        enrichmentCheckTask?.cancel()
         guard let result = RepoScanner.shared.scanResult,
               let root = fileSystem.rootPath else {
-            enrichmentEstimate = nil
-            enrichmentReadinessStatus = .hidden
-            dismissEnrichmentPrompt()
+            showEnrichmentCheck(nil)
             return
         }
-        let intake = ProjectIntakeStatus.capture(projectRoot: root, scanResult: result)
-        guard intake.shouldAttemptEnrichment else {
-            enrichmentEstimate = nil
-            enrichmentReadinessStatus = .hidden
-            dismissEnrichmentPrompt()
-            return
+        // The check reads the dates of the project's files, so it runs in the background.
+        enrichmentCheckTask = Task {
+            let check = await Task.detached(priority: .utility) { () -> EnrichmentCheck? in
+                let intake = ProjectIntakeStatus.capture(projectRoot: root, scanResult: result)
+                guard intake.shouldAttemptEnrichment else { return nil }
+                let estimate = DirectoryMetadataEnricher.estimateCost(scanResult: result, projectRoot: root)
+                return estimate.directories > 0 ? EnrichmentCheck(intake: intake, estimate: estimate) : nil
+            }.value
+            guard !Task.isCancelled, fileSystem.rootPath == root else { return }
+            showEnrichmentCheck(check)
         }
-        let estimate = DirectoryMetadataEnricher.estimateCost(scanResult: result, projectRoot: root)
-        guard estimate.directories > 0 else {
-            enrichmentEstimate = nil
-            enrichmentReadinessStatus = .hidden
-            dismissEnrichmentPrompt()
-            return
-        }
-        enrichmentEstimate = estimate
-        enrichmentReadinessStatus = ProjectContextReadinessStatus.resolve(
-            intake: intake,
-            hasEstimate: true
-        )
+    }
+
+    private func showEnrichmentCheck(_ check: EnrichmentCheck?) {
+        enrichmentEstimate = check?.estimate
+        enrichmentReadinessStatus = check.map {
+            ProjectContextReadinessStatus.resolve(intake: $0.intake, hasEstimate: true)
+        } ?? .hidden
         dismissEnrichmentPrompt()
     }
 
@@ -518,10 +493,9 @@ extension EditorView {
 
         // Build environment with API keys and provider info so the Harn VM
         // knows which LLM provider/model to use (matches agent loop behavior)
-        var llmEnv = await HarnLLMEnvironment.build(providerName: provider.harnProviderName)
+        var llmEnv = await HarnLLMEnvironment.build(providerName: provider.harnProviderName, requestLimitSeconds: 180)
         llmEnv["HARN_LLM_PROVIDER"] = provider.harnProviderName
         llmEnv["HARN_LLM_MODEL"] = provider.modelId
-        llmEnv["HARN_LLM_TIMEOUT"] = "180"
 
         var store = DirectoryMetadataStore.load(from: projectRoot)
             ?? DirectoryMetadataStore.build(from: scanResult)
@@ -532,9 +506,20 @@ extension EditorView {
         }
         store.compact()
         do {
-            try store.save(to: projectRoot)
+            // Away from the main thread, because a save waits while another program uses the files.
+            try await Task.detached { [store] in try store.save(to: projectRoot) }.value
         } catch {
+            await MainActor.run {
+                NotificationManager.shared.addNotification(
+                    .error("Burin couldn't save what it learned about this project. Analyze it again to retry.")
+                )
+            }
             contentViewObserversLogger.error("Failed to save enrichment metadata for \(projectRoot, privacy: .public): \(error.localizedDescription, privacy: .public)")
         }
     }
+}
+
+private struct EnrichmentCheck: Sendable {
+    let intake: ProjectIntakeStatus
+    let estimate: DirectoryMetadataEnricher.CostEstimate
 }

@@ -3,14 +3,10 @@
 // Every `agent_loop(...)` invocation in the burin-code coding agent threads
 // calls through `burin_tool_caller()`, a `compose_tool_callers([...])` stack
 // built from `std/llm/tool_middleware`. Cross-cutting concerns (audit
-// metadata, optional consent gate, secret redaction, required reason,
-// telemetry, summary, dry-run) are composed once at the edge instead of
+// metadata, optional consent gate, secret redaction, telemetry, summary,
+// dry-run) are composed once at the edge instead of
 // being open-coded into each tool handler or sprinkled across `lib/tools/`,
 // `lib/agent/`, and `lib/host/`.
-//
-// Schema-time decoration (currently: `with_required_reason`) goes through
-// `burin_tools_with_middleware(registry)` so the runtime advertises the
-// extra parameters to the model in the same registry shape it will accept.
 //
 // The Harn agent_loop runtime auto-emits a `tool_call_audit` AgentEvent
 // whenever a middleware layer attaches `audit` metadata to a result. Hosts
@@ -18,18 +14,14 @@
 // Burin-side fan-out beyond the optional sinks below.
 import {
   compose_tool_callers,
-  tool_inject_param,
-  tools_use_middleware,
   with_audit_log,
   with_consent,
   with_dry_run,
   with_redaction,
-  with_required_reason,
   with_summary,
   with_telemetry,
 } from "std/llm/tool_middleware"
 import { redact } from "std/oauth/redaction"
-import { ToolRegistry } from "std/tools"
 import { host_runtime_dry_run } from "../host/runtime"
 import { agent_recursive_listing, recursive_listing_was_truncated } from "../host/tools"
 import { host_read_text_best_effort, host_session_edited_paths } from "../host/workspace"
@@ -39,7 +31,8 @@ import { as_list } from "../types/coerce"
 import { planned_change_arguments, tool_plans_its_files } from "./checked-change"
 import { with_edit_target_mistake_counter } from "./edit-target-mistake-counter"
 import { with_missing_dep_diagnostic } from "./missing-dep-diagnostic"
-import { checked_path_arguments } from "./path-arguments"
+import { with_no_change_instruction } from "./no-change-guard"
+import { checked_path_arguments, closed_place_refusal } from "./path-arguments"
 import { outline_contains_symbol } from "./result-format"
 import { argv_command_from_value, shell_command_from_value } from "./run-command-normalize"
 import { annotate_run_outcome } from "./run-outcome-middleware"
@@ -53,6 +46,7 @@ import {
   canonical_burin_tool_name,
   strip_burin_tool_namespace,
 } from "./tool-names"
+import { with_unread_message_hold } from "./unread-message-hold"
 
 // -------------------------------------------------------------------------------------------------
 // Sinks
@@ -75,7 +69,10 @@ pub fn burin_audit_sink(obs: HarnessObs, record: dict) -> nil {
   } else {
     ""
   }
-  obs.log_info("tool_audit ${name} status=${status} duration_ms=${duration}${suffix}")
+  // A helper's rights may not include the run's log. The call counts anyway.
+  const _ = try {
+    obs.log_info("tool_audit ${name} status=${status} duration_ms=${duration}${suffix}")
+  }
   return nil
 }
 
@@ -88,7 +85,9 @@ pub fn burin_telemetry_sink(obs: HarnessObs, record: dict) -> nil {
   const name = to_string(record?.gen_ai_tool_name ?? "?")
   const status = to_string(record?.status ?? "?")
   const duration = to_string(record?.duration_ms ?? 0)
-  obs.log_debug("tool_telemetry ${name} status=${status} duration_ms=${duration}")
+  const _ = try {
+    obs.log_debug("tool_telemetry ${name} status=${status} duration_ms=${duration}")
+  }
   return nil
 }
 
@@ -229,10 +228,7 @@ fn truncate(text: string, cap: int) -> string {
  * "Searched for ServiceError" instead of "search ran" — falling back to
  * the tool name when no obvious summary field is present.
  *
- * The string lands on `audit.summary`. `with_required_reason` already
- * writes the model-supplied reason to the same slot when present;
- * `with_summary` runs *underneath* it in the stack so a model-supplied
- * reason wins.
+ * The string lands on `audit.summary`. A reason the model gave wins.
  */
 pub fn burin_summary_renderer(call: dict, _result: dict) -> string {
   const name = to_string(call?.tool_name ?? "")
@@ -243,6 +239,10 @@ pub fn burin_summary_renderer(call: dict, _result: dict) -> string {
     call.tool_args
   } else {
     {}
+  }
+  const reason = first_string_arg(args, ["reason"])
+  if reason {
+    return reason
   }
   const primary = first_string_arg(
     args,
@@ -272,9 +272,6 @@ pub fn burin_summary_renderer(call: dict, _result: dict) -> string {
  *                       is the canonical consent surface.
  *   redactor:           override default `burin_redactor`.
  *   summary_renderer:   override default `burin_summary_renderer`.
- *   required_reason:    config dict for `with_required_reason`. Defaults
- *                       to fill-blank mode so legacy prompts keep working
- *                       while the audit slot is populated.
  *   dry_run:            override the default (which gates on
  *                       `runtime.pipeline_input.dry_run`) with a custom
  *                       `with_dry_run` config dict.
@@ -288,13 +285,13 @@ pub fn burin_summary_renderer(call: dict, _result: dict) -> string {
  * observed by the advisory thrash guards as if it were a real tool result.
  *
  * `with_audit_log` and `with_telemetry` sit outside redaction, consent,
- * required-reason, summary, shell-listing, dry-run and the binder, which is what lets
+ * summary, shell-listing, dry-run and the binder, which is what lets
  * them observe consent denials and dry-run short-circuits. They are NOT the outermost
  * layers overall: the alias layer, the typed run-outcome annotation, and the advisory
  * guards are outside THEM. So envelope facts those outer layers add — for example
  * `annotate_run_outcome`'s `command_status` — are stamped AFTER audit and telemetry
- * have already run and do not appear in their records. `with_required_reason` runs
- * outside `with_summary` so a model-supplied reason wins on `audit.summary`.
+ * have already run and do not appear in their records. `drop_undeclared_reason` runs
+ * inside `with_summary`, which still reads the reason.
  */
 pub fn burin_tool_caller(harness: Harness, opts: dict = {}) {
   const layers = burin_tool_caller_layers(harness, opts)
@@ -302,71 +299,14 @@ pub fn burin_tool_caller(harness: Harness, opts: dict = {}) {
 }
 
 /**
- * Schema-time decorator for the agent's tool registry. Currently applies
- * `with_required_reason`'s schema transform so the model sees `reason` as
- * a tool parameter; future schema decorators (e.g. dry-run hints) layer
- * here without touching every callsite.
- *
- * Pass `{required_reason: nil}` (or any explicit `nil`) to opt out of
- * the schema augmentation — the layer is otherwise on by default.
+ * Only `run` offers `reason`. Models add it to other calls out of habit, and a
+ * strict MCP server refuses arguments it does not declare.
  */
-pub fn burin_tools_with_middleware(
-  harness: Harness,
-  registry: ToolRegistry,
-  opts: dict = {},
-) -> ToolRegistry {
-  let decorated = registry
-  if required_reason_enabled(opts) {
-    decorated = tools_use_middleware(
-      decorated,
-      burin_reason_schema_transform(required_reason_config(opts)),
-    )
+fn drop_undeclared_reason(call: dict, next: fn(dict) -> dict) -> dict {
+  if call?.schema?.reason != nil || call?.schema?.properties?.reason != nil {
+    return next(call)
   }
-  return decorated
-}
-
-/**
- * Default `with_required_reason` config. Fill-blank-on-missing keeps the
- * runtime forgiving while populating `audit.summary` with whatever reason
- * the model supplies. The runtime strips the synthetic `reason` field before
- * dispatch by default. Burin's native handlers do not consume it, and strict
- * external MCP tools reject undeclared properties. Audit keeps the value.
- * `schema_required: false` is deliberate: some provider-native routers
- * drop the whole argument object when the model omits a required synthetic
- * field. The caller still fills/audits missing reasons without losing the
- * real tool arguments.
- *
- * To force every call to declare `reason: "..."` (rejecting the call when
- * absent), pass `{required_reason: {on_missing: "reject", schema_required: true}}`
- * to both `burin_tool_caller` and `burin_tools_with_middleware`.
- */
-pub fn burin_required_reason_defaults() -> dict {
-  return {
-    field: "reason",
-    description:
-      "Brief one-line reason for invoking this tool — surfaces in audit + tool-call summaries.",
-    on_missing: "fill_blank",
-    audit_key: "summary",
-    strip: true,
-    schema_required: false,
-  }
-}
-
-fn burin_reason_schema_transform(config: dict) {
-  const field = to_string(config?.field ?? "reason")
-  const description = to_string(
-    config?.description
-      ?? "Brief one-line reason for invoking this tool — surfaces in audit + tool-call summaries.",
-  )
-  const schema_required = if opts_has_key(config ?? {}, "schema_required") {
-    config.schema_required
-  } else {
-    to_string(config?.on_missing ?? "reject") == "reject"
-  }
-  const schema_fragment = {type: "string", description: description, required: schema_required}
-  return { entry ->
-    return tool_inject_param(entry, field, schema_fragment, {required: schema_required})
-  }
+  return next(call + {tool_args: dict_without_key(call.tool_args, "reason")})
 }
 
 fn opts_has_key(opts: dict, key: string) -> bool {
@@ -388,21 +328,6 @@ fn layer_value(opts: dict, key: string, default_value: any) {
     return default_value
   }
   return opts[key]
-}
-
-fn required_reason_enabled(opts: dict) -> bool {
-  if !opts_has_key(opts, "required_reason") {
-    return true
-  }
-  return opts.required_reason != nil
-}
-
-fn required_reason_config(opts: dict) -> dict {
-  const raw = opts?.required_reason
-  if type_of(raw) == "dict" {
-    return raw
-  }
-  return burin_required_reason_defaults()
 }
 
 // Harn's parse-boundary compat already unwraps `tool`/`function`/`tool_call`
@@ -1093,7 +1018,9 @@ fn checked_burin_tool_call(harness: Harness, call: dict) -> CheckedToolCall {
   if next_args == args {
     return {call: call, refusal: ""}
   }
-  return {call: call + {tool_args: next_args, arguments: next_args}, refusal: ""}
+  // A change that works out its own files names them only now.
+  const refusal = closed_place_refusal(harness, tool_name, next_args?.affected_paths ?? [])
+  return {call: call + {tool_args: next_args, arguments: next_args}, refusal: refusal}
 }
 
 fn refused_path_result(call: dict, message: string) -> dict {
@@ -1311,6 +1238,8 @@ fn with_run_outcome_annotation() {
 fn burin_tool_caller_layers(harness: Harness, opts: dict) -> list {
   let layers: list = []
   layers = layers + [with_burin_tool_name_aliases(harness)]
+  layers = layers + [with_no_change_instruction(harness)]
+  layers = layers + [with_unread_message_hold(harness)]
   // Typed run/verify envelope. Immediately inside the alias layer so
   // `call.tool_name` is already canonical, and outside every advisory/redaction
   // layer so the annotation survives onto the recorded result.
@@ -1364,14 +1293,11 @@ fn burin_tool_caller_layers(harness: Harness, opts: dict) -> list {
   if consent != nil {
     layers = layers + [with_consent(harness.clock, consent)]
   }
-  if required_reason_enabled(opts) {
-    const reason_mw = with_required_reason(required_reason_config(opts))
-    layers = layers + [reason_mw.caller]
-  }
   const summary = layer_value(opts, "summary_renderer", burin_summary_renderer)
   if summary != nil {
     layers = layers + [with_summary(summary)]
   }
+  layers = layers + [drop_undeclared_reason]
   // Serve a recursive `run` listing (`ls -R`, `tree`) inline as its own stdout
   // rather than relabeling it as a `glob` result the model never called. Inner
   // to redaction/summary/audit so the served listing is redacted, summarized,

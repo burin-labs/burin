@@ -1,44 +1,19 @@
-import { agent_capture_events } from "std/agent/events"
 import { CapabilityFixture, with_capability_fixtures, with_temp_dir } from "std/testing"
 import { done_sentinel } from "../../pipelines/lib/agent/contract"
-import "../../pipelines/lib/context/prompt-format"
 import { host_project_root_reset_cache, host_write_file } from "../../pipelines/lib/host/workspace"
-import { record_headless_verify_seed_decision } from "../../pipelines/lib/runtime/completion-judge"
-import {
-  burin_terminal_post_turn_callback,
-  post_write_reset_session_state,
-  stop_policy_flag_key,
-  stop_policy_routing,
-  stop_policy_variant,
-} from "../../pipelines/lib/runtime/workflow/mod"
+import { post_write_reset_session_state } from "../../pipelines/lib/runtime/workflow/mod"
 import {
   fresh_tool_outcome_test_session,
 } from "../../pipelines/lib/runtime/workflow/tool-outcome-sink"
-import { reset_session_goal, seed_session_goal } from "./goal_session_fixture"
-import { loop_recovery_receipts } from "./stuck_handoff_test_helpers"
 import { read_only_task_intent_fixture } from "./task_intent_test_helpers"
 import {
   burin_agent_post_turn_callback,
   burin_post_turn_callback,
   burin_self_verifying_post_turn_callback,
-  inject_red_post_write_verify_transcript,
   seed_green_verify,
   with_empty_project,
-  workflow_command_result_fixture,
   workflow_emit_loop_result,
 } from "./workflow_runtime_test_helpers"
-
-/** Pin a stop-policy variant for one test scenario (production never sets this). */
-pub fn pin_stop_policy_variant(runtime: HarnessRuntime, variant: string) -> nil {
-  runtime.store_set("burin.stop_policy.test_variant_override", variant)
-  return nil
-}
-
-/** Clear the stop-policy test override so later scenarios resolve normally. */
-pub fn clear_stop_policy_variant(runtime: HarnessRuntime) -> nil {
-  runtime.store_set("burin.stop_policy.test_variant_override", nil)
-  return nil
-}
 
 pipeline test_post_turn_callback_does_not_prefill_when_done_sentinel_present(
   harness: Harness,
@@ -54,7 +29,7 @@ pipeline test_post_turn_callback_does_not_prefill_when_done_sentinel_present(
   }
   const result = burin_post_turn_callback(harness, info)
   assert(type_of(result) == "dict", "done-sentinel branch should return the stop dict")
-  assert(result?.stop ?? false, "done-sentinel branch should request loop stop")
+  assert(result?.stop, "done-sentinel branch should request loop stop")
   assert(
     to_string(result?.prefill ?? "") == "",
     "done-sentinel branch must not also force a `<tool_call>` prefill",
@@ -1094,10 +1069,7 @@ pipeline test_host_write_file_defaults_are_valid_booleans(harness: Harness, task
     ],
     { _ ->
       const result = host_write_file(harness, "tests/test_calc.py", "content")
-      assert(
-        result.success ?? false,
-        "host_write_file should be callable without optional bool args",
-      )
+      assert(result.success, "host_write_file should be callable without optional bool args")
     },
   )
 }
@@ -1116,10 +1088,7 @@ pipeline test_host_write_file_falls_back_to_native_harn_fs_when_host_is_absent(
         [],
         { _ ->
           const created = host_write_file(harness, target, "one\n", false, false)
-          assert(
-            created.success ?? false,
-            "native fallback should create files when host returns nil",
-          )
+          assert(created.success, "native fallback should create files when host returns nil")
           assert(
             harness.fs.exists(target_dir),
             "native fallback should create missing parent directories",
@@ -1135,10 +1104,7 @@ pipeline test_host_write_file_falls_back_to_native_harn_fs_when_host_is_absent(
             "overwrite=false rejection should keep the standard existing-file hint",
           )
           const overwritten = host_write_file(harness, target, "two\n", true, false)
-          assert(
-            overwritten.success ?? false,
-            "native fallback should overwrite when explicitly allowed",
-          )
+          assert(overwritten.success, "native fallback should overwrite when explicitly allowed")
           assert(
             harness.fs.read_text(target) == "two\n",
             "native fallback should persist overwrite content",
@@ -1149,491 +1115,6 @@ pipeline test_host_write_file_falls_back_to_native_harn_fs_when_host_is_absent(
   )
 }
 
-// agent.stop_policy VARIANT flag (collapses the verify-gate / escalation decision)
-/**
- * The flag key is the canonical, tracked id. Keeping it stable matters because
- * `tracked_flags()` in scripts/lib/eval-flag-overlay.harn folds this exact key
- * into the harness-config fingerprint.
- */
-pipeline test_stop_policy_flag_key_is_canonical(task: any) {
-  assert(stop_policy_flag_key() == "agent.stop_policy", "stop-policy flag key is agent.stop_policy")
-}
-
-/**
- * Default solo resolution (no overlay, no smart target) owns bounded forced-stop
- * recovery. Explicit `off` remains the counterfactual floor and kill switch.
- */
-pipeline test_stop_policy_default_resolves_forced_stop_recovery(harness: Harness, task: any) {
-  clear_stop_policy_variant(harness.runtime)
-  assert(
-    stop_policy_variant(harness) == "reverify_on_forced_stop",
-    "no overlay + no smart target resolves to bounded forced-stop recovery",
-  )
-}
-
-/** Each named variant resolves through, and any unknown variant degrades to off. */
-pipeline test_stop_policy_variant_override_resolves_each_named_variant(
-  harness: Harness,
-  task: any,
-) {
-  pin_stop_policy_variant(harness.runtime, "reverify")
-  assert(stop_policy_variant(harness) == "reverify", "reverify override resolves")
-  pin_stop_policy_variant(harness.runtime, "escalate_single")
-  assert(stop_policy_variant(harness) == "escalate_single", "escalate_single override resolves")
-  pin_stop_policy_variant(harness.runtime, "verify_repair")
-  assert(stop_policy_variant(harness) == "verify_repair", "verify_repair override resolves")
-  pin_stop_policy_variant(harness.runtime, "ladder")
-  assert(stop_policy_variant(harness) == "off", "retired ladder variant degrades to off")
-  pin_stop_policy_variant(harness.runtime, "nonsense")
-  assert(stop_policy_variant(harness) == "off", "an unrecognized variant degrades to the off floor")
-  clear_stop_policy_variant(harness.runtime)
-}
-
-/**
- * The pure routing decision is the single switch each variant flows through.
- * `off` runs neither collapsed branch (the floor); `reverify` runs only the
- * verify-gate conversion; `escalate_single` runs only the single-rung
- * escalation; `verify_repair` runs only the cheap-model repair conversion.
- */
-pipeline test_stop_policy_routing_is_a_clean_switch(task: any) {
-  const off = stop_policy_routing("off")
-  assert(
-    !(off.reverify_enabled ?? true)
-      && !(off.verify_repair_enabled ?? true)
-      && !(off.escalation_enabled ?? true),
-    "off runs neither branch: the floor has no conversion or escalation",
-  )
-  const reverify = stop_policy_routing("reverify")
-  assert(
-    (reverify.reverify_enabled ?? false)
-      && !(reverify.verify_repair_enabled ?? true)
-      && !(reverify.escalation_enabled ?? true),
-    "reverify runs only the verify-gate conversion",
-  )
-  const repair = stop_policy_routing("verify_repair")
-  assert(
-    !(repair.reverify_enabled ?? true)
-      && (repair.verify_repair_enabled ?? false)
-      && !(repair.escalation_enabled ?? true),
-    "verify_repair runs only the cheap-model repair conversion",
-  )
-  const escalate = stop_policy_routing("escalate_single")
-  assert(
-    !(escalate.reverify_enabled ?? true)
-      && !(escalate.verify_repair_enabled ?? true)
-      && (escalate.escalation_enabled ?? false),
-    "escalate_single runs only the single-rung escalation",
-  )
-  assert(stop_policy_routing("nonsense").variant == "off", "an unrecognized variant routes as off")
-}
-
-// -------------------------------------------------------------------------------------------------
-// agent.stop_policy=reverify_on_forced_stop VARIANT: forced-stop convergence guard (t5 seam)
-// -------------------------------------------------------------------------------------------------
-
-/** Store key for the bounded verify-gate conversion counter (mirrors stage-policies). */
-pub fn reverify_conversions_key(session_id: string) -> string {
-  return "burin.workflow.verify_gate.${session_id}.reverify_conversions"
-}
-
-/** Reset the verify-gate conversion counter between scenarios. */
-pub fn clear_reverify_conversions(runtime: HarnessRuntime, session_id: string) -> nil {
-  runtime.store_set(reverify_conversions_key(session_id), nil)
-  return nil
-}
-
-pipeline test_stop_policy_off_honors_voluntary_done_without_conversion(
-  harness: Harness,
-  task: any,
-) {
-  with_empty_project(
-    pick(harness, ["fs", "testing"]),
-    [],
-    { _ ->
-      pin_stop_policy_variant(harness.runtime, "off")
-      const sid = "stop_policy_off_voluntary_done"
-      fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
-      clear_reverify_conversions(harness.runtime, sid)
-      harness.agent.inject(
-        sid,
-        {role: "tool", name: "edit", content: "[result of edit]\nUpdated Sources/App/main.swift"},
-      )
-      const result = burin_post_turn_callback(
-        harness,
-        {
-          session_id: sid,
-          iteration: 4,
-          tool_names: [],
-          tool_results: [],
-          session_has_edit: true,
-          last_assistant_text: "<done>${done_sentinel()}</done>",
-        },
-      )
-      assert(
-        type_of(result) == "dict" && (result?.stop ?? false),
-        "off floor honors voluntary done",
-      )
-      assert(
-        to_string(result?.kind ?? "") != "verify_required_before_stop",
-        "off floor must not convert voluntary done into a reverify directive",
-      )
-      assert(
-        harness.runtime.store_get(reverify_conversions_key(sid)) == nil,
-        "off floor never charges the reverify conversion counter",
-      )
-      fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
-      clear_reverify_conversions(harness.runtime, sid)
-      clear_stop_policy_variant(harness.runtime)
-    },
-  )
-}
-
-/**
- * `agent.stop_policy=reverify` owns voluntary completion attempts. A model that
- * emits `<done>` after a source edit whose post-write verify is red/missing gets
- * the same bounded reverify directive as a forced no-progress stop instead of a
- * completed run.
- */
-pipeline test_reverify_converts_voluntary_done_with_missing_post_write_verify(
-  harness: Harness,
-  task: any,
-) {
-  with_empty_project(
-    pick(harness, ["fs", "testing"]),
-    [],
-    { _ ->
-      pin_stop_policy_variant(harness.runtime, "reverify")
-      const sid = "reverify_voluntary_done_missing"
-      fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
-      clear_reverify_conversions(harness.runtime, sid)
-      harness.agent.inject(
-        sid,
-        {role: "tool", name: "edit", content: "[result of edit]\nUpdated Sources/App/main.swift"},
-      )
-      const result = burin_post_turn_callback(
-        harness,
-        {
-          session_id: sid,
-          iteration: 4,
-          tool_names: [],
-          tool_results: [],
-          session_has_edit: true,
-          last_assistant_text: "<done>${done_sentinel()}</done>",
-        },
-      )
-      assert(
-        type_of(result) == "dict" && result?.kind == "verify_required_before_stop",
-        "reverify must convert voluntary done over an unverified source write; got ${json_stringify(result)}",
-      )
-      assert(!(result?.stop ?? false), "converted voluntary done must continue the run")
-      assert(
-        to_string(result?.message ?? "").contains("Run the verification command now"),
-        "conversion message should force a fresh verification run",
-      )
-      assert(
-        (to_int(harness.runtime.store_get(reverify_conversions_key(sid))) ?? 0) == 1,
-        "voluntary done conversion charges the shared bounded counter",
-      )
-      fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
-      clear_reverify_conversions(harness.runtime, sid)
-      clear_stop_policy_variant(harness.runtime)
-    },
-  )
-}
-
-pipeline test_reverify_honors_voluntary_done_after_green_post_write_verify(
-  harness: Harness,
-  task: any,
-) {
-  pin_stop_policy_variant(harness.runtime, "reverify")
-  const sid = "reverify_voluntary_done_green"
-  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
-  clear_reverify_conversions(harness.runtime, sid)
-  harness.runtime.store_set("burin.host_run_verify.${sid}.command_override", "swift build")
-  harness.agent.inject(
-    sid,
-    {role: "tool", name: "edit", content: "[result of edit]\nUpdated Sources/App/main.swift"},
-  )
-  harness.agent.inject(
-    sid,
-    workflow_command_result_fixture(
-      harness,
-      "swift build",
-      "[result of run]\nCommand succeeded: swift build\nBuild complete!",
-      0,
-      "",
-    ),
-  )
-  const result = burin_post_turn_callback(
-    harness,
-    {
-      session_id: sid,
-      iteration: 4,
-      tool_names: [],
-      tool_results: [],
-      session_has_edit: true,
-      last_assistant_text: "<done>${done_sentinel()}</done>",
-    },
-  )
-  assert(
-    type_of(result) == "dict" && (result?.stop ?? false),
-    "reverify must still honor voluntary done after a green post-write verify",
-  )
-  assert(
-    harness.runtime.store_get(reverify_conversions_key(sid)) == nil,
-    "green voluntary done never charges the reverify conversion counter",
-  )
-  harness.runtime.store_set("burin.host_run_verify.${sid}.command_override", nil)
-  fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
-  clear_reverify_conversions(harness.runtime, sid)
-  clear_stop_policy_variant(harness.runtime)
-}
-
-/**
- * Arm a forced `no_progress_loop` stop the same way the live loop detector
- * does: five identical failing `run` calls produce a repair request that
- * `burin_post_turn_callback` surfaces as a forced stop.
- */
-pub fn arm_forced_loop_stop(harness: Harness, session_id: string) -> nil {
-  for idx in [1, 2, 3, 4, 5] {
-    workflow_emit_loop_result(
-      harness,
-      session_id,
-      "run_${to_string(idx)}",
-      "run",
-      "execute",
-      {command: "swift build"},
-      "failed",
-      {text: "Command failed: swift build\nerror: cannot find type 'StatusReporter' in scope"},
-    )
-  }
-  return nil
-}
-
-/** The post-turn info shape of the turn on which the forced stop surfaces. */
-pub fn forced_stop_turn_info(session_id: string) -> dict {
-  return {
-    session_id: session_id,
-    iteration: 4,
-    tool_names: ["run"],
-    tool_results: [{tool_name: "run", status: "failed", result: "FAIL"}],
-  }
-}
-
-fn captured_recovery_receipts(events: list, receipt_kind: string) -> list {
-  return loop_recovery_receipts(events, [receipt_kind])
-}
-
-fn captured_verify_repair_receipts(events: list) -> list {
-  return captured_recovery_receipts(events, "verify_repair_stop_policy")
-}
-
-pipeline test_verify_repair_converts_voluntary_done_over_red_verify_with_regrounding(
-  harness: Harness,
-  task: any,
-) {
-  with_empty_project(
-    pick(harness, ["fs", "testing"]),
-    [],
-    { _ ->
-      pin_stop_policy_variant(harness.runtime, "verify_repair")
-      const sid = "verify_repair_voluntary_red"
-      fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
-      reset_session_goal(harness.agent, sid)
-      clear_reverify_conversions(harness.runtime, sid)
-      const _ = seed_session_goal(
-        harness.agent,
-        sid,
-        "Finish after Swift builds",
-        {verify_command: "swift build"},
-      )
-      inject_red_post_write_verify_transcript(harness, sid)
-      const captured = agent_capture_events(
-        harness.agent,
-        sid,
-        fn() { return burin_post_turn_callback(
-          harness,
-          {
-            session_id: sid,
-            iteration: 4,
-            tool_names: [],
-            tool_results: [],
-            session_has_edit: true,
-            last_assistant_text: "<done>${done_sentinel()}</done>",
-          },
-        ) },
-      )
-      const result = captured.result
-      assert(
-        type_of(result) == "dict" && result?.kind == "verify_required_before_stop",
-        "verify_repair must veto voluntary done over a red verifier; got ${json_stringify(result)}",
-      )
-      assert(!(result?.stop ?? false), "converted voluntary done must continue cheap-model repair")
-      const message = to_string(result?.message ?? "")
-      assert(
-        message.contains("active verifier is `swift build`"),
-        "repair cue should name verifier: ${message}",
-      )
-      assert(
-        message.contains("Mandatory re-ground before the next edit"),
-        "repair cue should force re-grounding: ${message}",
-      )
-      assert(
-        (to_int(harness.runtime.store_get(reverify_conversions_key(sid))) ?? 0) == 1,
-        "verify_repair charges the shared bounded conversion counter",
-      )
-      const receipts = captured_verify_repair_receipts(captured.events ?? [])
-      assert(len(receipts) == 1, "verify_repair must emit exactly one recovery receipt")
-      const receipt = receipts[0] ?? {}
-      assert(receipt?.session_id == sid, "receipt must name the session")
-      assert(
-        receipt?.action == "continue",
-        "receipt must show the stop was converted into continuation",
-      )
-      assert(
-        receipt?.reason == "verify_repair_before_stop",
-        "receipt must carry the mechanism reason",
-      )
-      assert(
-        receipt?.verification?.declared_verify_command == "swift build",
-        "receipt must carry the active verifier",
-      )
-      reset_session_goal(harness.agent, sid)
-      fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
-      clear_reverify_conversions(harness.runtime, sid)
-      clear_stop_policy_variant(harness.runtime)
-    },
-  )
-}
-
-pipeline test_verify_repair_degrades_to_stop_when_seed_is_unavailable(harness: Harness, task: any) {
-  with_empty_project(
-    pick(harness, ["fs", "testing"]),
-    [],
-    { _ ->
-      pin_stop_policy_variant(harness.runtime, "verify_repair")
-      const sid = "verify_repair_seed_unavailable"
-      fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
-      reset_session_goal(harness.agent, sid)
-      clear_reverify_conversions(harness.runtime, sid)
-      record_headless_verify_seed_decision(
-        harness.runtime,
-        sid,
-        "unavailable",
-        "safe_project_verify_command_unavailable",
-      )
-      inject_red_post_write_verify_transcript(harness, sid)
-      const captured = agent_capture_events(
-        harness.agent,
-        sid,
-        fn() { return burin_post_turn_callback(
-          harness,
-          {
-            session_id: sid,
-            iteration: 4,
-            tool_names: [],
-            tool_results: [],
-            session_has_edit: true,
-            last_assistant_text: "<done>${done_sentinel()}</done>",
-          },
-        ) },
-      )
-      const result = captured.result
-      assert(
-        type_of(result) == "dict" && (result?.stop ?? false),
-        "verify_repair without verifier authority must honor done like stop_policy=off; got ${json_stringify(result)}",
-      )
-      assert(
-        to_string(result?.kind ?? "") != "verify_required_before_stop",
-        "degraded verify_repair must not inject a blind continue directive",
-      )
-      assert(
-        harness.runtime.store_get(reverify_conversions_key(sid)) == nil,
-        "degraded verify_repair must not charge the conversion budget",
-      )
-      const receipts = captured_recovery_receipts(
-        captured.events ?? [],
-        "headless_verify_command_seed_no_veto",
-      )
-      assert(len(receipts) == 1, "degraded stop must emit exactly one typed no-veto receipt")
-      assert((receipts[0] ?? {})?.action == "log_only_no_veto", json_stringify(receipts))
-      reset_session_goal(harness.agent, sid)
-      fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
-      clear_reverify_conversions(harness.runtime, sid)
-      clear_stop_policy_variant(harness.runtime)
-    },
-  )
-}
-
-pipeline test_verify_repair_converts_terminal_budget_exit_over_red_verify_with_receipt(
-  harness: Harness,
-  task: any,
-) {
-  with_empty_project(
-    pick(harness, ["fs", "testing"]),
-    [],
-    { _ ->
-      pin_stop_policy_variant(harness.runtime, "verify_repair")
-      const sid = "verify_repair_terminal_red"
-      fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
-      reset_session_goal(harness.agent, sid)
-      clear_reverify_conversions(harness.runtime, sid)
-      const _ = seed_session_goal(
-        harness.agent,
-        sid,
-        "Finish after Swift builds",
-        {verify_command: "swift build"},
-      )
-      inject_red_post_write_verify_transcript(harness, sid)
-      const terminal_info = terminal_budget_exit_turn_info(sid)
-      const captured = agent_capture_events(
-        harness.agent,
-        sid,
-        fn() { return burin_terminal_post_turn_callback(harness, terminal_info) },
-      )
-      const result = captured.result
-      assert(
-        type_of(result) == "dict" && result?.kind == "verify_required_before_stop",
-        "verify_repair must convert terminal max-iteration over red verification; got ${json_stringify(result)}",
-      )
-      assert(!(result?.stop ?? false), "converted terminal stop must continue cheap-model repair")
-      const receipts = captured_verify_repair_receipts(captured.events ?? [])
-      assert(len(receipts) == 1, "terminal conversion must emit exactly one verify_repair receipt")
-      const receipt = receipts[0] ?? {}
-      assert(receipt?.stop_kind == "terminal_stop", "receipt must identify a terminal stop")
-      assert(
-        receipt?.stop_reason == "max_iterations",
-        "receipt must preserve the terminal stop reason",
-      )
-      reset_session_goal(harness.agent, sid)
-      fresh_tool_outcome_test_session(pick(harness, ["agent", "runtime"]), sid)
-      clear_reverify_conversions(harness.runtime, sid)
-      clear_stop_policy_variant(harness.runtime)
-    },
-  )
-}
-
-/** The terminal callback payload Harn emits when adaptive iteration cap is exhausted. */
-pub fn terminal_budget_exit_turn_info(
-  session_id: string,
-  stop_reason: string = "max_iterations",
-) -> dict {
-  return {
-    session_id: session_id,
-    terminal: true,
-    final_status: "budget_exhausted",
-    stop_reason: stop_reason,
-    iteration: 48,
-    max_iterations: 48,
-    tool_names: [],
-    tool_results: [],
-  }
-}
-
-// Default parser/write recovery: re-inject parser-rejected prose write plans as edit/scaffold turns
-
-// -------------------------------------------------------------------------------------------------
-
 /** Clear the parser/write recovery counter for a session between scenarios. */
 fn clear_parse_write_recovery_counter(runtime: HarnessRuntime, session_id: string) -> nil {
   runtime.store_set("burin.workflow.parse_write_recovery.${session_id}.reinjections", nil)
@@ -1642,7 +1123,6 @@ fn clear_parse_write_recovery_counter(runtime: HarnessRuntime, session_id: strin
 
 /** A read-only task must never be converted into an edit/scaffold write turn. */
 pipeline test_parse_write_recovery_skips_read_only_task(harness: Harness, task: any) {
-  pin_stop_policy_variant(harness.runtime, "off")
   const sid = "parse_write_recovery_readonly"
   clear_parse_write_recovery_counter(harness.runtime, sid)
   const info = {
@@ -1679,7 +1159,6 @@ pipeline test_parse_write_recovery_skips_read_only_task(harness: Harness, task: 
     },
   )
   clear_parse_write_recovery_counter(harness.runtime, sid)
-  clear_stop_policy_variant(harness.runtime)
 }
 
 /** Clear the one-shot tool-choice arm flag so scenarios stay independent. */

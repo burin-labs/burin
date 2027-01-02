@@ -23,11 +23,6 @@ extension L10n {
     }
 
     enum ArtifactPreview {
-        static let saveChanges = String(localized: "Save changes")
-        static let editFile = String(localized: "Edit file")
-        static let copyFilePath = String(localized: "Copy file path")
-        static let openInEditor = String(localized: "Open in IDE editor")
-        static let close = String(localized: "Close")
         static let collapseToolCall = String(localized: "Collapse tool call")
         static let expandToolCall = String(localized: "Expand tool call")
     }
@@ -119,6 +114,9 @@ extension L10n {
         static let resolveConflictsHint = String(localized: "Resolve conflicts manually, then save")
         static let generatingEdit = String(localized: "Generating edit...")
         static let deletedOnDisk = String(localized: "This file was deleted on disk. Save to recreate it.")
+        static func readOnlyTitle(_ name: String) -> String { String(localized: "\(name) is read-only") }
+        static let readOnlyDetail = String(localized: "Overwrite it anyway? It stays read-only afterwards.")
+        static let overwrite = String(localized: "Overwrite")
         static func mergeConflicts(_ count: Int) -> String {
             String(localized: "Merge conflicts detected: \(count)")
         }

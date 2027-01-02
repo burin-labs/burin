@@ -1,15 +1,17 @@
-//! The Studio seed store: retained workspace seeds under
-//! `~/.burin/studio/seeds/`, and the record of which runs still use them.
+//! The Studio seed store: retained workspace seeds under `studio/seeds/` in
+//! Burin's home, and the record of which runs still use them.
 //!
 //! A Studio run directory can live anywhere, so the store cannot find the runs
 //! that use a seed by looking for them. Each run that saves a seed records its
 //! directory beside the seed instead (`<seed>.owners`), and a seed is in use
-//! while one of those runs still names it in its `studio-run.json`.
+//! while one of those runs still names it in its `studio-run.json`. Beside it
+//! too is the project the seed was copied from (`<seed>.origin`), so a replay
+//! can ask whether that project is trusted without believing the recording.
 //!
 //! [`prune`] removes every other seed. It keeps a seed whose workspace lease is
-//! held, because a run is restoring or forking it, and a seed younger than
-//! [`UNOWNED_GRACE`], because a capture still copying it, or an unrecorded
-//! branch a verifier is about to inspect, has no owner yet.
+//! held, because a run is restoring or forking it, and a seed without an owner
+//! record younger than [`UNOWNED_GRACE`], because a capture still copying it, or
+//! an unrecorded branch a verifier is about to inspect, has no owner yet.
 
 use std::fs::File;
 use std::io::Write as _;
@@ -17,15 +19,18 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result};
+use burin_tui_util::workspace_trust::{allows_project_programs, normalized_project_root};
+use serde::{Deserialize, Serialize};
 
 use super::StudioRunFile;
 
 /// Harn names each seed's private storage directory with this prefix.
 const SEED_PREFIX: &str = "harn-replay-";
 const OWNERS_SUFFIX: &str = ".owners";
+const ORIGIN_SUFFIX: &str = ".origin";
 /// Harn locks this file in a seed directory while a run holds the seed.
 const LEASE_FILE: &str = "workspace.lease";
-/// How long a seed no run names is kept before it may be removed.
+/// How long a seed no run ever named is kept before it may be removed.
 pub(super) const UNOWNED_GRACE: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// What one [`prune`] pass did.
@@ -51,6 +56,41 @@ impl PruneReport {
     }
 }
 
+/// The project a seed was copied from.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(super) struct SeedOrigin {
+    pub project: PathBuf,
+    /// Whether the project was trusted when the run that saved the seed
+    /// started. It only explains a replay that stopped. It grants nothing.
+    pub trusted: bool,
+}
+
+impl SeedOrigin {
+    /// `project` with the trust it has now.
+    pub(super) fn now(project: &Path) -> Self {
+        let project = PathBuf::from(normalized_project_root(&project.to_string_lossy()));
+        let trusted = allows_project_programs(&project);
+        Self { project, trusted }
+    }
+}
+
+pub(super) fn record_origin(seed: &Path, origin: &SeedOrigin) -> Result<()> {
+    let path = beside(seed, ORIGIN_SUFFIX);
+    burin_tui_durable_file::replace_private(&path, &serde_json::to_vec(origin)?)
+        .with_context(|| format!("write {}", path.display()))
+}
+
+/// The recorded origin of `seed`, when it is one of `storage`'s own. A seed
+/// from anywhere else, or one without a readable origin, has none.
+pub(super) fn origin(storage: &Path, seed: &Path) -> Option<SeedOrigin> {
+    let seed = seed.canonicalize().ok()?;
+    if seed.parent() != Some(storage) {
+        return None;
+    }
+    let text = burin_tui_durable_file::read_to_string(beside(&seed, ORIGIN_SUFFIX)).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
 /// Record that the run in `run_dir` uses `seed`, so [`prune`] keeps it.
 pub(super) fn record_owner(seed: &Path, run_dir: &Path) -> Result<()> {
     let run_dir = run_dir
@@ -63,7 +103,7 @@ pub(super) fn record_owner(seed: &Path, run_dir: &Path) -> Result<()> {
         !serialized.contains(['\n', '\r']),
         "the recording directory cannot be represented in the seed owner index"
     );
-    let path = owners_path(seed);
+    let path = beside(seed, OWNERS_SUFFIX);
     if owners(&path)?.is_some_and(|owners| owners.contains(&run_dir)) {
         return Ok(());
     }
@@ -132,9 +172,9 @@ pub fn prune(storage: &Path, now: SystemTime) -> PruneReport {
     report
 }
 
-/// Remove `seed` and its owner record when no run uses it; the bytes freed.
+/// Remove `seed` and the records beside it when no run uses it; the bytes freed.
 fn remove_if_unused(seed: &Path, now: SystemTime) -> Option<u64> {
-    let owners_path = owners_path(seed);
+    let owners_path = beside(seed, OWNERS_SUFFIX);
     let canonical = seed.canonicalize().ok()?;
     // Claim the seed before reading owners, so a finishing recording cannot
     // release its lease between the census and removal.
@@ -152,8 +192,9 @@ fn remove_if_unused(seed: &Path, now: SystemTime) -> Option<u64> {
         Err(_) => return None,
     };
     // Both sides resolved, so a home reached through a symlink still matches.
-    for directory in owners(&owners_path).ok()?.unwrap_or_default() {
-        let Some(run) = recorded_run(&directory).ok()? else {
+    let recorded = owners(&owners_path).ok()?;
+    for directory in recorded.iter().flatten() {
+        let Some(run) = recorded_run(directory).ok()? else {
             continue;
         };
         if run.workspace.storage_path().canonicalize().ok()? == canonical {
@@ -163,12 +204,13 @@ fn remove_if_unused(seed: &Path, now: SystemTime) -> Option<u64> {
     let created = std::fs::metadata(seed)
         .and_then(|meta| meta.modified())
         .ok()?;
-    if now.duration_since(created).unwrap_or_default() < UNOWNED_GRACE {
+    if recorded.is_none() && now.duration_since(created).unwrap_or_default() < UNOWNED_GRACE {
         return None;
     }
     let bytes = tree_bytes(seed);
     remove_tree(seed).ok()?;
     let _ = std::fs::remove_file(owners_path);
+    let _ = std::fs::remove_file(beside(seed, ORIGIN_SUFFIX));
     Some(bytes)
 }
 
@@ -209,9 +251,9 @@ fn make_dirs_writable(root: &Path) {
     }
 }
 
-fn owners_path(seed: &Path) -> PathBuf {
+fn beside(seed: &Path, suffix: &str) -> PathBuf {
     let mut name = seed.file_name().unwrap_or_default().to_os_string();
-    name.push(OWNERS_SUFFIX);
+    name.push(suffix);
     seed.with_file_name(name)
 }
 

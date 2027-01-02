@@ -8,6 +8,7 @@ use burin_tui_engine::RenderEvent;
 use burin_tui_input::{ChordResolver, KeyChord, KeyMap, KeybindingEntry};
 use burin_tui_render::{ApprovalRequest, RenderConfig};
 use burin_tui_state::{AgentMode, AgentStatus, MessageRole, Overlay, SpendLimits, ToolStatus};
+use burin_tui_widgets::{ListPicker, PickerItem};
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Terminal;
@@ -829,6 +830,31 @@ fn submit_routes_plain_text_to_prompt() {
 // ---- approval modal: decode -> render-request -> respond ---------------
 
 #[test]
+fn page_keys_move_through_an_open_list_by_a_page() {
+    let (transport, _req_rx) = ChannelTransport::for_test();
+    let map = KeyMap::defaults();
+    let mut resolver = ChordResolver::new(&map);
+    for overlay in [Overlay::ModelPicker, Overlay::SessionsPicker] {
+        let mut app = App::new();
+        app.open_overlay(overlay);
+        if overlay == Overlay::SessionsPicker {
+            let rows = (0..30).map(|n| PickerItem::new(n.to_string(), format!("chat {n}")));
+            app.picker = Some(ListPicker::new(rows.collect()));
+        }
+        let selected = |app: &App| match app.model_picker.as_ref() {
+            Some(models) => models.landing().selected_index(),
+            None => app.picker.as_ref().expect("list").selected_index(),
+        };
+        let start = selected(&app);
+        for (code, moved) in [(KeyCode::PageDown, true), (KeyCode::PageUp, false)] {
+            let action = resolve_key(&app, &mut resolver, press(code));
+            apply_action(&mut app, &transport, action).expect("page");
+            assert_eq!(selected(&app) > start + 1, moved, "{overlay:?} {code:?}");
+        }
+    }
+}
+
+#[test]
 fn modal_active_routes_keys_to_overlay() {
     let mut app = App::new();
     app.open_overlay(Overlay::ModelPicker);
@@ -1416,19 +1442,39 @@ fn images_only_prompt_submits_without_caption() {
     assert_eq!(prompt[0]["data"], json!("Zm9v"));
 }
 
+/// Ctrl+P answers the offer, and does nothing when there is nothing to answer.
 #[test]
-fn ctrl_v_with_no_vision_warns_and_does_not_attach() {
+fn ctrl_p_switches_models_only_while_an_image_needs_it() {
+    let keymap = KeyMap::defaults();
+    let mut resolver = ChordResolver::new(&keymap);
+    let ctrl_p = KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL);
     let mut app = App::new();
     app.image_input_supported = false;
+    assert_eq!(resolve_key(&app, &mut resolver, ctrl_p), Action::Ignore);
+    app.composer
+        .attach_image("image/png", "QUJD", 3, "shot.png");
+    assert_eq!(
+        resolve_key(&app, &mut resolver, ctrl_p),
+        Action::SwitchToImageModel
+    );
+}
+
+/// A command line sends no image, so the one attached for the next message
+/// survives it. `/model` is how a person leaves a model that cannot see.
+#[test]
+fn a_command_leaves_the_attached_image_for_the_next_message() {
     let (transport, _req_rx) = ChannelTransport::for_test();
+    let mut app = App::new();
+    app.composer
+        .attach_image("image/png", "QUJD", 3, "shot.png");
+    app.composer.insert_str("/model");
+    apply_action(&mut app, &transport, Action::Submit).expect("open the model list");
+    assert_eq!(app.composer.images().len(), 1);
 
-    apply_action(&mut app, &transport, Action::PasteImage).expect("paste image");
-
+    app.close_overlay();
+    app.composer.insert_str("/image remove");
+    apply_action(&mut app, &transport, Action::Submit).expect("remove the image");
     assert!(app.composer.images().is_empty());
-    assert!(app
-        .notice_text()
-        .expect("vision warning notice")
-        .contains("does not support image input"));
 }
 
 // ---- Prompt input history (#4051) ---------------------------------------

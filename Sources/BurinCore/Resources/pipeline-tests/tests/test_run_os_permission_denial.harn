@@ -778,22 +778,38 @@ pipeline test_the_egress_posture_follows_the_confinement_and_the_ceiling() {
   assert_eq(process_egress_posture(true, {side_effect_level: "desktop_control"}), "permitted", "")
   const network = {side_effect_level: "network"}
   assert_eq(
-    process_egress_posture(true, network, {direct_network: false, managed_proxy: true}),
+    process_egress_posture(
+      true,
+      network,
+      {direct_network: false, tcp_loopback: nil, managed_proxy: true},
+    ),
     "proxied",
     "the proxy is its only route",
   )
   assert_eq(
-    process_egress_posture(false, network, {direct_network: false, managed_proxy: true}),
+    process_egress_posture(
+      false,
+      network,
+      {direct_network: false, tcp_loopback: nil, managed_proxy: true},
+    ),
     "permitted",
     "an unconfined child can go around a proxy",
   )
   assert_eq(
-    process_egress_posture(true, network, {direct_network: false, managed_proxy: false}),
+    process_egress_posture(
+      true,
+      network,
+      {direct_network: false, tcp_loopback: nil, managed_proxy: false},
+    ),
     "denied",
     "a host that cannot hold a child to the proxy gives it no network",
   )
   assert_eq(
-    process_egress_posture(true, network, {direct_network: true, managed_proxy: false}),
+    process_egress_posture(
+      true,
+      network,
+      {direct_network: true, tcp_loopback: nil, managed_proxy: false},
+    ),
     "permitted",
     "a direct route means a failure is the network's",
   )
@@ -873,4 +889,87 @@ pipeline test_a_missing_sandbox_report_is_unknown_not_unconfined() {
   }
   // A spawn that failed before the runner said anything carries no report.
   assert_eq(normalize_process_result("not a dict").sandbox_enforced, nil, "spawn failure")
+}
+
+/** One failed command, explained under the network it was granted. */
+fn explained(harness: Harness, output: string, grants: dict?, exit_code: int = 1) -> string {
+  const sandbox = grants == nil ? {
+    kind: "sandbox-exec",
+    enforced: true,
+    network: {status: "unknown"},
+  } : {kind: "sandbox-exec", enforced: true, network: grants + {status: "policy"}}
+  const result = normalize_process_result(
+    {
+      status: "completed",
+      success: exit_code == 0,
+      exit_code: exit_code,
+      stdout: "",
+      stderr: output,
+      combined: output,
+      sandbox: sandbox,
+    },
+    {mode: "shell", command: "./check.sh"},
+  )
+  const egress = process_egress_posture(
+    result.sandbox_enforced,
+    {side_effect_level: "network"},
+    result.sandbox_network,
+  )
+  return explain_sandbox_refusal(
+    harness.fs,
+    run_dispatch_result(output, as_dict(result), "./check.sh", "run", nil, false, egress),
+    result.sandbox_denial,
+    egress,
+    result.sandbox_network,
+  ).text
+}
+
+const LOCAL_BLOCK: string = "The sandbox blocked this connection to"
+
+/** A server on this computer that the sandbox kept away looks like one that is down. */
+@test(cases: [{name: "curl", args: ["curl: (7) Failed to connect to localhost port 11434 after 0 ms: Couldn't connect to server\n", "localhost"]}, {name: "go", args: ["dial tcp 127.0.0.1:5432: connect: operation not permitted\n", "127.0.0.1:5432"]}, {name: "node", args: ["Error: connect EPERM 127.0.0.1:5432 - Local (0.0.0.0:0)\n", "127.0.0.1:5432"]}, {name: "postgres", args: ["connection to server at \"127.0.0.1\", port 5432 failed: Operation not permitted\n", "127.0.0.1"]}, {name: "ipv6", args: ["dial tcp [::1]:5432: connect: connection refused\n", "[::1]:5432"]}])
+pipeline test_a_blocked_local_connection_is_explained(
+  harness: Harness,
+  output: string,
+  endpoint: string,
+) {
+  const blocked = explained(
+    harness,
+    output,
+    {direct_network: false, tcp_loopback: false, managed_proxy: true},
+  )
+  assert(blocked.contains("${LOCAL_BLOCK} ${endpoint}"), blocked)
+  assert(!blocked.contains("proxy settings"), blocked)
+  assert(!blocked.contains(".venv"), blocked)
+  assert(!blocked.contains("allow_tcp_loopback"), blocked)
+}
+
+/** The same words without a block, or without knowing, stay an ordinary failure. */
+pipeline test_a_local_server_that_is_down_is_not_called_blocked(harness: Harness) {
+  const down =
+    "curl: (7) Failed to connect to localhost port 3000 after 0 ms: Couldn't connect to server\n"
+  for grants in [
+    {direct_network: true, tcp_loopback: false, managed_proxy: false},
+    {direct_network: false, tcp_loopback: true, managed_proxy: false},
+    {direct_network: false, tcp_loopback: true, managed_proxy: true},
+    {direct_network: false, managed_proxy: true},
+    nil,
+  ] {
+    assert_eq(explained(harness, down, grants), down, json_stringify(grants))
+  }
+  const closed = {direct_network: false, tcp_loopback: false, managed_proxy: true}
+  assert_eq(explained(harness, down, closed, 0), down, "a command that succeeded")
+  const named = "expected localhost to equal example.org\n"
+  assert_eq(explained(harness, named, closed), named, "a test that only names the host")
+}
+
+/** With local networking allowed, a refusal the system names is still a refusal. */
+pipeline test_a_named_refusal_is_explained_with_local_networking(harness: Harness) {
+  const text = explained(
+    harness,
+    "dial tcp 127.0.0.1:5432: connect: operation not permitted\n",
+    {direct_network: false, tcp_loopback: true, managed_proxy: true},
+  )
+  assert(text.contains("${LOCAL_BLOCK} 127.0.0.1:5432"), text)
+  assert(!text.contains("allow_tcp_loopback"), text)
 }

@@ -131,11 +131,6 @@ final class FormatterService: ObservableObject {
         objectWillChange.send()
     }
 
-    /// Invalidate the resolved command cache (e.g., after PATH changes)
-    func invalidateCommandCache() {
-        resolvedCommandCache.removeAll()
-    }
-
     // MARK: - UserDefaults Keys
 
     private enum Keys {
@@ -147,12 +142,19 @@ final class FormatterService: ObservableObject {
         static let formatterConfigs = "burin_formatter_configs"
     }
 
-    /// The indentation string to insert when pressing Tab (respecting settings).
-    var indentString: String {
-        if useSpacesForTabs {
-            return String(repeating: " ", count: tabSize)
-        }
-        return "\t"
+    /// What Tab, Return and Indent add in this file. Never empty. Some kinds of
+    /// file need tab characters, whatever is in them.
+    func indent(of content: String, at path: String?) -> String {
+        let name = (path as NSString?)?.lastPathComponent.lowercased() ?? ""
+        return ["makefile", ".mk", ".tsv", ".go"].contains(where: name.hasSuffix) ? "\t" : usualIndent(of: content)
+    }
+
+    /// The indent the text itself uses, or else the one from Settings.
+    func usualIndent(of content: String) -> String {
+        let (usesSpaces, size) = autoDetectIndentation
+            ? detectIndentation(in: content, fallbackTabSize: tabSize)
+            : (useSpacesForTabs, tabSize)
+        return usesSpaces ? String(repeating: " ", count: max(1, size)) : "\t"
     }
 
     /// Detect indentation style from file content. Returns (usesSpaces, size).
@@ -195,24 +197,14 @@ final class FormatterService: ObservableObject {
     // MARK: - Built-in Defaults
 
     private static let builtInDefaults: [String: FormatterConfig] = {
-        /// Only enable a formatter by default if the tool is found at common paths
+        /// Only enable a formatter by default if the tool is installed
         func config(_ command: String, args: [String] = []) -> FormatterConfig {
-            let searchPaths = [
-                "/opt/homebrew/bin/\(command)",
-                "/usr/local/bin/\(command)",
-                "\(NSHomeDirectory())/.npm-global/bin/\(command)",
-                "/usr/bin/\(command)"
-            ]
-            let found = searchPaths.contains { FileManager.default.isExecutableFile(atPath: $0) }
+            let found = ExecutableResolver.resolve(command) != nil
             return FormatterConfig(command: command, arguments: args, isEnabled: found)
         }
 
-        // Harn formatter: check bundled binary, standard paths, and ~/.cargo/bin
-        let harnFound = HarnVMBridge.findBundledBinary(named: "harn") != nil || [
-            "/opt/homebrew/bin/harn",
-            "/usr/local/bin/harn",
-            "\(NSHomeDirectory())/.cargo/bin/harn"
-        ].contains { FileManager.default.isExecutableFile(atPath: $0) }
+        let harnFound = HarnVMBridge.findBundledBinary(named: "harn") != nil
+            || ExecutableResolver.resolve("harn") != nil
         let harnConfig = FormatterConfig(command: "harn", arguments: ["fmt"], isEnabled: harnFound)
 
         let prettierWrite = config("prettier", args: ["--write"])
@@ -301,8 +293,8 @@ final class FormatterService: ObservableObject {
     /// - Throws: `FormatterError` if the formatter fails.
     func format(filePath: String, languageId: String) async throws -> String? {
         // A formatter loads the project's plugins and configuration.
-        if let root = WorkspaceSelection.shared.projectRoot,
-           !WorkspaceTrustStore.shared.allowsProjectPrograms(in: root) { return nil }
+        let root = WorkspaceSelection.shared.projectRoot
+        if let root, !WorkspaceTrustStore.shared.allowsProjectPrograms(in: root) { return nil }
         let configs = availableFormatters()
 
         guard let config = configs[languageId] else {
@@ -323,7 +315,8 @@ final class FormatterService: ObservableObject {
             command: resolvedCommand,
             arguments: config.arguments,
             filePath: filePath,
-            captureStdout: isStdoutFormatter
+            captureStdout: isStdoutFormatter,
+            fromProject: root
         )
     }
 
@@ -341,21 +334,23 @@ final class FormatterService: ObservableObject {
         command: String,
         arguments: [String],
         filePath: String,
-        captureStdout: Bool
+        captureStdout: Bool,
+        fromProject folder: String?
     ) async throws -> String {
         return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 Self.executeFormatter(
                     command: command, arguments: arguments, filePath: filePath,
-                    captureStdout: captureStdout, continuation: continuation
+                    captureStdout: captureStdout, fromProject: folder, continuation: continuation
                 )
             }
         }
     }
 
+    // swiftlint:disable:next function_parameter_count
     private nonisolated static func executeFormatter(
         command: String, arguments: [String], filePath: String,
-        captureStdout: Bool, continuation: CheckedContinuation<String, any Error>
+        captureStdout: Bool, fromProject folder: String?, continuation: CheckedContinuation<String, any Error>
     ) {
         let result: SubprocessDrainResult
         do {
@@ -364,7 +359,10 @@ final class FormatterService: ObservableObject {
                 arguments: arguments + [filePath],
                 currentDirectory: nil,
                 environment: nil,
-                timeout: nil
+                timeout: nil,
+                fromProject: folder,
+                // It may be halfway through writing the person's file.
+                timeToFinish: 5
             )
         } catch {
             continuation.resume(throwing: FormatterError.formatFailed("Failed to run \(command): \(error.localizedDescription)"))

@@ -353,12 +353,12 @@ final class ProjectSidebarViewTests: XCTestCase {
     private func makeCLIBackedStore() async throws -> HarnOrchestratorSidebarStore {
         let projectRoot = try makeProjectRoot()
         let cli = SidebarMockHarnCLI(
-            versionOutput: "harn 0.7.23",
             inspectOutput: Self.cliInspectOutput,
             dlqOutput: Self.cliDlqOutput
         )
         let store = HarnOrchestratorSidebarStore(
             binaryResolver: { _ in "/tmp/mock-harn" },
+            trustsFolder: { _ in true },
             environmentProvider: { _ in [:] },
             fileExists: { FileManager.default.fileExists(atPath: $0) },
             commandRunner: { binaryPath, arguments, projectRoot, environment in

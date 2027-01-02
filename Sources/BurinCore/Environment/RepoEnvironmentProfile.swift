@@ -134,15 +134,10 @@ public struct RepoEnvironmentProfile: Codable, Equatable, Sendable {
     }
 
     public func save(projectRoot: String, fileManager: FileManager = .default) throws {
-        let profilePath = Self.path(projectRoot: projectRoot)
-        let parent = (profilePath as NSString).deletingLastPathComponent
-        if !fileManager.fileExists(atPath: parent) {
-            try fileManager.createDirectory(atPath: parent, withIntermediateDirectories: true)
-        }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         let data = try encoder.encode(self)
-        try data.write(to: URL(fileURLWithPath: profilePath), options: .atomic)
+        try ProjectHousekeeping.write(data, to: ".burin/\(Self.fileName)", in: projectRoot)
     }
 }
 
@@ -228,69 +223,67 @@ public enum RepoEnvironmentProfileDoctor {
     /// Reported as an issue (rather than an empty issue list) so the validation
     /// gate fails *closed*: a broken pipeline must not silently mark a profile
     /// valid or let an unvalidated save through.
-    static let pipelineUnavailableIssue =
-        "environment profile doctor is unavailable (the harn pipeline could not be run)."
+    private static func unavailableIssue(_ error: Error) -> String {
+        "The project's environment settings could not be checked: \(error.localizedDescription)"
+    }
 
     public static func inspect(
         projectRoot: String,
         fileManager: FileManager = .default
     ) -> RepoEnvironmentProfileDoctorInspection {
-        if let inspection = EnvironmentPipeline.doctorInspection(projectRoot: projectRoot) {
-            return inspection
+        do {
+            return try EnvironmentPipeline.doctorInspection(projectRoot: projectRoot)
+        } catch {
+            // Pipeline unavailable: degrade without inventing a native validator,
+            // and fail closed (an issue means `valid == false`).
+            let path = RepoEnvironmentProfile.path(projectRoot: projectRoot)
+            let profileExists = fileManager.fileExists(atPath: path)
+            let profile = EnvironmentPipeline.deriveProfile(projectRoot: projectRoot)
+                ?? RepoEnvironmentProfile()
+            return RepoEnvironmentProfileDoctorInspection(
+                profile: profile,
+                report: RepoEnvironmentProfileDoctorReport(
+                    profilePath: path,
+                    profileExists: profileExists,
+                    source: profileExists ? savedProfileSource : detectedProfileSource,
+                    schemaVersion: nil,
+                    issues: [unavailableIssue(error)]
+                ),
+                usingDetectedFallback: false
+            )
         }
-        // Pipeline unavailable: degrade without inventing a native validator,
-        // and fail closed (an issue means `valid == false`).
-        let path = RepoEnvironmentProfile.path(projectRoot: projectRoot)
-        let profileExists = fileManager.fileExists(atPath: path)
-        let profile = EnvironmentPipeline.deriveProfile(projectRoot: projectRoot)
-            ?? RepoEnvironmentProfile()
-        return RepoEnvironmentProfileDoctorInspection(
-            profile: profile,
-            report: RepoEnvironmentProfileDoctorReport(
-                profilePath: path,
-                profileExists: profileExists,
-                source: profileExists ? savedProfileSource : detectedProfileSource,
-                schemaVersion: nil,
-                issues: [pipelineUnavailableIssue]
-            ),
-            usingDetectedFallback: false
-        )
     }
 
     public static func report(
         profile: RepoEnvironmentProfile,
         projectRoot: String,
         source: String,
-        profileExists: Bool,
-        additionalIssues: [String] = []
+        profileExists: Bool
     ) -> RepoEnvironmentProfileDoctorReport {
-        if var report = EnvironmentPipeline.doctorReport(
-            profile: profile,
-            projectRoot: projectRoot,
-            source: source,
-            profileExists: profileExists
-        ) {
-            if !additionalIssues.isEmpty {
-                report.issues = additionalIssues + report.issues
-                report.valid = report.issues.isEmpty
-            }
-            return report
+        do {
+            return try EnvironmentPipeline.doctorReport(
+                profile: profile,
+                projectRoot: projectRoot,
+                source: source,
+                profileExists: profileExists
+            )
+        } catch {
+            // Pipeline unavailable: fail closed with an unavailable
+            // marker, so `validate` never silently returns "ok".
+            return RepoEnvironmentProfileDoctorReport(
+                profilePath: RepoEnvironmentProfile.path(projectRoot: projectRoot),
+                profileExists: profileExists,
+                source: source,
+                schemaVersion: profile.schemaVersion,
+                issues: [unavailableIssue(error)]
+            )
         }
-        // Pipeline unavailable: fail closed with the caller's issues plus an
-        // unavailable marker, so `validate` never silently returns "ok".
-        return RepoEnvironmentProfileDoctorReport(
-            profilePath: RepoEnvironmentProfile.path(projectRoot: projectRoot),
-            profileExists: profileExists,
-            source: source,
-            schemaVersion: profile.schemaVersion,
-            issues: additionalIssues + [pipelineUnavailableIssue]
-        )
     }
 
-    public static func validate(_ profile: RepoEnvironmentProfile) -> [String] {
+    public static func validate(_ profile: RepoEnvironmentProfile, projectRoot: String) -> [String] {
         report(
             profile: profile,
-            projectRoot: ".",
+            projectRoot: projectRoot,
             source: savedProfileSource,
             profileExists: true
         ).issues

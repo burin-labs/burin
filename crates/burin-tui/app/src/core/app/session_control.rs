@@ -265,7 +265,7 @@ impl App {
         Ok(request_id)
     }
 
-    /// Re-advertise the control endpoint for the session now active.
+    /// Hold the chat now active, and re-advertise the control endpoint for it.
     ///
     /// Loading or continuing a session replaces `session_id` while the endpoint
     /// keeps answering for its predecessor. The record is filed under the old
@@ -273,7 +273,8 @@ impl App {
     /// the status the client matches against still names the old session, so
     /// naming the live one is refused. Called from the one place that adopts a
     /// session, for the same reason lineage is re-hydrated there.
-    pub fn refresh_session_control_identity(&mut self) {
+    pub fn active_session_changed(&mut self) {
+        self.hold_shown_chat();
         let Some(session_id) = self.session_id.clone() else {
             return;
         };

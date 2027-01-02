@@ -38,6 +38,17 @@ extension TurnStopNotices {
         }
     }
 
+    /// The sentence with the numbers Harn's event brought, if it came.
+    static func budgetCeilingSentence(kind: String?, stop: HarnAgentEventBudgetExhausted?) -> String {
+        budgetCeilingSentence(
+            kind: kind,
+            maxIterations: stop?.maxIterations,
+            limitValue: stop?.limitValue,
+            spentUsd: stop?.sessionCostUsd ?? stop?.costUsd,
+            wallClockMs: stop?.wallClockMs
+        )
+    }
+
     private static func groupedThousands(_ value: Double) -> String {
         let digits = String(format: "%.0f", value)
         var grouped = ""

@@ -1,7 +1,6 @@
 import { workflow_result_persist } from "std/agents"
 import "../../host/adapter"
 import { host_pipeline_input, host_run_root } from "../../host/runtime"
-import { write_workflow_checkpoints } from "./checkpoints"
 
 /** Persist a one-shot inline result as a resumable workflow record. */
 pub fn persist_inline_result(
@@ -37,7 +36,6 @@ pub fn persist_inline_result(
     artifacts,
     {path: persist_path, status: status, metadata: metadata},
   )
-  write_workflow_checkpoints(harness, persisted, workflow_name, task, {checkpoint_state: metadata})
   record_run_metadata(persisted, workflow_name)
   return persisted
 }

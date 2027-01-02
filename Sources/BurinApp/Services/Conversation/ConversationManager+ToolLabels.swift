@@ -45,9 +45,9 @@ extension ConversationManager {
         sendMessage(combined.trimmingCharacters(in: .whitespacesAndNewlines), displayText: "MCP prompt, \(promptName)")
     }
 
-    /// `sessionIsGone` after a deletion. The goal went with the session, and a run
-    /// to clear it would bring the session back.
-    func clearConversation(sessionIsGone: Bool = false) {
+    /// Empties the pane. It writes nothing to the chat it leaves, whose goal stays
+    /// with it, and a run for a deleted one would bring it back.
+    func clearConversation() {
         runtimeState.inferenceSpeed = nil
         pendingPlanApproval = false
         pendingPlanHandoff = nil
@@ -73,10 +73,9 @@ extension ConversationManager {
         pendingPlannerQuestion = nil
         plannerQuestionContinuation?.resume(returning: nil)
         plannerQuestionContinuation = nil
-        if sessionIsGone { activeSessionGoal = nil } else { clearSessionGoalForCurrentConversation() }
+        leaveChat()
         representedSessionID = nil
-        draftConversationID = UUID()
-        savedConversationID = nil
+        savedChatID = nil
         conversationLogID = nil
         companionStoreRoot = nil
 
@@ -89,12 +88,10 @@ extension ConversationManager {
         pendingPromptImageContent = []
         taskState.clear()
         currentRunRecordPath = nil
-        currentACPSessionId = nil
         currentHarnRegistrySessionId = nil
         pendingSideChatFork = nil
         pendingSideChatParentRegistryId = nil
         pendingSideChatForkEventIndex = nil
-        pendingHandoffReminders = []
         pendingReminderSteers = []
         pendingResourceContent = nil
         loadedSkillNames.removeAll()
@@ -133,20 +130,5 @@ extension ConversationManager {
     /// Get the project root for external use (e.g. agent context auto-save)
     func getProjectRoot() -> String {
         return projectRoot
-    }
-
-    /// Switch to a different branch at a node's parent
-    func switchBranch(nodeId: UUID, childIndex: Int) {
-        guard !isProcessing else { return }
-        // Find the parent of this node and switch its active child
-        guard let node = tree.nodes[nodeId], let parentId = node.parentId else { return }
-        sessionInputs.reset()
-        tree.switchBranch(nodeId: parentId, childIndex: childIndex)
-        rebuildMessageHistory()
-    }
-
-    /// Get branch info for a node (1-indexed current, total siblings)
-    func branchCount(for nodeId: UUID) -> (current: Int, total: Int) {
-        tree.branchCount(for: nodeId)
     }
 }

@@ -94,6 +94,9 @@ class EditorSplitState: ObservableObject {
     /// The currently focused pane
     @Published var focusedPane: PaneID
 
+    /// Which pane each new one was split from
+    private var origins: [PaneID: PaneID] = [:]
+
     init() {
         let initial = PaneID()
         self.root = .leaf(initial)
@@ -111,6 +114,7 @@ class EditorSplitState: ObservableObject {
         let newPane = PaneID()
         // Copy the current file to the new pane
         paneFiles[newPane] = paneFiles[focusedPane]
+        origins[newPane] = focusedPane
 
         let newNode = SplitNode.split(
             id: UUID(),
@@ -122,6 +126,12 @@ class EditorSplitState: ObservableObject {
         focusedPane = newPane
     }
 
+    /// Ignores a pane that is in use already or was closed meanwhile.
+    func focus(_ pane: PaneID) {
+        guard focusedPane != pane, root.allPanes.contains(pane) else { return }
+        focusedPane = pane
+    }
+
     /// Close a pane. If it's the last pane, does nothing.
     func closePane(_ pane: PaneID) {
         guard isSplit else { return }
@@ -129,6 +139,7 @@ class EditorSplitState: ObservableObject {
         if let newRoot = root.removing(pane: pane) {
             root = newRoot
             paneFiles.removeValue(forKey: pane)
+            origins[pane] = nil
 
             // If the focused pane was closed, focus the first remaining pane
             if focusedPane == pane {
@@ -140,6 +151,10 @@ class EditorSplitState: ObservableObject {
     /// Select a file in the focused pane
     func selectFile(_ path: String) {
         paneFiles[focusedPane] = path
+    }
+
+    func editorPane(_ pane: PaneID) -> EditorPane {
+        EditorPane(id: pane, splitFrom: origins[pane])
     }
 
     /// Get the file for a specific pane

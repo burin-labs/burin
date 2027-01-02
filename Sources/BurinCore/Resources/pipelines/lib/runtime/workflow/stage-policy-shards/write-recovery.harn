@@ -21,7 +21,6 @@ import { pending_command_from_results } from "../../evidence/session"
 import { explicit_lane_targets_for_task_with_options } from "../../lane-targets"
 import { with_prefill } from "../../prefill"
 import { task_declared_verify_command } from "../../task-declared-verifier"
-import { active_task_requests_read_only_agent } from "../../task-intent"
 import {
   verification_awaiting_handle_prompt,
   verification_prompt_retire,
@@ -43,7 +42,6 @@ import {
 import { failed_verification_repair_response } from "../verification-recovery-feedback"
 import { verified_terminal_policy } from "../verified-terminal-policy"
 import { turn_failed_run_result_has_swallow_marker } from "../write-turn-policy"
-import { burin_verification_escalation_post_turn_callback } from "./escalation-economics"
 import { failed_verification_repair_session_id } from "./stage-basics"
 
 fn failed_verification_repair_key(session_id: string) -> string {
@@ -286,12 +284,7 @@ fn task_was_delivered(agent: HarnessAgent, session_id: string, task: string) -> 
   return false
 }
 
-fn post_edit_verify_verdict(
-  harness: Harness,
-  info: dict,
-  routing: dict,
-  verify_command: string,
-) -> dict? {
+fn post_edit_verify_verdict(harness: Harness, info: dict, verify_command: string) -> dict? {
   const session_id = failed_verification_repair_session_id(info)
   const deferred = turn_deferred_verification_commands(info, verify_command)
   const same_root = len(deferred) > 0
@@ -299,12 +292,6 @@ fn post_edit_verify_verdict(
   const feedback = post_edit_verify_feedback(harness, session_id, same_root ? deferred : [])
   guard feedback else {
     return nil
-  }
-  if routing?.escalation_enabled ?? false {
-    const escalation = burin_verification_escalation_post_turn_callback(harness, info)
-    if escalation != nil {
-      return escalation
-    }
   }
   return with_prefill(
     harness,
@@ -327,7 +314,7 @@ fn host_check_verified_after_write(harness: Harness, info: dict, session_id: str
   return (status?.ok ?? false) && status?.reason == "verified_after_write"
 }
 
-pub fn post_write_verification_nudge(harness: Harness, info: dict, routing: dict = {}) -> dict? {
+pub fn post_write_verification_nudge(harness: Harness, info: dict) -> dict? {
   if !turn_has_successful_write(harness, info) {
     return nil
   }
@@ -387,7 +374,7 @@ pub fn post_write_verification_nudge(harness: Harness, info: dict, routing: dict
     )
   }
   // The optional post-edit loop runs the verifier host-side; OFF falls through to this nudge.
-  const host_verify_verdict = post_edit_verify_verdict(harness, info, routing, verify_command)
+  const host_verify_verdict = post_edit_verify_verdict(harness, info, verify_command)
   if host_verify_verdict != nil {
     return host_verify_verdict
   }
@@ -477,39 +464,6 @@ pub fn verified_done_feedback_for_turn(harness: Harness, info: dict) -> dict? {
     return verified_final_response_stop(info, last_text)
   }
   return nil
-}
-
-/**
- * Structural, language-agnostic replacement for the old English-phrase-list
- * heuristic (dropped needles like "i will use"/"let me call"/"i'll run").
- * Matching the model's own narration against a fixed English verb list went
- * silent for any non-English response describing the identical intent (a
- * model narrating in French/Japanese/German that it is about to call a
- * tool never matched, so the post-turn nudge never fired) and was pure
- * whack-a-mole against phrasing — `emit-feedback-tool-intent.harn` had to
- * add a SECOND English-only list ("here is the call", "call the run tool")
- * for phrasings this one missed (audit #21).
- *
- * The generalized signal is TWO-PART, both language-agnostic:
- *   1. Format/syntax: does the text carry tool-call MARKUP or a diff hunk
- *      that never became a real tool call? Reuses the exact fence-aware
- *      structural detector `completion_gate_text_looks_like_tool_call`
- *      already uses to veto completion on unparsed call markup, so both
- *      seams agree on what "looks like a dropped tool call" means (single
- *      source of truth instead of two independently-drifting heuristics).
- *   2. Vocabulary: does the text name an actual tool or edit-action
- *      IDENTIFIER from the live tool contract (`edit`, `exact_patch`, ...) —
- *      `text_names_known_tool` in `tools/tool-names.harn`? These are code
- *      tokens the model must reproduce verbatim to invoke the tool, not
- *      translated words — "Let me use exact_patch" and "Ahora usaré
- *      exact_patch" both name the same token — so matching on the
- *      identifier itself (not the surrounding verb) generalizes across
- *      response languages where matching "let me"/"i will" cannot. Shared
- *      with `looks_like_unparsed_tool_attempt` in `planner-feedback.harn` so
- *      both post-turn heuristics agree on one tool-name vocabulary.
- */
-pub fn readonly_agent_task_requested(harness: Harness, allow_llm: bool = true) -> bool {
-  return active_task_requests_read_only_agent(harness, allow_llm)
 }
 
 pub fn only_read_or_discovery_tools(names: list) -> bool {

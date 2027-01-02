@@ -1,6 +1,12 @@
 import { agent_emit_event } from "std/agent/state"
-import { active_session_goal_id, active_session_verify_command } from "../agent/session_goal"
+import {
+  active_session_goal_id,
+  active_session_verify_command,
+  project_check_at_chat_start,
+  session_verification_command_from_input,
+} from "../agent/session_goal"
 import { burin_command_policy } from "../tools/run-policy"
+import { host_pipeline_input } from "./runtime"
 import { PREPARED_RUN_SANDBOX_PROFILES } from "./sandbox_profiles_generated"
 import { host_project_root } from "./workspace"
 
@@ -243,6 +249,28 @@ pub fn declared_verifier_dispatch(
     },
     authority: decision,
   }
+}
+
+/**
+ * Whether the person set exactly this check: in the request, with `/goal`, at
+ * launch, or in the project before this chat began. A check the agent proposed
+ * in a plan, a scan found, or this chat wrote into the project does not count.
+ */
+pub fn check_was_set_by_person(harness: Harness, command: string) -> bool {
+  const session = pick(harness, ["env", "agent"])
+  const sid = active_session_goal_id(session)
+  const check = session_verification_command_from_input(
+    harness.agent,
+    host_pipeline_input(harness.env) ?? {},
+    sid,
+  )
+  guard check.command != "" && check.command == command.trim() else {
+    return false
+  }
+  if check.source == "project_config" {
+    return project_check_at_chat_start(harness.runtime, sid) == check.command
+  }
+  return ["pipeline_input", "task", "user", "cli"].contains(check.source)
 }
 
 /**

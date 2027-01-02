@@ -366,33 +366,6 @@ fn dual_id_tool_call_lands_on_one_timeline_entry_and_ledger() {
 }
 
 #[test]
-fn escalation_receipt_surfaces_notice_and_is_captured_in_accumulator() {
-    let dir = crate::core::tests::canonical_tempdir().expect("tempdir");
-    let mut app = running_app(dir.path());
-
-    apply_render_event(
-        &mut app,
-        &agent_event(
-            "typed_checkpoint",
-            json!({
-                "checkpoint": {
-                    "schema": "burin.escalation_receipt.v1",
-                    "seq": 1,
-                    "verify_failures_before": 2,
-                    "to_model": { "provider": "anthropic", "model": "claude-opus-4-8" },
-                    "cost": { "actual_cost_usd": 0.04 }
-                }
-            }),
-        ),
-    );
-
-    let notice = app.notice_text().expect("escalation notice");
-    assert!(notice.contains("anthropic/claude-opus-4-8"), "{notice}");
-    let receipt = app.turn_acc.escalation_receipt.as_ref().expect("captured");
-    assert_eq!(receipt["seq"], json!(1));
-}
-
-#[test]
 fn assistant_text_groups_per_iteration_in_the_accumulator() {
     let dir = crate::core::tests::canonical_tempdir().expect("tempdir");
     let mut app = running_app(dir.path());
@@ -588,7 +561,6 @@ fn interactive_fold_feeds_accumulator_in_lockstep_with_headless() {
     assert_eq!(app.turn_acc.stance_transitions, headless.stance_transitions);
     assert_eq!(app.turn_acc.skill_states, headless.skill_states);
     assert_eq!(app.turn_acc.assistant_text, headless.assistant_text);
-    assert_eq!(app.turn_acc.escalation_receipt, headless.escalation_receipt);
 }
 
 #[test]

@@ -12,6 +12,8 @@ import SwiftUI
 final class EditorServices: ObservableObject {
     let conversation = ConversationManager()
     let gitService = GitService()
+    let gitHubService: GitHubService
+    let sessionReadiness: BurinSessionReadiness
     let terminalTabManager = TerminalTabManager()
     let ambientAdvisor = AmbientAdvisorController()
     let splitState = EditorSplitState()
@@ -20,23 +22,194 @@ final class EditorServices: ObservableObject {
     let crystallizationInboxStore = CrystallizationInboxStore()
     let sliceService = FlowSliceService()
     let dashboardHomeViewModel = DashboardViewModel()
+    /// Outlives the debugger's sidebar, so hiding it loses no recording in progress.
+    let recordedRuns = TestbenchReplayStore()
     let harnNotebook = HarnNotebook()
     let harnNotebookRunner = HarnNotebookRunner()
     /// Starts auto-save with the window.
     let autoSaveService = AutoSaveService.shared
 
-    /// The window showing these services, once it has one.
-    weak var window: NSWindow?
+    /// The window these belong to, from when it first shows until it closes.
+    weak var window: NSWindow? {
+        didSet {
+            guard window !== oldValue else { return }
+            if let oldValue { ProjectWindows.shared.remove(oldValue) }
+            guard let window else { return }
+            // macOS can keep a closed window, and its views, for a while.
+            guard !isWindowClosed else { return self.window = nil }
+            ProjectWindows.shared.add(window, self)
+            SystemIntegrationActionHandler.shared.handOut()
+        }
+    }
+
+    private var isInFront: Bool { window != nil && window === ProjectWindows.shared.front }
+
+    /// Whether a command is meant for this window. Its object can name the
+    /// window, by these services or by a conversation in it, wherever that
+    /// window is. Without one the command came from a click or a key, and is
+    /// for the window in front.
+    func takes(_ command: Notification) -> Bool {
+        switch command.object {
+        case let destination as EditorServices: destination === self
+        case let sender as ConversationManager: sender.windowServices === self
+        default: isInFront
+        }
+    }
+
+    /// The commands this window can carry out now, with how many views take each.
+    private(set) var commandViews: [Notification.Name: Int] = [:]
+
+    func countView(taking name: Notification.Name, by change: Int) {
+        let count = commandViews[name, default: 0] + change
+        commandViews[name] = count > 0 ? count : nil
+        ProjectWindows.shared.updateCommands()
+        if name == .focusAIChatInput { insertWaitingTexts() }
+    }
+
+    /// Texts for the message box, which may not be on screen yet.
+    private var textsForMessageBox: [String] = []
+
+    static let buildRequest = "Run the build command for this project and report any errors."
+
+    /// Opens the chat and adds to what is in its message box. Only the person sends it.
+    func fillMessageBox(_ text: String) {
+        textsForMessageBox.append(text)
+        NotificationCenter.default.post(name: .focusAIChat, object: self)
+        insertWaitingTexts()
+    }
+
+    private func insertWaitingTexts() {
+        DispatchQueue.main.async { [self] in
+            guard commandViews[.focusAIChatInput] != nil, !textsForMessageBox.isEmpty else { return }
+            let text = textsForMessageBox.joined(separator: "\n")
+            textsForMessageBox = []
+            NotificationCenter.default.post(
+                name: .focusAIChatInput, object: conversation, userInfo: [AssistiveCommandUserInfoKey.insertText: text]
+            )
+        }
+    }
+
+    /// The window's folder. Set with the window.
+    weak var fileSystem: FileSystemModel?
+
+    /// The project that is open here, or that a waiting request will open. A
+    /// window without one shows the start page.
+    var projectPath: String? {
+        let path = requests.lazy.compactMap(\.projectPath).first ?? fileSystem?.rootPath
+        return path.map { ($0 as NSString).standardizingPath }
+    }
+
+    /// Opens what was asked for outside Burin, from when the window has started
+    /// until it closes.
+    private var opener: ((SystemIntegrationAction) -> Void)?
+    /// What was asked for before that, or behind a request still waiting for
+    /// its project.
+    var requests: [SystemIntegrationAction] = []
+
+    func take(_ request: SystemIntegrationAction) {
+        if let opener { opener(request) } else { requests.append(request) }
+    }
+
+    func startTakingRequests(_ open: @escaping (SystemIntegrationAction) -> Void) {
+        guard !isWindowClosed else { return }
+        opener = open
+        takeRequestsAgain()
+    }
+
+    func takeRequestsAgain() {
+        let waiting = requests
+        requests = []
+        waiting.forEach(take)
+    }
+
+    /// Requests for another project than the one this window has now.
+    func handOverRequests(notFor project: String?, because reason: String) {
+        var left: [SystemIntegrationAction] = []
+        if let pending = conversation.pendingSystemIntegrationAction, !pending.belongs(to: project) {
+            conversation.pendingSystemIntegrationAction = nil
+            conversation.deferredProjectPromptID = nil
+            // Stop ends a request too.
+            if pending.isCurrent(generation: conversation.executionGeneration) { left.append(pending.action) }
+        }
+        // A window that is still starting keeps all of them.
+        if opener != nil || isWindowClosed {
+            left += requests.filter { isWindowClosed || $0.projectPath != project }
+            requests.removeAll { isWindowClosed || $0.projectPath != project }
+        }
+        for action in left { SystemIntegrationActionHandler.shared.handOver(action, because: reason) }
+    }
+
     let documents = OpenDocuments()
     let selection = SelectedFile()
     let caret = EditorCaret()
+    let codeDestination = CodeDestination()
+    private(set) lazy var inlineEdits = InlineEditService(documents: documents, split: splitState)
     let paneSizes = WorkbenchPaneSizes(LayoutPreference.load())
     let windowButtonSpace = WindowButtonSpace()
+
+    private var heldRunConfigurations: RunConfigurationManager?
+    /// A test can hold the search, and with it the opening of a project.
+    var detectRunConfigurations: RunConfigurationManager.ConfigurationDetector = { RunConfigurationDetector().detect(in: $0) }
+
+    /// The run configurations of a project, which all windows on it share. Two
+    /// lists would save over each other. A window opens its project only after
+    /// it appears, so it is among the open ones by then. Asking for another
+    /// project's list lets go of this window's hold on the last, no other's.
+    func runConfigurations(in projectRoot: String) -> RunConfigurationManager {
+        let path = (projectRoot as NSString).standardizingPath
+        let held = [heldRunConfigurations] + ProjectWindows.shared.open.map(\.heldRunConfigurations)
+        let manager = held.lazy.compactMap { $0 }.first { $0.projectPath == path }
+            ?? RunConfigurationManager(projectRoot: path, detectConfigurations: detectRunConfigurations)
+        heldRunConfigurations = manager
+        return manager
+    }
+
+    private var isWindowClosed = false
+    /// The user was asked about this window's unsaved files.
+    var didAnswerForEdits = false
+
+    /// Asks about the unsaved files only this window has, and about a reply
+    /// still being written.
+    func mayLeaveProject(keepsReply: Bool = false) -> Bool {
+        LeaveProjectQuestion.mayLeave(
+            unsaved: documents.unsavedOnlyHere, stopsReply: conversation.isProcessing && !keepsReply
+        )
+    }
+
+    /// The user closed the window; false keeps it open.
+    func mayCloseWindow() -> Bool {
+        didAnswerForEdits = mayLeaveProject()
+        return didAnswerForEdits
+    }
+
+    func windowWillClose() {
+        isWindowClosed = true
+        window = nil
+        opener = nil
+        handOverRequests(notFor: nil, because: "Its window closed first.")
+        // Nobody can follow or stop a reply whose window is gone.
+        if conversation.isProcessing { conversation.cancelCurrentOperation() }
+        terminalTabManager.endAll()
+        // Quitting must not ask again about edits just given up, but has to
+        // about those nobody was asked about.
+        if didAnswerForEdits {
+            documents.closeAll()
+            // Nor may a crash offer them again.
+            UnsavedChangesManager.shared.updateCrashCopies()
+        }
+        documents.isInWindow = false
+    }
+
+    init(gitHubService: GitHubService = GitHubService(), sessionReadiness: BurinSessionReadiness = .shared) {
+        (self.gitHubService, self.sessionReadiness) = (gitHubService, sessionReadiness)
+        conversation.windowServices = self
+    }
 }
 
 extension EditorView {
     var conversation: ConversationManager { services.conversation }
     var gitService: GitService { services.gitService }
+    var gitHubService: GitHubService { services.gitHubService }
     var terminalTabManager: TerminalTabManager { services.terminalTabManager }
     var ambientAdvisor: AmbientAdvisorController { services.ambientAdvisor }
     var splitState: EditorSplitState { services.splitState }
@@ -48,6 +221,7 @@ extension EditorView {
     var harnNotebook: HarnNotebook { services.harnNotebook }
     var harnNotebookRunner: HarnNotebookRunner { services.harnNotebookRunner }
     var caret: EditorCaret { services.caret }
+    var runConfigurations: RunConfigurationManager? { fileSystem.rootPath.map { services.runConfigurations(in: $0) } }
     var openDocuments: OpenDocuments { services.documents }
     var selectedFilePath: String? {
         get { services.selection.path }

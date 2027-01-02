@@ -763,16 +763,6 @@ fn render_review_input_context(context: ReviewInputContext) -> ReviewPromptConte
   return {lines: [join([HEADING] + body + [FOOTING], "\n")], census: census}
 }
 
-/** The prompt block, or no lines when the host projected nothing. */
-pub fn review_input_context_lines(context: ReviewInputContext) -> list<string> {
-  return render_review_input_context(context).lines
-}
-
-/** Counts derived from the same rendered sections that form the prompt. */
-pub fn review_input_context_census(context: ReviewInputContext) -> ReviewContextCensus {
-  return render_review_input_context(context).census
-}
-
 /** Rendered lines and their census, prepared from the same gathered input. */
 pub type ReviewPromptContext = {lines: list<string>, census: ReviewContextCensus}
 

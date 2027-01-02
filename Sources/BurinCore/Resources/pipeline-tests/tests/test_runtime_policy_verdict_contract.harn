@@ -1,8 +1,6 @@
 import {
-  RuntimePolicyStopInput,
   runtime_policy_feedback,
   runtime_policy_feedback_with_prefill,
-  runtime_policy_stop,
   runtime_policy_verdict_to_value,
 } from "../../pipelines/lib/runtime/policy-verdict"
 
@@ -15,23 +13,6 @@ pipeline test_runtime_policy_feedback_projection_is_closed() {
   assert(value["message"] == "Observe first.")
   assert(!keys(value).contains("stop"), "advisory feedback must not manufacture a stop field")
   assert(!keys(value).contains("prefill"), "ungated feedback must not manufacture a prefill")
-}
-
-pipeline test_runtime_policy_stop_projection_preserves_actuator() {
-  const value = runtime_policy_verdict_to_value(
-    runtime_policy_stop(
-      RuntimePolicyStopInput {
-        kind: "pace_cutoff",
-        stop_reason: "pace_cutoff",
-        reason: "no_progress",
-        message: "Stop after the bounded retry budget.",
-      },
-    ),
-  )
-  assert(value["kind"] == "pace_cutoff")
-  assert(value["stop"])
-  assert(value["stop_reason"] == "pace_cutoff")
-  assert(value["reason"] == "no_progress")
 }
 
 pipeline test_runtime_policy_final_response_does_not_persist_a_tool_lock(harness: Harness) {

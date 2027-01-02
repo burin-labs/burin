@@ -169,8 +169,8 @@
       "name": "/skill-catalog",
       "description": "Browse the resolved skill catalog",
       "ide": {
-        "status": "supported",
-        "seam": "Sources/BurinApp/Views/Workbench/WorkbenchSkillsTab.swift + Sources/BurinCore/Services/SkillCatalogService.swift"
+        "status": "non_goal",
+        "reason": "The Mac app has no /skill-catalog command and no catalog view. /skill list and /skill show print the same skills in the chat, and Load skill in the command palette searches and loads them."
       },
       "tui": {
         "status": "supported",
@@ -188,7 +188,7 @@
       },
       "tui": {
         "status": "supported",
-        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/analyze-feedback) + crates/burin-tui/util/src/feedback_analysis.rs + .claude/skills/analyze-burin-feedback/SKILL.md",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/analyze-feedback) + crates/burin-tui/util/src/feedback_analysis.rs",
         "headless_supported": false,
         "headless_reason": "The analyzer is a report workflow, not a batch agent subcommand yet."
       }
@@ -284,7 +284,7 @@
       "description": "Manage prompt-injection guard mode and local guard models",
       "ide": {
         "status": "supported",
-        "seam": "Settings → Agent → Prompt-injection defense + Prompt-injection protection models; ConversationManager projects security_policy.guard_model for local-ml runs.",
+        "seam": "Settings → Agent → Prompt-injection defense + Prompt-injection protection models; chats on the Mac don't use a guard model yet.",
         "seam_unverifiable": true
       },
       "tui": {
@@ -304,7 +304,7 @@
       },
       "tui": {
         "status": "supported",
-        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/mode); Shift+Tab cycle; headless: burin headless agent --mode <agent|research|plan|architect|ask>",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/mode); Shift+Tab cycle; headless: burin headless agent --mode <agent|plan|architect|ask>",
         "headless_supported": true
       }
     },
@@ -793,7 +793,7 @@
         "status": "supported",
         "seam": "crates/burin-tui/app/src/commands/mod.rs (integrations_action → connectors_action → burin_tui_util::connectors)",
         "headless_supported": false,
-        "headless_reason": "Connector setup is an interactive flow. Headless surfaces raw credentials through auth/keys.harn; the panel is TUI-only."
+        "headless_reason": "Connector setup is an interactive flow. The panel is TUI-only."
       }
     },
     {
@@ -968,7 +968,7 @@
     },
     {
       "name": "/import-pack",
-      "description": "Import + run a local .harnpack bundle; surfaces trust + Release receipt",
+      "description": "Import a local .harnpack bundle; asks for trust and saves a receipt",
       "ide": {
         "status": "supported",
         "seam": "File → Import Pack… (Sources/BurinApp/burinApp.swift) → HarnpackImporter.runImport (Sources/BurinApp/Services/Engine/HarnpackImporter.swift) → HarnWorkflowPreviewRunner + HarnWorkflowRunReceiptRunner; trust modal in HarnpackTrustAlert, receipt rendered via HarnpackReleaseAlert (persisted under <project>/.burin/receipts/ so AuditTrailPanel picks it up)."
@@ -1325,7 +1325,7 @@
       "description": "List/inspect/run/shadow Harn workflow + crystallization packages",
       "ide": {
         "status": "supported",
-        "seam": "HarnWorkflowPreviewView.swift + CrystallizationCandidateDetailView.swift"
+        "seam": "CrystallizationCandidateDetailView.swift"
       },
       "tui": {
         "status": "partial",
@@ -1823,7 +1823,7 @@
       },
       "tui": {
         "status": "supported",
-        "seam": "crates/burin-tui/app/src/view.rs (mode + approval mode) + Shift+Tab cycling + /mode + /agent + /ask; headless: burin headless agent --mode <agent|research|plan|ask>",
+        "seam": "crates/burin-tui/app/src/view.rs (mode + approval mode) + Shift+Tab cycling + /mode + /agent + /ask; headless: burin headless agent --mode <agent|plan|ask>",
         "headless_supported": true
       }
     },
@@ -1864,7 +1864,7 @@
       },
       "tui": {
         "status": "supported",
-        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs BUILTIN_COMMANDS + primeSlashCommandsFromDaemon; headless: crates/burin-tui/headless/src/subcommands/selfcontained.rs (commands) + burin headless commands + crates/burin-tui/commands/src/custom.rs (project/user custom commands from <projectRoot>/.burin/commands/*.md and ~/.burin/commands/*.md; builtins win, project shadows user) + crates/burin-tui/commands/src/extensions.rs (extension-pack contributed commands)",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs BUILTIN_COMMANDS + primeSlashCommandsFromDaemon; headless: crates/burin-tui/headless/src/subcommands/selfcontained.rs (commands) + burin headless commands + crates/burin-tui/commands/src/custom.rs (project/user custom commands from <projectRoot>/.burin/commands/*.md and ~/.burin/commands/*.md; builtins win, project shadows user)",
         "headless_supported": true
       }
     },
@@ -1887,7 +1887,7 @@
       "title": "Harn workflow packages and crystallization candidates",
       "ide": {
         "status": "supported",
-        "seam": "HarnWorkflowPreviewView.swift + CrystallizationCandidateDetailView.swift + CrystallizationInboxStore.swift"
+        "seam": "CrystallizationCandidateDetailView.swift + CrystallizationInboxStore.swift"
       },
       "tui": {
         "status": "partial",
@@ -1908,7 +1908,7 @@
         "status": "supported",
         "seam": "spec/slash-command-catalog.json + crates/burin-tui/app/src/commands/mod.rs (/services)",
         "headless_supported": false,
-        "headless_reason": "Connector setup is an interactive auth wizard (OAuth, scope picking, recovery copy). Headless mode manages raw credentials through the auth/keys.harn pipeline and reads ConnectorRecovery state from .burin/, but does not host the wizard itself."
+        "headless_reason": "Connector setup is an interactive auth wizard (OAuth, scope picking, recovery copy). Headless mode reads ConnectorRecovery state from .burin/, but does not host the wizard itself."
       }
     },
     {
@@ -2496,7 +2496,7 @@
       ],
       "ide": {
         "status": "supported",
-        "seam": "PersonaManagerView, WorkflowNotificationInboxView, HarnWorkflowPreviewView, and MergeCaptainSupervisionView.",
+        "seam": "PersonaManagerView, WorkflowNotificationInboxView, and MergeCaptainSupervisionView.",
         "seam_unverifiable": true
       },
       "tui": {

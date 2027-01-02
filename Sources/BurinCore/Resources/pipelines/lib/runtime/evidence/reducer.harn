@@ -31,7 +31,6 @@ pub fn new_evidence() -> EvidenceState {
     pending: [],
     progress: VerificationProgress {
       diagnostics: [],
-      change_credit_used: 0,
       parse_failure_path: "",
       parse_failure_last_write_count: 0,
     },
@@ -58,6 +57,7 @@ fn passed(state: EvidenceState, command: string) -> EvidenceState {
   next.evidence.consecutive_failed_after_write = 0
   next.evidence.last_failed_run_body = ""
   next.evidence.last_failed_run_status = ""
+  next.evidence.failed_check = ""
   next.evidence.last_successful_verify_command = command
   next.evidence.latest_edit_feedback = ""
   next.evidence.written_paths_since_verify = []
@@ -84,11 +84,7 @@ fn failed(
   next.evidence.verification_after_last_write = false
   next.evidence.failed_after_last_write = true
   const diagnostics = completion_gate_verify_diagnostic_set(run.body)
-  const credit = errors_changed(next.progress.diagnostics, diagnostics)
-    && (rules.max_change_credit == 0 || next.progress.change_credit_used < rules.max_change_credit)
-  if credit {
-    next.progress.change_credit_used = next.progress.change_credit_used + 1
-  } else {
+  if !errors_changed(next.progress.diagnostics, diagnostics) {
     next.evidence.consecutive_failed_after_write = next.evidence.consecutive_failed_after_write + 1
   }
   next.progress.diagnostics = diagnostics
@@ -116,6 +112,13 @@ fn failed(
   next.evidence.persistent_parse_failure_diagnostic_count = profile.diagnostic_count
   next.evidence.last_failed_run_body = run.body
   next.evidence.last_failed_run_status = run.status
+  // A run cut off by time or a stop is no verdict on the work.
+  next.evidence.failed_check = if run.result == "failed"
+    && ["succeeded", "failed"].contains(run.status) {
+    run.resolves_handle || run.tool == "verify" ? rules.declared_command : run.command
+  } else {
+    ""
+  }
   return next
 }
 
@@ -149,6 +152,7 @@ fn apply_write(
     next.last_declared_identity = ""
     next.declared_result = nil
     next.evidence.latest_edit_feedback = write.feedback
+    next.evidence.failed_check = ""
     if write.check_after_edit == "blocking" {
       next.evidence.failed_after_last_write = true
       next.evidence.consecutive_failed_after_write = max(
@@ -332,12 +336,17 @@ pub fn apply_observation(
     for path in write.paths {
       next.tool_write_positions[to_string(path)] = position
     }
-    return apply_write(next, write, position, rules)
+    next = apply_write(next, write, position, rules)
+    // A check that changed files still reports its own failure, never its pass.
+    guard observation.command?.tool == "verify" && observation.command?.result == "failed" else {
+      return next
+    }
   }
   if observation.goal_satisfied {
     next.evidence.saw_idempotent_goal_state = true
     next.evidence.verification_after_last_write = false
     next.evidence.failed_after_last_write = false
+    next.evidence.failed_check = ""
     return next
   }
   const run = observation.command
@@ -400,6 +409,7 @@ pub fn apply_host_result(
     next.evidence.verification_after_last_write = false
     next.evidence.declared_verifier_passed = false
     next.evidence.failed_after_last_write = false
+    next.evidence.failed_check = ""
     next.evidence.last_successful_verify_command = ""
     next.evidence.passed_clauses_since_write = []
     next.evidence.unstarted_clauses_since_write = []
@@ -425,8 +435,10 @@ pub fn apply_host_result(
   next.evidence.saw_failed_check = (next.evidence.saw_failed_check ?? false)
     || !fact.verifier_unavailable
   if fact.consecutive_failed_after_write > next.evidence.consecutive_failed_after_write {
-    next.evidence.verify_streak_source = "host_verify"
     next.evidence.consecutive_failed_after_write = fact.consecutive_failed_after_write
+  }
+  if fact.exit_code > 0 && !fact.verifier_unavailable {
+    next.evidence.failed_check = fact.command
   }
   if fact.body {
     next.evidence.last_failed_run_body = fact.body
@@ -438,6 +450,14 @@ pub fn apply_host_result(
 /** A failed check may cover a test written later in the session. */
 pub fn finish_evidence(harness: Harness, state: EvidenceState) -> EvidenceState {
   let next = state
+  if next.pending.any(
+    { started ->
+      (started.is_active_check || started.is_declared_check)
+        && started.source_write_count == next.evidence.source_write_count
+    },
+  ) {
+    next.evidence.failed_check = ""
+  }
   for run in next.failed_checks {
     if !(next.evidence.saw_failed_check ?? false)
       && checks_written_work(harness, run, next.evidence.source_written_paths) {

@@ -62,6 +62,12 @@ pub struct RejectedExternalRoot {
 pub fn partition_external_roots(roots: &[String]) -> (Vec<String>, Vec<RejectedExternalRoot>) {
     let home = burin_tui_util::paths::home_dir();
     let resolved_home = home.as_ref().and_then(|path| dunce::canonicalize(path).ok());
+    // A folder above it may be granted. The file tools keep Burin's part closed.
+    // An entry that doesn't exist yet can't be resolved, so both spellings count.
+    let own_folder: Vec<_> = burin_tui_util::paths::burin_home()
+        .into_iter()
+        .flat_map(|own| [dunce::canonicalize(&own).unwrap_or_else(|_| own.clone()), own])
+        .collect();
     let mut granted = Vec::new();
     let mut rejected = Vec::new();
     for root in roots {
@@ -82,6 +88,10 @@ pub fn partition_external_roots(roots: &[String]) -> (Vec<String>, Vec<RejectedE
                 resolved_home.as_deref().or(home.as_deref()),
             )
             .map_err(|error| anyhow::anyhow!("{error} (`{root}` resolves to `{}`)", path.display()))?;
+            anyhow::ensure!(
+                !own_folder.iter().any(|own| path.starts_with(own)),
+                "Burin's own folder can't be opened to the assistant."
+            );
             Ok(normalized.trim_end_matches(['/', '\\']).to_string())
         });
         match checked {
@@ -367,6 +377,33 @@ mod external_root_tests {
         let (granted, rejected) = partition_external_roots(&[narrow.to_str().unwrap().to_string()]);
         assert_eq!(granted.len(), 1);
         assert!(rejected.is_empty(), "{rejected:?}");
+    }
+
+    /// A saved entry is ignored like a new one, however it is written. A folder
+    /// above Burin's may be granted.
+    #[test]
+    fn burins_own_folder_is_never_granted() {
+        let temp = tempfile::TempDir::new().expect("tempdir");
+        let parent = temp.path().join("parent");
+        let own = parent.join("own");
+        std::fs::create_dir_all(own.join("skills")).expect("own folder");
+        let env = burin_tui_util::test_env::EnvGuard::new(&["BURIN_HOME"]);
+        env.set("BURIN_HOME", &own);
+        #[allow(unused_mut)]
+        let mut refused = vec![own.clone(), own.join("skills"), own.join("not-there-yet")];
+        #[cfg(unix)]
+        {
+            let link = temp.path().join("link");
+            std::os::unix::fs::symlink(&own, &link).expect("symlink");
+            refused.push(link);
+        }
+        for path in refused {
+            let (granted, rejected) = partition_external_roots(&[path.to_str().unwrap().into()]);
+            assert!(granted.is_empty(), "{}: {granted:?}", path.display());
+            assert_eq!(rejected[0].problem, "Burin's own folder can't be opened to the assistant.");
+        }
+        let (granted, rejected) = partition_external_roots(&[parent.to_str().unwrap().into()]);
+        assert_eq!(granted.len(), 1, "{rejected:?}");
     }
 
     #[test]

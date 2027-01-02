@@ -5,6 +5,7 @@
 //
 
 import SwiftUI
+import BurinServices
 import CanvasCore
 
 @MainActor
@@ -198,15 +199,6 @@ final class CanvasViewModel: ObservableObject, Identifiable {
         }
         undo.endGroup()
         selectedIds.removeAll()
-    }
-
-    func moveSelected(dx: CGFloat, dy: CGFloat) {
-        guard !selectedIds.isEmpty else { return }
-        undo.beginGroup()
-        for sid in selectedIds {
-            move(elementId: sid, dx: dx, dy: dy)
-        }
-        undo.endGroup()
     }
 
     func move(elementId: String, dx: CGFloat, dy: CGFloat) {

@@ -656,7 +656,11 @@ pub fn incomplete_reason_summary(reason: &str, evidence: &StopEvidence) -> Strin
                 answer_state_sentence(evidence.answer_state),
             )
         }
-        "thrash_hard_stop" | "thrash" | "signature_recurred_hard" | "no_progress_hard_floor" => {
+        "policy_thrash"
+        | "thrash_hard_stop"
+        | "thrash"
+        | "signature_recurred_hard"
+        | "no_progress_hard_floor" => {
             format!(
                 "{}{}{}",
                 translate("The agent stopped after repeating the same non-progressing action too many times (a thrash loop)."),
@@ -1160,7 +1164,7 @@ mod tests {
     fn a_ceiling_stop_says_so_in_the_transcript_without_internal_wording() {
         let evidence = StopEvidence::default();
         let summary = incomplete_reason_summary("agent_terminal_policy_budget", &evidence);
-        assert_eq!(summary, "Stopped at a session limit.");
+        assert_eq!(summary, "Stopped at a limit.");
     }
 
     #[test]

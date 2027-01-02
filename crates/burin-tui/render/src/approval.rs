@@ -55,6 +55,9 @@ pub const MODEL_SUGGESTION_REQUEST: &str = "burin_model_suggestion";
 pub const PROJECT_PERMISSIONS_REQUEST: &str = "burin.project_permissions";
 /// The assistant's first-run card choosing the folders it may use.
 pub const FOLDER_CONSENT_REQUEST: &str = "burin.folder_consent";
+/// A question from the model, which the person answers in their own words or
+/// with one of its choices.
+pub const QUESTION_REQUEST: &str = "burin.question";
 
 /// A setup card about what Burin may access, asked by Burin itself rather
 /// than by a tool call: it gets the padded frame and "Details" wording.
@@ -286,6 +289,12 @@ impl ApprovalRequest {
         }
     }
 
+    /// Whether only the offered choices answer this question: it says which of
+    /// them mean yes, so some do not.
+    pub fn takes_only_choices(&self) -> bool {
+        self.options.iter().any(|option| !option.grants)
+    }
+
     /// Attach canonical ACP locations to the approval decision.
     pub fn with_locations(mut self, locations: Vec<String>) -> Self {
         self.locations = locations;
@@ -385,6 +394,12 @@ pub struct ApprovalState {
     /// Static model-visible tool prose stays collapsed by default so the
     /// concrete target and payload lead the decision.
     description_expanded: bool,
+    /// The choices a question's answer names right now.
+    pub chosen: Vec<usize>,
+    /// What the person has typed as an answer so far.
+    pub typed: String,
+    /// How many more requests wait behind this card.
+    pub waiting: usize,
 }
 
 impl Default for ApprovalState {
@@ -395,6 +410,9 @@ impl Default for ApprovalState {
             visible_detail_lines: Cell::new(DETAIL_MAX_LINES),
             detail_rows: Cell::new(0),
             description_expanded: false,
+            chosen: Vec::new(),
+            typed: String::new(),
+            waiting: 0,
         }
     }
 }
@@ -413,6 +431,9 @@ impl ApprovalState {
             visible_detail_lines: Cell::new(DETAIL_MAX_LINES),
             detail_rows: Cell::new(0),
             description_expanded: false,
+            chosen: Vec::new(),
+            typed: String::new(),
+            waiting: 0,
         }
     }
 
@@ -462,9 +483,16 @@ impl ApprovalState {
         }
     }
 
+    /// Nothing is highlighted until the person picks a choice.
+    pub fn without_selection() -> Self {
+        Self::with_selected(usize::MAX)
+    }
+
     /// Move the highlight up one option, clamped at the top.
     pub fn move_up(&mut self) {
-        self.selected = self.selected.saturating_sub(1);
+        if self.selected != usize::MAX {
+            self.selected = self.selected.saturating_sub(1);
+        }
     }
 
     /// Move the highlight down one option, clamped at `count - 1`.
@@ -473,7 +501,7 @@ impl ApprovalState {
             self.selected = 0;
             return;
         }
-        self.selected = (self.selected + 1).min(count - 1);
+        self.selected = self.selected.wrapping_add(1).min(count - 1);
     }
 
     /// The currently highlighted option in `request`, or `None` when the
@@ -534,6 +562,15 @@ fn detail_rows(raw: &str, wrap_cols: usize, config: &RenderConfig) -> Vec<Line<'
         .into_iter()
         .map(|chunk| payload_line(chunk, style, config))
         .collect()
+}
+
+/// Prose as written, with its empty lines.
+fn plain_rows(raw: &str, wrap_cols: usize) -> Vec<Line<'static>> {
+    let mut rows = wrap_plain(raw, wrap_cols);
+    if rows.is_empty() {
+        rows.push(String::new());
+    }
+    rows.into_iter().map(Line::from).collect()
 }
 
 fn payload_line(text: String, style: Style, config: &RenderConfig) -> Line<'static> {
@@ -751,7 +788,12 @@ pub fn render(
             burin_tui_util::localization::translate("Project permissions")
         }
         FOLDER_CONSENT_REQUEST => burin_tui_util::localization::translate("Folders"),
+        QUESTION_REQUEST => burin_tui_util::localization::translate("Question"),
         _ => burin_tui_util::localization::translate("Tool approval required"),
+    };
+    let title = &match state.waiting {
+        0 => title.to_string(),
+        waiting => format!("{title} (1/{})", waiting + 1),
     };
     if setup_card {
         use ratatui::widgets::{Clear, Padding};
@@ -811,7 +853,10 @@ fn approval_lines_with_detail_limit(
             .fg(config.palette.info)
             .add_modifier(Modifier::BOLD),
     ));
-    lines.push(head);
+    let question = request.request_id == QUESTION_REQUEST;
+    if !question {
+        lines.push(head);
+    }
     //
     // The modal is sized to its content and capped at the screen, so an
     // unbounded header would push the options off the bottom of a short
@@ -910,11 +955,13 @@ fn approval_lines_with_detail_limit(
         .as_deref()
         .filter(|detail| !detail.is_empty())
     {
-        all.extend(
-            detail
-                .split('\n')
-                .flat_map(|raw| detail_rows(raw, wrap_cols, config)),
-        );
+        all.extend(detail.split('\n').flat_map(|raw| {
+            if question {
+                plain_rows(raw, wrap_cols)
+            } else {
+                detail_rows(raw, wrap_cols, config)
+            }
+        }));
     }
     if !all.is_empty() {
         lines.push(Line::from(""));
@@ -1014,7 +1061,31 @@ fn approval_lines_with_detail_limit(
     lines.push(Line::from(""));
     let selected = state.selected_in(request.options.len());
     for (index, option) in request.options.iter().enumerate() {
-        lines.push(option_line(option, index == selected, config));
+        if question {
+            let label = format!("{}. {}", index + 1, option.label);
+            let chosen = state.chosen.contains(&index);
+            for (row, text) in wrap_plain(&label, wrap_cols.saturating_sub(2).max(1))
+                .into_iter()
+                .enumerate()
+            {
+                let caret = if chosen && row == 0 { "> " } else { "  " };
+                let line = Line::from(format!("{caret}{text}"));
+                lines.push(if chosen {
+                    line.style(selected_style(config))
+                } else {
+                    line
+                });
+            }
+        } else {
+            lines.push(option_line(option, index == selected, config));
+        }
+    }
+
+    if !state.typed.is_empty() {
+        lines.push(Line::from(""));
+        for raw in state.typed.split('\n') {
+            lines.extend(plain_rows(raw, wrap_cols));
+        }
     }
 
     // Footer hint. When the detail body overflows its window, keep both scroll
@@ -1027,6 +1098,15 @@ fn approval_lines_with_detail_limit(
             // Esc on the folder card asks again next launch; it denies nothing.
             (false, _) if request.request_id == FOLDER_CONSENT_REQUEST => {
                 "\u{2191}/\u{2193} select, Enter toggle or answer, Esc ask later"
+            }
+            (false, _) if question && request.options.is_empty() => {
+                "Type an answer, Enter send, Esc no answer"
+            }
+            (false, _) if question && request.takes_only_choices() => {
+                "Choose with \u{2191}/\u{2193} or a number, Enter send, Esc no answer"
+            }
+            (false, _) if question => {
+                "Choose with \u{2191}/\u{2193} or a number, or type an answer, Enter send, Esc no answer"
             }
             (true, _) => "PgUp/Dn transcript, Ctrl+PgUp/Dn detail, Enter/Esc",
             (false, true) => "\u{2191}/\u{2193} select, Tab description, Enter confirm, Esc deny",
@@ -1101,14 +1181,16 @@ fn option_line(option: &ApprovalOption, is_selected: bool, config: &RenderConfig
     }
     let mut line = Line::from(spans);
     if is_selected {
-        line = line.style(
-            Style::default()
-                .fg(config.palette.selected_text)
-                .bg(config.palette.selected_background)
-                .add_modifier(Modifier::BOLD),
-        );
+        line = line.style(selected_style(config));
     }
     line
+}
+
+fn selected_style(config: &RenderConfig) -> Style {
+    Style::default()
+        .fg(config.palette.selected_text)
+        .bg(config.palette.selected_background)
+        .add_modifier(Modifier::BOLD)
 }
 
 /// Build the `harn.hitl.respond` params for the option `option_id` of

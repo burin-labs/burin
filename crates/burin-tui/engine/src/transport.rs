@@ -139,10 +139,6 @@ impl ChannelTransport {
         Self::spawn_with_budget(pipeline, BudgetConfig::default())
     }
 
-    pub fn try_spawn(pipeline: Option<String>) -> Result<Self> {
-        Self::try_spawn_with_budget(pipeline, BudgetConfig::default())
-    }
-
     /// Like [`ChannelTransport::spawn`], but configures a hard per-session
     /// spend cap enforced by harn's ACP dispatch budget (burin#1480).
     pub fn spawn_with_budget(pipeline: Option<String>, budget: BudgetConfig) -> Self {
@@ -811,70 +807,6 @@ pub(crate) fn panic_reason(payload: Box<dyn std::any::Any + Send>) -> Option<Str
         return Some(s.clone());
     }
     None
-}
-
-/// A dedicated engine-stack thread accommodates the VM's stack requirements
-/// and the ACP server's non-Send future.
-pub fn run_acp_stdio_server(pipeline: Option<String>, engine_config: EngineConfig) -> Result<()> {
-    let llm_mock_mode = engine_config.llm_mock.prepare()?;
-    let project_root = engine_config.resolved_project_root();
-    let prepared = PreparedEngineLaunch::capture(&engine_config, &project_root)?;
-    let PreparedEngineLaunch {
-        project_root,
-        launcher,
-        provider_credentials,
-        ..
-    } = prepared;
-    // Expose profile provenance to the host; ACP initialization reports enforcement.
-    let resolved_profile = engine_config.sandbox.profile;
-    let resolved_source = engine_config.sandbox.profile_source;
-
-    eprintln!(
-        "[burin] ACP sandbox profile `{}` ({})",
-        resolved_profile.as_str(),
-        match resolved_source {
-            crate::SandboxProfileSource::Default => "product default",
-            crate::SandboxProfileSource::CommandLine => "--sandbox-profile",
-            crate::SandboxProfileSource::UserConfig => "config.json",
-            crate::SandboxProfileSource::ModeDefault => "this mode's default",
-        }
-    );
-
-    let server_thread = std::thread::Builder::new()
-        .name("burin-acp-stdio".to_string())
-        .stack_size(HARN_ENGINE_THREAD_STACK_SIZE)
-        .spawn(move || -> Result<()> {
-            llm_mock_mode.install_on_engine_thread();
-            let config = build_acp_server_config(
-                pipeline,
-                engine_config,
-                &project_root,
-                provider_credentials,
-                crate::inference_privacy::host_boundary()?,
-                None,
-                // The embedding host reads stderr and sets the log level.
-                HarnLogs::Stderr,
-            )?
-            .with_launcher_environment(launcher);
-            // The server process is not self-confined: macOS cannot stack a
-            // command's Seatbelt profile under it (#11554, harn#10256).
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .context("build current-thread runtime for the stdio ACP server")?;
-            // Bind the pinned unit return explicitly so a future server API
-            // returning an error cannot compile here without handling it.
-            let () = runtime.block_on(harn_serve::run_acp_server(config));
-            let persisted = llm_mock_mode.persist();
-            harn_vm::llm::clear_cli_llm_mock_mode();
-            persisted
-        })
-        .context("spawn the stdio ACP server thread")?;
-
-    let outcome = server_thread
-        .join()
-        .map_err(|_| anyhow!("the stdio ACP server thread panicked"))?;
-    outcome
 }
 
 #[cfg(test)]

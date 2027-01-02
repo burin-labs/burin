@@ -4,7 +4,6 @@ import { EnrichmentManifestTarget } from "../../host/enrichment-strategy"
 import { host_metadata_set } from "../../host/metadata"
 import { as_list } from "../../types/coerce"
 import { refresh_repo_path_blurb } from "../path-blurbs"
-import { regex_escape_literal } from "../primitives/path-evidence-core"
 import { enrichment_call, record_enrichment_failure, record_enrichment_success } from "shared"
 
 /**
@@ -15,7 +14,6 @@ import { enrichment_call, record_enrichment_failure, record_enrichment_success }
 pub struct ManifestEnrichmentProperties {
   frameworks: JsonSchema202012
   lintCommand: JsonSchema202012
-  verificationCommand: JsonSchema202012
   languageServers: JsonSchema202012
 }
 
@@ -27,7 +25,6 @@ pub fn manifest_enrichment_schema() -> ManifestEnrichmentSchema {
     properties: ManifestEnrichmentProperties {
       frameworks: {type: "array", items: {type: "string"}},
       lintCommand: {type: "string"},
-      verificationCommand: {type: "string"},
       languageServers: {
         type: "array",
         items: {
@@ -69,6 +66,25 @@ pub fn persist_manifest_language_servers(
 ) -> nil {
   host_metadata_set(project, dir, "toolchain", {languageServers: result?.languageServers ?? []})
   return nil
+}
+
+/** Escape special regex characters in a literal string value. */
+fn regex_escape_literal(value: string) -> string {
+  return value
+    |> { s -> s.replace("\\", "\\\\") }
+    |> { s -> s.replace(".", "\\.") }
+    |> { s -> s.replace("+", "\\+") }
+    |> { s -> s.replace("*", "\\*") }
+    |> { s -> s.replace("?", "\\?") }
+    |> { s -> s.replace("^", "\\^") }
+    |> { s -> s.replace("$", "\\$") }
+    |> { s -> s.replace("(", "\\(") }
+    |> { s -> s.replace(")", "\\)") }
+    |> { s -> s.replace("[", "\\[") }
+    |> { s -> s.replace("]", "\\]") }
+    |> { s -> s.replace("{", "\\{") }
+    |> { s -> s.replace("}", "\\}") }
+    |> { s -> s.replace("|", "\\|") }
 }
 
 /** A model suggestion needs the executable's complete token in its source manifest. */
@@ -131,18 +147,6 @@ fn enrich_manifest_entry(harness: Harness, manifest: EnrichmentManifestTarget) -
     "classification",
     filter_nil({frameworks: result?.frameworks, lintCommand: result?.lintCommand}),
   )
-  if result?.verificationCommand {
-    host_metadata_set(
-      harness.project,
-      dir,
-      "verification",
-      {
-        command: result?.verificationCommand,
-        source: "manifest:${manifest.fileName}",
-        derivedBy: "llm",
-      },
-    )
-  }
   return manifest_declared_language_servers(result, manifest.content) + {ok: true}
 }
 

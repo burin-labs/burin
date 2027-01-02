@@ -256,6 +256,33 @@ final class HarnHostServerUnifiedDispatchTests: XCTestCase {
         XCTAssertEqual(del.lastType, "planner")
     }
 
+    /// The pipeline asks before the first file change only where this says a
+    /// person can answer, so a host without one must not be able to claim it.
+    func testThePipelineLearnsWhetherAPersonCanAnswer() async throws {
+        let projectRoot = makeProjectRoot()
+        let delegates: [(AgentDelegate, Bool)] = [
+            (RecordingPlannerQuestionDelegate(answer: "yes"), true), (MinimalAgentDelegate(), false)
+        ]
+        for (delegate, canAnswer) in delegates {
+            let context = AgentContext(projectRoot: projectRoot, task: "test")
+            let callbacks = HostCallbackRegistry()
+            callbacks.register("host.runtime.pipeline_input") { _ in
+                .dict(["question_ui_available": .bool(!canAnswer)])
+            }
+            context.hostCallbacks = callbacks
+            let server = HarnHostServer(
+                context: context,
+                environment: MinimalAgentEnvironment(projectRoot: projectRoot),
+                delegate: delegate,
+                pipelineBridge: HarnPipelineBridge(agentDelegate: delegate, startTime: Date())
+            )
+            let delivered = try await server.handleHostInvoke(
+                capability: "runtime", op: "pipeline_input", params: .object([:])
+            )
+            XCTAssertEqual(delivered.objectValue?["question_ui_available"]?.boolValue, canAnswer)
+        }
+    }
+
     /// `emit_plan` is the unified-loop plan-mode terminal tool (#411).
     /// The host capability dispatch should hand the structured plan +
     /// canonical raw text to the delegate's `agentDidEmitPlan(...)` and
@@ -660,73 +687,6 @@ extension HarnHostServerUnifiedDispatchTests {
         XCTAssertEqual(result["body"] as? String, "Inspect the codebase and summarize findings.")
     }
 
-    func testProjectSymbolRankUsesScanResultRelevance() async throws {
-        let projectRoot = makeProjectRoot()
-        let env = MinimalAgentEnvironment(projectRoot: projectRoot)
-        env.scanResult = ScanResult(
-            project: ProjectMetadata(name: "Demo"),
-            folders: [],
-            files: [],
-            symbols: [
-                SymbolRecord(
-                    id: "1",
-                    name: "PaymentValidator",
-                    kind: .structDecl,
-                    filePath: "Sources/Billing/PaymentValidator.swift",
-                    line: 12,
-                    signature: "struct PaymentValidator",
-                    referenceCount: 3,
-                    importanceScore: 8
-                ),
-                SymbolRecord(
-                    id: "2",
-                    name: "SearchIndexer",
-                    kind: .classDecl,
-                    filePath: "Sources/Search/SearchIndexer.swift",
-                    line: 4,
-                    signature: "final class SearchIndexer",
-                    referenceCount: 1,
-                    importanceScore: 2
-                ),
-                SymbolRecord(
-                    id: "3",
-                    name: "PaymentValidatorTests",
-                    kind: .classDecl,
-                    filePath: "Tests/Billing/PaymentValidatorTests.swift",
-                    line: 5,
-                    signature: "final class PaymentValidatorTests",
-                    referenceCount: 0,
-                    importanceScore: 10
-                )
-            ],
-            dependencies: [],
-            repoMap: ""
-        )
-        let del = MinimalAgentDelegate()
-        let ctx = AgentContext(projectRoot: projectRoot, task: "payment validation")
-        ctx.hostCallbacks = HostCallbackRegistry()
-        let bridge = HarnPipelineBridge(agentDelegate: del, startTime: Date())
-        let server = HarnHostServer(context: ctx, environment: env, delegate: del, pipelineBridge: bridge)
-
-        let result = try await server.dispatchHostCall(
-            capability: "project",
-            operation: "symbol_rank",
-            params: [
-                "task": "payment validation",
-                "max_results": 2
-            ]
-        )
-
-        guard let symbols = result as? [[String: Any]] else {
-            return XCTFail("expected ranked symbol array, got \(String(describing: result))")
-        }
-        XCTAssertEqual(symbols.count, 2)
-        XCTAssertEqual(symbols.first?["name"] as? String, "PaymentValidator")
-        XCTAssertEqual(symbols.first?["file_path"] as? String, "Sources/Billing/PaymentValidator.swift")
-        XCTAssertGreaterThan(symbols.first?["score"] as? Double ?? 0, 0)
-        XCTAssertEqual(symbols.first?["matched_keywords"] as? [String], ["payment"])
-    }
-
     func testRetiredAgentContextOperationsAreUnavailable() async throws {
         let server = makeServer()
 
@@ -797,6 +757,8 @@ private final class RecordingPlannerQuestionDelegate: AgentDelegate {
         }
         return answer
     }
+
+    func agentCanAskQuestion() async -> Bool { true }
 }
 
 /// Delegate that records the structured plan it receives via the

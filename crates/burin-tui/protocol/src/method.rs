@@ -64,9 +64,12 @@ pub const HARN_AGENT_EVENT: &str = "_harn/agentEvent";
 /// Harn's vendor-namespaced provider catalog request.
 pub const HARN_PROVIDER_CATALOG: &str = "_harn/providerCatalog";
 
-/// Synthetic in-process frame, like `$/engineExited`: a session's `gh` first
-/// used the host's GitHub login. Burin's own, so it is not in [`ALL`].
+/// Burin's own frame to the terminal app or the app on the other end of a pipe:
+/// a session's `gh` first used the host's GitHub login. It is not in [`ALL`].
 pub const GITHUB_LOGIN_USED: &str = "$/githubLoginUsed";
+/// Burin's own request to an app on the other end of a pipe: show the GitHub
+/// login question and return the chosen option's text, or null.
+pub const GITHUB_LOGIN_QUESTION: &str = "burin/githubLoginQuestion";
 
 /// Every method-name const above, in declaration order. Lets the conformance
 /// test iterate the whole client surface so a newly-added Harn extension cannot

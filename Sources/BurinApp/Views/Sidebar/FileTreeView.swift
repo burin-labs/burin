@@ -130,7 +130,7 @@ struct FileTreeView: View {
             // Header with focused file-tree root and open folder button
             HStack(spacing: 8) {
                 Text(fileSystem.focusedRootDisplayName)
-                    .font(.headline)
+                    .font(.burin(BurinFontSize.subheadline, weight: .bold))
                     .lineLimit(1)
 
                 Spacer()
@@ -283,6 +283,10 @@ struct FileTreeView: View {
         .onReceive(NotificationCenter.default.publisher(for: .fileBlurbSettingsChanged)) { _ in
             blurbSettingsSequence += 1
         }
+        .onChange(of: fileSystem.workspaceTrustLevel) { _, _ in
+            // Model captions start with trust and stop without it.
+            blurbSettingsSequence += 1
+        }
         .task(id: blurbRefreshKey) {
             do {
                 try await Task.sleep(nanoseconds: 250_000_000)
@@ -293,6 +297,8 @@ struct FileTreeView: View {
             let forceVisibleRefresh = recheckSequence != completedVisibleCaptionRecheckSequence
             let root = fileSystem.fileTreeRootPath
             let changeSnapshot = fileSystem.fileTreeChangeSnapshot(for: root)
+            // The cache acts on them from here, also if this task is cancelled.
+            fileSystem.acknowledgeFileTreeChanges(through: changeSnapshot.sequence, paths: changeSnapshot.paths)
             let completed = await blurbCache.refresh(
                 projectRoot: root,
                 visible: viewportRequests,
@@ -301,14 +307,8 @@ struct FileTreeView: View {
                 settingsSequence: blurbSettingsSequence
             )
             guard !Task.isCancelled else { return }
-            if completed {
-                fileSystem.acknowledgeFileTreeChanges(
-                    through: changeSnapshot.sequence,
-                    paths: changeSnapshot.paths
-                )
-                if forceVisibleRefresh {
-                    completedVisibleCaptionRecheckSequence = recheckSequence
-                }
+            if completed, forceVisibleRefresh {
+                completedVisibleCaptionRecheckSequence = recheckSequence
             }
             let interval = await Task.detached(priority: .utility) {
                 FileBlurbSettings.load().rescanIntervalSeconds

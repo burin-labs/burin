@@ -1,0 +1,265 @@
+import { agent_capture_events } from "std/agent/events"
+import { llm_text, llm_tool_call, with_scenario, with_temp_dir } from "std/testing"
+import { reset_bootstrap_cache } from "../../pipelines/lib/context/bootstrap"
+import { feature_flags_reset_freeze } from "../../pipelines/lib/host/feature-flags"
+import { completion_receipt_latest_store_key } from "../../pipelines/lib/runtime/completion-receipt"
+import { run_auto_mode } from "../../pipelines/mode/auto"
+import { unified_loop_project_mocks } from "./unified_loop_test_helpers"
+
+const CHECK = "python3 check.py"
+
+/** One whole run with a scripted model, and the ending a person gets. */
+type Ending = {
+  name: string,
+  replies: list,
+  answer: string,
+  // Nil where the clock decides how many calls fit.
+  model_calls: int?,
+  kind: string,
+  reason: string,
+  receipt: {gate_passed: bool, gate_reason: string, accepted: bool?, failed_check: string}?,
+  input?: dict,
+  spend_limit_usd?: float,
+}
+
+fn edit_to(old: string, next: string) -> dict {
+  return llm_tool_call(
+    "edit",
+    {
+      path: "app.py",
+      action: "exact_patch",
+      old_string: "answer = " + old,
+      new_string: "answer = " + next,
+    },
+    "edit-" + next,
+  )
+}
+
+fn check(id: string) -> dict {
+  return llm_tool_call("verify", {}, id)
+}
+
+fn done() -> dict {
+  return llm_text("<user_response>Finished.</user_response><done>##DONE##</done>")
+}
+
+fn looks(count: int) -> list {
+  let replies = []
+  for index in 0..count {
+    replies = replies + [llm_tool_call("look", {file: "app.py"}, "look-again-" + to_string(index))]
+  }
+  return replies
+}
+
+fn run_to_its_end(harness: Harness, root: string, ending: Ending) -> nil {
+  reset_bootstrap_cache("")
+  feature_flags_reset_freeze()
+  harness.fs.write_text(path_join(root, "app.py"), "answer = 0\n")
+  harness.fs.write_text(
+    path_join(root, "check.py"),
+    "from app import answer\nassert answer == 2, 'wrong answer'\nprint('1 passed')\n",
+  )
+  const session_id = "ending-" + harness.random.uuid_v7()
+  const input = {
+    transcript: {session_id: session_id},
+    task: "Set answer to 2 in app.py. Verify with python3 check.py.",
+    selected_tool_format: "native",
+    verify_command: CHECK,
+  }
+    + (ending.input ?? {})
+  with_scenario(
+    harness,
+    {
+      capabilities: unified_loop_project_mocks(root, input)
+        + [
+          {capability: "runtime", method: "set_result", unregistered_ok: true, result: true},
+          {
+            capability: "runtime",
+            method: "set_completion_receipt",
+            unregistered_ok: true,
+            result: true,
+          },
+        ],
+      llm: [llm_tool_call("look", {file: "app.py"}, "look-first")] + ending.replies,
+    },
+    { _ ->
+      harness.runtime.store_set(completion_receipt_latest_store_key(), nil)
+      if ending.spend_limit_usd != nil {
+        harness.llm.budget(ending.spend_limit_usd)
+      }
+      const captured = agent_capture_events(
+        harness.agent,
+        session_id,
+        fn() { return run_auto_mode(harness) },
+      )
+      const ends = captured.events.filter(
+        { event -> event?.checkpoint?.schema == "harn.agent_terminal.v1" },
+      )
+        .to_list()
+      const receipt = harness.runtime.store_get(completion_receipt_latest_store_key())
+      const seen = {
+        answer: harness.fs.read_text(path_join(root, "app.py")).trim(),
+        model_calls: ending.model_calls == nil ? nil : len(harness.llm.mock_calls()),
+        kind: ends[0]?.checkpoint?.terminal?.kind,
+        reason: ends[0]?.checkpoint?.terminal?.reason,
+        receipt: receipt == nil ? nil : {
+          gate_passed: receipt.gate_passed,
+          gate_reason: receipt.gate_reason,
+          accepted: receipt.stop_decision?.accepted,
+          failed_check: receipt?.failed_check,
+        },
+      }
+      assert_eq(
+        seen,
+        {
+          answer: "answer = " + ending.answer,
+          model_calls: ending.model_calls,
+          kind: ending.kind,
+          reason: ending.reason,
+          receipt: ending.receipt,
+        },
+        "${ending.name}: ${json_stringify(seen)}",
+      )
+    },
+  )
+  feature_flags_reset_freeze()
+  reset_bootstrap_cache("")
+  return nil
+}
+
+pipeline test_a_run_ends_where_the_model_or_a_limit_ends_it(harness: Harness) {
+  const red = {
+    gate_passed: false,
+    gate_reason: "failed_verification",
+    accepted: true,
+    failed_check: CHECK,
+  }
+  const endings: list<Ending> = [
+    {
+      name: "green check, then stop",
+      replies: [edit_to("0", "2"), check("c1"), done(), done()],
+      answer: "2",
+      model_calls: 4,
+      kind: "natural",
+      reason: "sentinel",
+      receipt: {
+        gate_passed: true,
+        gate_reason: "verified_after_write",
+        accepted: true,
+        failed_check: "",
+      },
+    },
+    {
+      name: "red check, then stop",
+      replies: [edit_to("0", "1"), check("c1"), done(), edit_to("1", "2"), done()],
+      answer: "1",
+      model_calls: 4,
+      kind: "natural",
+      reason: "sentinel",
+      receipt: red,
+    },
+    {
+      name: "red check, fixed and green, then stop",
+      replies: [edit_to("0", "1"), check("c1"), edit_to("1", "2"), check("c2"), done(), done()],
+      answer: "2",
+      model_calls: 6,
+      kind: "natural",
+      reason: "sentinel",
+      receipt: {
+        gate_passed: true,
+        gate_reason: "verified_after_write",
+        accepted: true,
+        failed_check: "",
+      },
+    },
+    {
+      name: "no check, then stop",
+      replies: [edit_to("0", "1"), done(), edit_to("1", "2"), done()],
+      answer: "1",
+      model_calls: 3,
+      kind: "natural",
+      reason: "sentinel",
+      receipt: {
+        gate_passed: false,
+        gate_reason: "missing_verification",
+        accepted: true,
+        failed_check: "",
+      },
+    },
+    {
+      name: "two red checks, then stop",
+      replies: [edit_to("0", "1"), check("c1"), edit_to("1", "3"), check("c2"), done(), done()],
+      answer: "3",
+      model_calls: 6,
+      kind: "natural",
+      reason: "sentinel",
+      receipt: red,
+    },
+    {
+      name: "green check, then the step limit",
+      replies: [edit_to("0", "2"), check("c1")] + looks(40),
+      answer: "2",
+      model_calls: 26,
+      kind: "policy_budget",
+      reason: "max_iterations",
+      receipt: nil,
+    },
+    {
+      name: "red check, then the step limit",
+      replies: [edit_to("0", "1"), check("c1")] + looks(40),
+      answer: "1",
+      model_calls: 26,
+      kind: "policy_budget",
+      reason: "max_iterations",
+      receipt: red + {accepted: nil},
+    },
+    {
+      name: "no check, then the step limit",
+      replies: [edit_to("0", "1")] + looks(40),
+      answer: "1",
+      model_calls: 26,
+      kind: "policy_budget",
+      reason: "max_iterations",
+      receipt: nil,
+    },
+    {
+      name: "the time limit",
+      replies: [edit_to("0", "1"), done()],
+      answer: "0",
+      model_calls: nil,
+      kind: "policy_budget",
+      reason: "deadline",
+      receipt: nil,
+      input: {
+        agent_deadline: {
+          schema_version: 1,
+          kind: "burin.agent_deadline.v1",
+          source: "headless_explicit_timeout",
+          outer_timeout_ms: 2,
+          cleanup_reserve_ms: 1,
+          deadline_ms: 1,
+        },
+      },
+    },
+    {
+      name: "the spending limit",
+      replies: [edit_to("0", "1"), done()],
+      answer: "0",
+      model_calls: 0,
+      kind: "policy_budget",
+      reason: "total_budget_usd",
+      receipt: nil,
+      spend_limit_usd: 0.000001,
+    },
+  ]
+  // One project for every case: the first run fixes the folder a process may change.
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      harness.fs.mkdir(path_join(root, ".git"))
+      for ending in endings {
+        run_to_its_end(harness, root, ending)
+      }
+    },
+  )
+}

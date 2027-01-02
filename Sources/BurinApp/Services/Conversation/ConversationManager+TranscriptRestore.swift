@@ -7,7 +7,7 @@ extension ConversationManager {
     func applyCanonicalHydration(_ context: ChatHistoryService.BindingContext) {
         let history = context.history
         guard usesChatHistorySessionGoal, history === chatHistory, history.isFor(projectRoot),
-              history.activeConversationId == context.conversationID else { return }
+              (savedChatID ?? history.activeConversationId) == context.conversationID else { return }
         let restored = history.restoreEntries(for: context.conversationID)
         guard !restored.isEmpty else { return }
         if history.chatsToReadAgain.contains(context.conversationID) {
@@ -50,45 +50,100 @@ extension ConversationManager {
         }
     }
 
-    /// The saved chat this transcript belongs to, for everything that reads or
-    /// writes one. A side chat belongs to none, whatever chat is selected.
-    var savedChatID: UUID? {
-        guard usesChatHistorySessionGoal else { return nil }
-        return savedConversationID ?? chatHistory.activeConversationId
+    /// Shows a new chat with its own row in the list.
+    func startNewChat(title: String = SessionTitleNaming.placeholder) {
+        let chat = usesChatHistorySessionGoal ? chatHistory.createConversation(title: title) : nil
+        clearConversation()
+        savedChatID = chat
+    }
+
+    /// The pane is about to show another chat, or none.
+    func leaveChat() {
+        draftConversationID = UUID()
+        activeSessionGoal = nil
+    }
+
+    /// Asks for something and shows the answer, unless the pane has moved on to
+    /// another chat by then. Everything a pane shows late goes through here.
+    /// `failure` names what could not be saved. That is reported in any case.
+    func answer<Answer>(
+        from ask: @escaping @MainActor () async -> Answer,
+        show: @escaping @MainActor (Answer) -> Void,
+        failure: @escaping @MainActor (Answer) -> String? = { _ in nil }
+    ) {
+        let chat = draftConversationID, saved = savedChatID, history = chatHistory
+        Task { @MainActor [weak self] in
+            let answer = await ask()
+            if chat == self?.draftConversationID { return show(answer) }
+            guard let message = failure(answer) else { return }
+            // A chat deleted meanwhile has nothing left to save, but a deletion can fail.
+            if let saved {
+                for await waiting in history.$waitingDeletions.values where !waiting.contains(where: { $0.covers(saved) }) { break }
+            }
+            let row = saved.flatMap { history.conversation(id: $0) }
+            guard saved == nil || row != nil else { return }
+            NotificationManager.shared.addNotification(.error(message, detail: row?.title))
+        }
     }
 
     /// Lets go of a deleted chat, in the main pane, a side pane or another window.
     /// A running turn stops first: it would write the chat back.
     func followDeletion(_ deletion: ChatHistoryService.Deletion) {
-        let showsSession = deletion.sessionID.map { $0 == representedSessionID } ?? false
-        guard showsSession || savedChatID == deletion.chatID else { return }
+        if deletion.stage == .started {
+            // A goal written after the deletion would bring the chat back.
+            let ids = [deletion.sessionID, deletion.chatID?.uuidString].compactMap { $0 }
+            deletion.goalWrites += Self.sessionGoalWrites
+                .filter { ids.isEmpty || ids.contains($0.key) }.map(\.value)
+        }
+        guard shows(deletion) else { return }
         switch deletion.stage {
         case .started:
             // Commands held for the end of the turn would run on this session.
             deferredSessionGoalCommands = []
-            if isProcessing || admittingTurn { cancelCurrentOperation() }
-        case .finished: clearConversation(sessionIsGone: true)
+            if isProcessing || admittingTurn {
+                if let agentTask { deletion.stoppedTurns.append(agentTask) }
+                cancelCurrentOperation()
+            }
+        case .finished: clearConversation()
         }
     }
+
+    private func shows(_ deletion: ChatHistoryService.Deletion) -> Bool {
+        guard let chat = deletion.chatID else { return true }
+        return savedChatID == chat || deletion.sessionID.map { $0 == representedSessionID } ?? false
+    }
+
+    /// The store still has to delete this chat, and nothing may be written to it.
+    var isBeingDeleted: Bool { chatHistory.waitingDeletions.contains(where: shows) }
 
     /// Give a message a saved chat to land in. Without one, neither the pane's
     /// save nor the runtime's session has a row, and the reply is lost.
     func ensureSavedConversation() {
         let history = chatHistory
         guard usesChatHistorySessionGoal, history.isFor(projectRoot) else { return }
-        if let selected = history.activeConversationId {
-            savedConversationID = savedConversationID ?? selected
-            if history.noteTurnBeganBeforeMessagesArrived(in: savedConversationID ?? selected) {
-                chatToShowWhole = savedConversationID
-            }
-        } else {
-            savedConversationID = history.createConversation()
+        guard let chat = savedChatID else {
+            savedChatID = history.createConversation()
+            return
         }
+        if history.noteTurnBeganBeforeMessagesArrived(in: chat) { chatToShowWhole = chat }
+    }
+
+    /// Typing before the saved chats are listed begins a chat of its own.
+    /// Otherwise the text would end up in whichever chat the list opens.
+    func noteTyping(_ text: String) {
+        let history = chatHistory
+        guard usesChatHistorySessionGoal, history.isFor(projectRoot), history.listState != .loaded,
+              history.activeConversationId == nil, text.trimmedNonEmpty != nil else { return }
+        savedChatID = history.createConversation()
     }
 
     /// Adopt the selected session before asynchronous transcript loading begins.
     func prepareTranscriptRestore(sessionID: String?, conversationID: UUID? = nil) {
-        if let conversationID { savedConversationID = conversationID }
+        // Another window can move the selection, and then nothing cleared the pane.
+        let showsAnotherChat = savedChatID.map { $0 != conversationID ?? $0 } ?? false
+        let leavesSession = representedSessionID.map { $0 != sessionID } ?? false
+        if showsAnotherChat || leavesSession { leaveChat() }
+        if let conversationID { savedChatID = conversationID }
         let sessionChanged = representedSessionID != sessionID
         if representedSessionID != sessionID {
             sessionInputs.reset()

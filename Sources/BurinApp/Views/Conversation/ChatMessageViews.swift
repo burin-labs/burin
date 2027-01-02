@@ -56,11 +56,10 @@ struct AgentProgressView: View {
 
 struct ChatEntryView: View {
     let entry: ChatEntry
-    var branchInfo: (current: Int, total: Int) = (1, 1)
     var projectRoot: String = ""
     var onRollback: ((UUID) -> Void)?
     var onRetry: (() -> Void)?
-    var onSwitchBranch: ((Int) -> Void)?
+    var canRetryUnsent = false
     var onStartSideChat: (() -> Void)?
     var onReplacePendingInject: ((UUID, String) -> Void)?
     var onRevokePendingInject: ((UUID) -> Void)?
@@ -95,6 +94,8 @@ struct ChatEntryView: View {
                         text: entry.displayText ?? entry.text,
                         entryId: entry.id,
                         injectState: entry.injectState,
+                        isUnsent: entry.isUnsent,
+                        onRetryUnsent: canRetryUnsent ? onRetry : nil,
                         canRewind: entry.historyAnchor != nil && entry.callerMessageId != nil,
                         onRollback: onRollback,
                         onStartSideChat: onStartSideChat,
@@ -152,7 +153,7 @@ struct ChatEntryView: View {
                                     NSPasteboard.general.setString(entry.text, forType: .string)
                                 }
                             }
-                        NoticeKeySettingsButton(entry: entry)
+                        NoticeActions(entry: entry)
                     }
                 case .plannerQuestion:
                     PlannerQuestionBubbleView(
@@ -215,58 +216,8 @@ struct ChatEntryView: View {
                     .padding(.leading, BurinSpacing.xl)
                     .padding(.top, BurinSpacing.xxs)
             }
-
-            // Branch navigation — shown for assistant responses with siblings
-            if branchInfo.total > 1 && entry.kind == .assistantText {
-                BranchNavigatorView(
-                    current: branchInfo.current,
-                    total: branchInfo.total,
-                    onSwitch: { onSwitchBranch?($0) }
-                )
-                .padding(.leading, BurinSpacing.xl)
-                .padding(.top, BurinSpacing.xxs)
-            }
         }
         .countingEvaluations(.messageRow)
-    }
-}
-
-// MARK: - Branch Navigator View
-
-struct BranchNavigatorView: View {
-    let current: Int
-    let total: Int
-    var onSwitch: (Int) -> Void
-
-    @State private var isHovering = false
-
-    var body: some View {
-        HStack(spacing: BurinSpacing.xs) {
-                        Button(action: { onSwitch(current - 2) }, label: {
-                Image(systemName: "chevron.left")
-                    .font(.burin(BurinFontSize.micro, weight: .medium))
-            })
-            .buttonStyle(.plain)
-            .plainButtonHover()
-            .disabled(current <= 1)
-            .help(L10n.Chat.previousVariant)
-            .accessibilityLabel(L10n.Chat.previousVariant)
-
-            Text("\(current)/\(total)")
-                .font(AgentTypography.font(10, weight: .medium, minimum: 9))
-
-                        Button(action: { onSwitch(current) }, label: {
-                Image(systemName: "chevron.right")
-                    .font(.burin(BurinFontSize.micro, weight: .medium))
-            })
-            .buttonStyle(.plain)
-            .plainButtonHover()
-            .disabled(current >= total)
-            .help(L10n.Chat.nextVariant)
-            .accessibilityLabel(L10n.Chat.nextVariant)
-        }
-        .foregroundColor(isHovering ? .secondary : .gray.opacity(0.5))
-        .onHover { isHovering = $0 }
     }
 }
 
@@ -318,6 +269,8 @@ struct UserMessageView: View {
     let text: String
     let entryId: UUID
     var injectState: ChatEntryInjectState?
+    var isUnsent = false
+    var onRetryUnsent: (() -> Void)?
     /// Harn's history holds this message, so the conversation can fork before it.
     var canRewind = false
     var onRollback: ((UUID) -> Void)?
@@ -373,7 +326,7 @@ struct UserMessageView: View {
         case .revoked:
             return ", revoked before delivery"
         case .delivered, .none:
-            return ""
+            return isUnsent ? ", \(L10n.Chat.notSent)" : ""
         }
     }
 
@@ -427,6 +380,7 @@ struct UserMessageView: View {
                 }
                 inlineStateBadge
                     .accessibilityHidden(true)
+                if isUnsent { MessageRetryLine(text: L10n.Chat.notSent, onRetry: onRetryUnsent) }
                 if canPreviewTurnRewind {
                     Button(action: { onPreviewTurnRewind?(entryId) }, label: {
                         Image(systemName: "arrow.uturn.backward.circle")

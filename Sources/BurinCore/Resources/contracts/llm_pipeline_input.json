@@ -32,7 +32,7 @@
     },
     "selected_mode": {
       "type": "string",
-      "enum": ["agent", "research", "plan", "ask"]
+      "enum": ["agent", "plan", "ask"]
     },
     "selected_tool_format": {
       "type": "string"
@@ -96,22 +96,6 @@
     "executor_provider": {
       "type": "string"
     },
-    "smart_model": {
-      "type": "string"
-    },
-    "smart_provider": {
-      "type": "string"
-    },
-    "smart_tool_format": {
-      "type": "string"
-    },
-    "smart_reasoning_policy": {
-      "type": "string",
-      "enum": ["auto", "off", "minimal", "low", "medium", "high", "xhigh", "max"]
-    },
-    "smart_thinking": {
-      "type": "boolean"
-    },
     "timeout_seconds": {
       "type": "number"
     },
@@ -131,6 +115,10 @@
     "progress_narration_enabled": {
       "type": "boolean",
       "description": "Whether UI-facing progress narration should be emitted for this turn. Safety stall warnings are independent."
+    },
+    "question_ui_available": {
+      "type": "boolean",
+      "description": "Whether a person can answer a question during this turn. Set by the host. A host that leaves it out is never asked."
     },
     "web_tools_enabled": {
       "type": "boolean",

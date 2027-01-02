@@ -3,6 +3,17 @@
 
 use super::*;
 
+/// No rules and no trusted folders, whatever this computer has saved and
+/// whatever another test points the same names at.
+fn own_user_policy() -> (TempDir, EnvGuard) {
+    let home = TempDir::new().unwrap();
+    let env = burin_tui_util::test_env::permission_policy(
+        &home.path().join("permission-policy.json"),
+        &home.path().join("workspace-trust.json"),
+    );
+    (home, env)
+}
+
 /// bc#6486. The whole defect was that this key was absent: `agent-loop.harn`
 /// only folds `input.approval_policy` into its model policy when it is a dict,
 /// so without it Harn evaluated an empty rule set, every tool took the allow
@@ -13,6 +24,7 @@ use super::*;
 /// layer and the mode overlay ride along.
 #[test]
 fn pipeline_input_projects_the_merged_approval_policy() {
+    let (_home, _env) = own_user_policy();
     let dir = TempDir::new().unwrap();
     let workspace_policy = dir.path().join(".burin/permission-policy.json");
     std::fs::create_dir_all(workspace_policy.parent().unwrap()).unwrap();
@@ -73,6 +85,7 @@ fn pipeline_input_projects_the_merged_approval_policy() {
 /// a dropped HostConfig projection cannot pass vacuously.
 #[test]
 fn explicit_workspace_trust_reaches_the_harn_policy_projection() {
+    let (_home, _env) = own_user_policy();
     let dir = TempDir::new().unwrap();
     let workspace_policy = dir.path().join(".burin/permission-policy.json");
     std::fs::create_dir_all(workspace_policy.parent().unwrap()).unwrap();
@@ -131,6 +144,7 @@ fn explicit_workspace_trust_reaches_the_harn_policy_projection() {
 /// while withholding timestamps and portable approval-memory metadata.
 #[test]
 fn projected_policy_carries_no_persistence_only_rule_fields() {
+    let (_home, _env) = own_user_policy();
     let dir = TempDir::new().unwrap();
     let r = responder(dir.path());
     // `prompt` contributes `mode-prompt-all`, which is sourced
@@ -280,6 +294,7 @@ fn the_unconfined_profile_grants_the_approval_policy_authority_outside_the_works
         host_call(&responder, "runtime.pipeline_input", json!({}))
     }
 
+    let (_home, _env) = own_user_policy();
     let unconfined = projected(true);
     let policy = &unconfined["approval_policy"];
     assert!(
@@ -324,6 +339,7 @@ fn untrusted_rule_action(input: &Value) -> Option<String> {
 
 #[test]
 fn an_interactive_surface_is_asked_to_trust_the_workspace_instead_of_being_refused() {
+    let (_home, _env) = own_user_policy();
     let dir = TempDir::new().unwrap();
     let r = BurinHostResponder::with_config(
         dir.path().to_path_buf(),
@@ -364,6 +380,7 @@ fn an_interactive_surface_is_asked_to_trust_the_workspace_instead_of_being_refus
 
 #[test]
 fn a_headless_surface_keeps_the_untrusted_workspace_refusal() {
+    let (_home, _env) = own_user_policy();
     let dir = TempDir::new().unwrap();
     // The default config is the headless posture: no interactive user.
     let r = responder(dir.path());
@@ -381,6 +398,7 @@ fn a_headless_surface_keeps_the_untrusted_workspace_refusal() {
 /// silently grant an untrusted workspace every mutating call it makes.
 #[test]
 fn an_answer_everything_resolver_does_not_turn_the_refusal_into_a_question() {
+    let (_home, _env) = own_user_policy();
     let dir = TempDir::new().unwrap();
     let r = BurinHostResponder::with_config(
         dir.path().to_path_buf(),
@@ -403,6 +421,7 @@ fn an_answer_everything_resolver_does_not_turn_the_refusal_into_a_question() {
 
 #[test]
 fn invocation_read_roots_reach_live_approval_policy_without_persisting() {
+    let (_home, _env) = own_user_policy();
     let dir = TempDir::new().unwrap();
     let outside = TempDir::new().unwrap();
     let root = burin_tui_permissions::permission_policy::resolve_external_read_root(

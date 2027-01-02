@@ -26,7 +26,7 @@ use super::{
         prompt_history_search_results, transcript_search_results,
         PROMPT_HISTORY_SEARCH_RESULT_LIMIT, TRANSCRIPT_SEARCH_RESULT_LIMIT,
     },
-    review_apply::apply_review_decisions,
+    review_apply::apply_open_review,
 };
 
 // Helpers this dispatcher wires but that no other module reaches.
@@ -86,6 +86,8 @@ pub enum Action {
     /// Carries no payload — the clipboard is read in `apply_action` (only the
     /// app layer reaches the OS clipboard / fs).
     PasteImage,
+    /// Switch to a model that can see the attached image (Ctrl+P).
+    SwitchToImageModel,
     /// Submit the composer buffer as a `session/prompt` or slash command.
     Submit,
     /// Hand the composer buffer to `$VISUAL`/`$EDITOR`.
@@ -136,6 +138,8 @@ pub enum Action {
     ModalUp,
     /// Move the modal/overlay selection down one row.
     ModalDown,
+    /// Move the selection of a full list by one page, down when true.
+    ModalPage(bool),
     /// Move horizontally within a catalog family grid.
     ModelPickerLeft,
     ModelPickerRight,
@@ -287,6 +291,17 @@ pub fn resolve_key(app: &App, resolver: &mut ChordResolver<'_>, key: KeyEvent) -
     // Only react to presses (crossterm also emits Release/Repeat on some
     // platforms).
     if key.kind == KeyEventKind::Release {
+        return Action::Ignore;
+    }
+
+    let stops = key.code == KeyCode::Esc
+        || (key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL));
+    // Plain characters answer no permission card, so a message goes on.
+    let writes = matches!(key.code, KeyCode::Char(_))
+        && key.modifiers.difference(KeyModifiers::SHIFT).is_empty()
+        && !app.composer.text().is_empty()
+        && !app.approval.as_ref().is_some_and(|open| open.is_question());
+    if !stops && !writes && app.approval_ignores_keys() {
         return Action::Ignore;
     }
 
@@ -719,6 +734,7 @@ fn resolve_modal_key(app: &App, resolver: &mut ChordResolver<'_>, key: KeyEvent)
         }
         KeyCode::PageUp if app.approval.is_some() => Action::Scroll(-transcript_page_lines(app)),
         KeyCode::PageDown if app.approval.is_some() => Action::Scroll(transcript_page_lines(app)),
+        KeyCode::PageUp | KeyCode::PageDown => Action::ModalPage(key.code == KeyCode::PageDown),
         KeyCode::Tab
             if app
                 .approval
@@ -852,6 +868,9 @@ fn raw_key_to_action(app: &App, key: KeyEvent) -> Action {
     match key.code {
         KeyCode::Char(c) if alt && matches!(c, '1' | '2' | '3') => {
             Action::AcceptFollowUp((c as usize) - ('1' as usize))
+        }
+        KeyCode::Char('p') if ctrl && image::images_need_another_model(app) => {
+            Action::SwitchToImageModel
         }
         // Shift/Alt+Enter inserts a newline (multiline composer); a bare Enter
         // submits. Mirrors the TS prompt-input's soft-newline affordance.
@@ -993,9 +1012,10 @@ pub fn apply_action(
         }
         Action::PasteImage => {
             app.refresh_selected_model_image_support(transport);
-            image::attach_clipboard_image(app);
+            image::attach_clipboard_image(app, transport);
             refresh_composer_menu(app);
         }
+        Action::SwitchToImageModel => image::switch_to_image_model(app, transport),
         Action::PastePrivateInput => {
             if app.pending_credential_entry.is_some() {
                 match arboard::Clipboard::new().and_then(|mut clipboard| clipboard.get_text()) {
@@ -1154,14 +1174,14 @@ pub fn apply_action(
         }
         Action::ModalDown => {
             if let Some(pending) = app.approval.as_mut() {
-                let count = pending.request.options.len();
-                pending.state.move_down(count);
+                pending.state.move_down(pending.request.options.len());
             } else if let Some(picker) = app.model_picker.as_mut() {
                 picker.move_down();
             } else if let Some(picker) = app.picker.as_mut() {
                 picker.move_down();
             }
         }
+        Action::ModalPage(down) => modal::page_list(app, down),
         Action::ModelPickerLeft => {
             if let Some(picker) = app.model_picker.as_mut() {
                 if picker.selected_column() == 0 {
@@ -1251,12 +1271,7 @@ pub fn apply_action(
                 if on { "on" } else { "off" }
             )));
         }
-        Action::ReviewApply => {
-            let mode = app.fs_apply_mode;
-            let notice =
-                apply_review_decisions(app, transport, mode).map_err(anyhow::Error::msg)?;
-            app.set_ui_notice(Some(notice));
-        }
+        Action::ReviewApply => apply_open_review(app, transport),
         // ---- Settings overlay -----------------------------------------------
         Action::SettingsMove(delta) => app.overlay_data.settings.move_cursor(delta),
         Action::SettingsAdjust(delta) => apply_settings_adjust(app, delta),

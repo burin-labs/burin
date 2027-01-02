@@ -1,4 +1,5 @@
 [
+  " `{command}` still fails.",
   " {count} tool calls could not be read, so they never ran.",
   " {count} tool calls failed on the machinery around the agent (the host bridge, an MCP server, the network, or timeouts) rather than on its own work.",
   " {count} tool calls ran and returned errors.",

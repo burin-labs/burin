@@ -36,7 +36,7 @@ Commands:
   gui                     Emit a GUI handoff link for the current project/session context
   keys                    Manage provider credentials
   import                  Import compatible agent config / skills from another tool
-  import-pack             Import and run a trusted local .harnpack bundle
+  import-pack             Import a trusted local .harnpack bundle
   learn                   Manage learned skill proposals
   memory                  See and change what Burin learned about this project
   librarian               Manage prompt-librarian candidates
@@ -47,7 +47,6 @@ Commands:
   plan-review             Review an editable markdown plan with the cross-family reviewer
   pr-monitor              Monitor pull request health
   triage                  Render a PR/issue triage feed report
-  repo-hud                Preview Project HUD context lines and fact diagnostics
   repl                    Run REPL-compatible commands
   sandbox                 Run commands inside the agent's sandbox and report what they can reach
   scan                    Scan the project workspace (drives the in-process harn engine)
@@ -103,7 +102,7 @@ Options:
 | [`gui`](#gui) | implemented | Emit a Burin Code GUI handoff link. |
 | [`keys`](#keys) | implemented | Manage provider credentials. |
 | [`import`](#import) | harn-delegated | Import compatible agent config and skills from another tool. |
-| [`import-pack`](#import-pack) | implemented | Import and run a trusted local .harnpack bundle. |
+| [`import-pack`](#import-pack) | implemented | Import a trusted local .harnpack bundle. |
 | [`learn`](#learn) | harn-delegated | Manage learned skill proposals. |
 | [`librarian`](#librarian) | harn-delegated | Manage prompt-librarian candidates. |
 | [`memory`](#memory) | harn-delegated | See and change what Burin learned about this project. |
@@ -114,7 +113,6 @@ Options:
 | [`plan-review`](#plan-review) | harn-delegated | Review an editable markdown plan. |
 | [`pr-monitor`](#pr-monitor) | harn-delegated | Monitor pull request health. |
 | [`triage`](#triage) | implemented | Render a PR/issue triage feed report. |
-| [`repo-hud`](#repo-hud) | harn-delegated | Preview Project HUD context lines and fact diagnostics. |
 | [`repl`](#repl) | harn-delegated | Run REPL-compatible commands. |
 | [`sandbox`](#sandbox) | engine-driven | Run commands inside the agent's sandbox and report what they can reach. |
 | [`scan`](#scan) | engine-driven | Scan the project workspace. |
@@ -379,15 +377,6 @@ Options:
 
       --no-web
           Disable web tools
-
-      --smart-model <SMART_MODEL>
-          Smart-escalation target model id/alias. When the cheap->frontier verification-escalation ladder is active for the run (`--flag agent.stop_policy=escalate_single` or `BURIN_SMART_ESCALATION`), the loop switches to this model after repeated failed verifications. Absent, the Harn pipeline derives the target from the provider catalog (the next-stronger keyed model; lib/runtime/smart-escalation.harn). Also settable via `BURIN_SMART_MODEL`
-
-      --smart-provider <SMART_PROVIDER>
-          Provider for `--smart-model` (when the model id is ambiguous across providers). Also settable via `BURIN_SMART_PROVIDER`
-
-      --smart-tool-format <SMART_TOOL_FORMAT>
-          Harn tool-call format for the smart-escalation target. Absent, it is taken from the catalog. Also settable via `BURIN_SMART_TOOL_FORMAT`
 
       --thinking
           Enable extended thinking
@@ -1026,7 +1015,7 @@ Options:
 ### `import-pack`
 
 ```text
-Positional: the `.harnpack` bundle path (local only; URLs are refused). Flags: `--allow-unsigned`, `--remember-unsigned` (mutually exclusive), `--trigger-id <id>`, `--event-id <id>`. Validates, trusts, and then actually runs the bundle's workflow, so its network and tool effects are the pack's. Writes a receipt under `.burin/receipts/`; `--remember-unsigned` also records trust in `~/.burin/harnpack-trust.json`. Unsigned packs are refused without one of the two trust flags.
+Positional: the `.harnpack` bundle path (local only; URLs are refused). Flags: `--allow-unsigned`, `--remember-unsigned` (mutually exclusive), `--trigger-id <id>`, `--event-id <id>`. Checks the bundle and its trust, but does not run its steps. Writes a receipt under `.burin/receipts/`; `--remember-unsigned` also records trust in `~/.burin/harnpack-trust.json`. Unsigned packs are refused without one of the two trust flags.
 
 Usage: burin headless import-pack [OPTIONS] <PATH>
 
@@ -1503,54 +1492,6 @@ Options:
           Print help
 ```
 
-### `repo-hud`
-
-```text
-Positionals are directories, defaulting to `.`. Note that a bare directory is consumed as the action verb, so use `repo-hud preview <dir>` to scope it. Flags: `--level <off|deterministic|stored_facts|path_scoped>`, `--entry-limit <n>` (default 8), `--line-budget <n>` (default 220). Shows exactly the Project HUD block that would be injected into the model's context, its token cost, and how fresh each fact is. Read-only.
-
-Usage: burin headless repo-hud [OPTIONS] [ACTION] [DIRECTORY]
-
-Arguments:
-  [ACTION]
-          Action to perform
-
-          [default: preview]
-          [possible values: preview]
-
-  [DIRECTORY]
-          Directory to inspect (defaults to the project root)
-
-Options:
-      --level <LEVEL>
-          Fact-detail level
-
-          [possible values: off, deterministic, stored_facts, path_scoped]
-
-  -p, --project <PROJECT>
-          Project root (defaults to CWD). Mirrors the TS `--project/-p` global
-
-      --entry-limit <ENTRY_LIMIT>
-          Maximum number of facts to include
-
-      --print-json
-          Emit compact single-line JSON instead of pretty-printed JSON
-
-      --line-budget <LINE_BUDGET>
-          Maximum rendered line budget
-
-      --trust-workspace
-          Acknowledge that this non-interactive invocation may execute workspace code and configuration. Default-off; no trust-ledger decision persists
-
-      --workspace-as-data
-          Read the workspace as data only, for a checkout you do not own. Refuses command, network, desktop-control and edit tools by policy, and loads no configuration from the workspace: no MCP servers, skills, permission policy, provider catalog or endpoints, `.env`, or `harn` binary
-
-      --ignore-workspace-config
-          Load no configuration from the workspace, while a trusted run may still execute its commands: no MCP servers, skills, permission policy, provider catalog or endpoints, `.env`, or `harn` binary come from it. For a checkout you run but do not let steer this process, such as a pull request reviewed while a model key is in the environment
-
-  -h, --help
-          Print help (see a summary with '-h')
-```
-
 ### `repl`
 
 ```text
@@ -1762,23 +1703,26 @@ Options:
   -y, --yes
           Confirm a destructive action (`clear`) without a prompt
 
-  -o, --out <OUT>
-          Output bundle path (`export`/`import`)
+      --keep <SESSION_ID>
+          Session to keep however old it is (`sweep` only). Repeat for more
 
       --print-json
           Emit compact single-line JSON instead of pretty-printed JSON
 
-      --mode <MODE>
-          Export mode: sanitized | local | replay-only
+  -o, --out <OUT>
+          Output bundle path (`export`/`import`)
 
       --trust-workspace
           Acknowledge that this non-interactive invocation may execute workspace code and configuration. Default-off; no trust-ledger decision persists
 
-      --events-db <PATH>
-          SQLite event log included in `report`, or in the report reviewed by `review`
+      --mode <MODE>
+          Export mode: sanitized | local | replay-only
 
       --workspace-as-data
           Read the workspace as data only, for a checkout you do not own. Refuses command, network, desktop-control and edit tools by policy, and loads no configuration from the workspace: no MCP servers, skills, permission policy, provider catalog or endpoints, `.env`, or `harn` binary
+
+      --events-db <PATH>
+          SQLite event log included in `report`, or in the report reviewed by `review`
 
       --ignore-workspace-config
           Load no configuration from the workspace, while a trusted run may still execute its commands: no MCP servers, skills, permission policy, provider catalog or endpoints, `.env`, or `harn` binary come from it. For a checkout you run but do not let steer this process, such as a pull request reviewed while a model key is in the environment
@@ -1966,8 +1910,8 @@ Options:
 
 | Code | Meaning |
 | ---: | --- |
-| `0` | The command succeeded; for `agent`, the task completed. |
-| `1` | The command failed, or the agent stopped before completing the task. Read the JSON `terminal` record to tell a policy stop from a failure. |
+| `0` | The command succeeded; for `agent`, it ended normally and its checks did not refuse the work. A run that a limit stopped also exits `0` if its checks had already passed. A run that changed no files and only reports a failing check also exits `0`. Exit `0` does not say the goal was met. The JSON `goal_outcome` stays `unknown` unless a run declares requirements, which no Burin mode does. Read `completed`, and the check results in `completion_receipt`. |
+| `1` | The command failed, or the agent stopped before completing the task. A run that changed files exits `1` while a check still fails. Read the JSON `terminal` record to tell a policy stop from a failure. |
 | `2` | The arguments were invalid; nothing ran. |
 | `70` | The agent ran but produced no final response. |
 | `129` | The launching terminal hung up (`SIGHUP`). |

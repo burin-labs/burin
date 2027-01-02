@@ -42,7 +42,6 @@ final class InvalidationCascadeTests: XCTestCase {
         let digestPath = (digestDir as NSString).appendingPathComponent("source-src.md")
         try "# Working in src\n".write(toFile: digestPath, atomically: true, encoding: .utf8)
         try ContextDigestManifest(
-            metadataGeneratedAt: Date(),
             enrichmentContractVersion: DirectoryMetadataStore.currentEnrichmentContractVersion,
             files: ["source-src.md"]
         ).save(projectRoot: root)

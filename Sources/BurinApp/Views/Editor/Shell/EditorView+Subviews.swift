@@ -6,10 +6,10 @@
 import SwiftUI
 import LSPClient
 import BurinCore
+import BurinServices
 import CanvasCore
 
 struct EditorView: View {
-    var initialProjectPath: String?
     var launchOptions: FirstRunLaunchOptions
 
     /// Held, not observed: see `EditorServices`.
@@ -39,6 +39,9 @@ struct EditorView: View {
     @State var pendingAddRootRequest: WorkspaceRootMountRequest?
     @State var pendingReanchorRequest: WorkspaceReanchorRequest?
     @State var tabBarOverflows = false
+    /// Whether the run menu gives its "No configuration" text up for the tabs.
+    @State var isRunMenuCompact = false
+    @State var runMenuTextWidth: CGFloat = 0
     @State var projectLandingSuggestions: [String] = []
     /// True while a project open is still running its off-actor scans, so the
     /// landing screen can say so instead of the window looking hung (bc#6610).
@@ -55,18 +58,14 @@ struct EditorView: View {
     // Unsaved changes confirmation for tab close
     @State var activeEditorAlert: EditorAlert?
     @State var tabCloseRequest: TabCloseRequest?
-    @State var showFirstSavePrompt = false
-    @State var firstSaveDraftPath: String?
-    @State var firstSaveFileName: String = ""
-    @State var firstSaveShouldCloseAfter = false
 
     // Crash recovery
-    @State var showRecoveryPrompt = false
     @State var recoverableFiles: [RecoverableFile] = []
 
     // Directory metadata enrichment
     @State var enrichmentEstimate: DirectoryMetadataEnricher.CostEstimate?
     @State var enrichmentReadinessStatus: ProjectContextReadinessStatus = .hidden
+    @State var enrichmentCheckTask: Task<Void, Never>?
     @State var isEnriching = false
     @State var enrichmentPhase: String = "Analyzing conventions..."
 
@@ -79,6 +78,7 @@ struct EditorView: View {
     @State var showLLMPanel: Bool = EditorView.initialLayout.showLLMPanel
     @State var showMarkdownPreview = false
     @State var ambientAdvisorQuietRefreshTask: Task<Void, Never>?
+    @State var ambientAdvisorRefreshTask: Task<Void, Never>?
     @State var showNotifications = false
     @State var showGitCommit = false
     @State var showDiffView = false
@@ -104,8 +104,6 @@ struct EditorView: View {
     /// built artifact path (Rust/Go/C/C++/Swift).
     @State var pendingLaunchEditorConfig: DAPLanguageConfig?
     @State var showPRPanel = false
-    @State var selectedPR: GitHubPR?
-    @StateObject var gitHubService = GitHubService.shared
     @State var mergeConflictSessions: [String: MergeConflictSession] = [:]
 
     // Multibuffer state
@@ -154,14 +152,12 @@ struct EditorView: View {
     var colors: ThemeColors { themeManager.colors }
 
     init(
-        initialProjectPath: String? = nil,
         launchOptions: FirstRunLaunchOptions = .current,
         services: @autoclosure @escaping () -> EditorServices = EditorServices(),
         fileSystem: @autoclosure @escaping () -> FileSystemModel = FileSystemModel()
     ) {
         self._services = StateObject(wrappedValue: services())
         self._fileSystem = StateObject(wrappedValue: fileSystem())
-        self.initialProjectPath = initialProjectPath
         self.launchOptions = launchOptions
         let shouldShowFirstRunWizard = launchOptions.demoRequested
             || launchOptions.welcomesNewUsers && FirstRunWizardStore.standard.shouldPresentOnLaunch
@@ -208,7 +204,10 @@ struct EditorView: View {
             if alert == .saveChanges {
                 Button(L10n.Dialog.save) {
                     if let closingPath {
-                        Task { await saveDocument(at: closingPath, closeAfterSave: true) }
+                        // Once this alert is gone, because a save panel may open.
+                        RunLoop.main.perform {
+                            MainActor.assumeIsolated { saveDocument(at: closingPath, closeAfterSave: true) }
+                        }
                     }
                 }
                 Button(L10n.Dialog.dontSave, role: .destructive, action: discardTabAndContinue)
@@ -235,6 +234,7 @@ struct EditorView: View {
                 Text("Burin can analyze \(dirDesc) to learn your project's conventions, patterns, and file templates.\n\nEstimated usage: ~\(total) tokens ($\(String(format: "%.3f", cost)))")
             }
         }
+        .environment(\.projectWindowServices, services)
     }
 
     private var editorModeContainer: some View {
@@ -250,15 +250,26 @@ struct EditorView: View {
             documents: openDocuments,
             buttonSpace: services.windowButtonSpace,
             conversation: conversation,
-            didMove: { [weak services] window in services?.window = window }
+            didMove: { [weak services, weak fileSystem] in
+                services?.fileSystem = fileSystem
+                services?.window = $0
+            },
+            mayClose: { [weak services] in services?.mayCloseWindow() ?? true },
+            willClose: { [weak services] in services?.windowWillClose() }
         ))
+        .onAppear {
+            fileSystem.mayLeaveProject = { [weak services = self.services] in
+                services?.mayLeaveProject(keepsReply: $0) ?? true
+            }
+        }
+        .onReceive(openDocuments.renames) { followRename(from: $0.from, to: $0.to) }
         .onReceive(NotificationCenter.default.publisher(for: .settingsDidClose)) { _ in
             checkEnrichmentNeeded()
         }
         .onReceive(NotificationCenter.default.publisher(for: .layoutPreferenceDidSave)) { _ in
             adoptPanePositions()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .showAbout)) { _ in
+        .onWindowCommand(.showAbout) { _ in
             showAbout = true
         }
     }
@@ -281,24 +292,80 @@ struct EditorView: View {
         }
     }
 
-    private var editorContentWithZoomCommands: some View {
+    /// What opens projects and keeps work, in the editor and in agent mode.
+    private var editorContentWithProjectCommands: some View {
         editorModeContainer
-        .onReceive(NotificationCenter.default.publisher(for: .zoomIn)) { _ in
-            themeManager.adjustAllFontScales(by: 1)
+        .preferredColorScheme(themeManager.activeScheme.swiftUIColorScheme)
+        .onWindowCommand(.openFolder) { _ in
+            fileSystem.openFolderDialog()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .zoomOut)) { _ in
-            themeManager.adjustAllFontScales(by: -1)
+        .onWindowCommand(.openRecentProject) { notification in
+            if let path = notification.userInfo?["path"] as? String {
+                fileSystem.openFolder(at: path)
+            }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .zoomReset)) { _ in
-            themeManager.resetAllFontScales()
+        .onWindowCommand(.newProject) { _ in
+            showNewProjectWizard = true
         }
-        .onReceive(NotificationCenter.default.publisher(for: .openRepoWithHandoff)) { _ in
+        .sheet(isPresented: $showNewProjectWizard) {
+            NewProjectWizardView(colors: colors) { projectPath in
+                fileSystem.openFolder(at: projectPath)
+            }
+        }
+        .sheet(isPresented: $showAbout) { AboutView() }
+        // Captured here: read only inside the sheet, the list was still empty
+        // when the sheet came up, and there was nothing to restore.
+        .sheet(isPresented: Binding { !recoverableFiles.isEmpty } set: { if !$0 { recoverableFiles = [] } }) { [recoverableFiles] in
+            RecoveryPromptView(
+                files: recoverableFiles,
+                warning: { $0.warning(openDocuments: OpenDocuments.everywhere) },
+                onRestore: {
+                    // Agent mode has no tabs to show them in.
+                    if isAgentMode { disableAgentMode() }
+                    restoreRecoveredFiles($0, of: recoverableFiles)
+                },
+                onDiscard: { CrashCopies.shared.discard(recoverableFiles) }
+            )
+        }
+        // Also when another window on this project has answered.
+        .onReceive(CrashCopies.shared.answered) { answered in
+            recoverableFiles.removeAll { answered.contains($0.copy) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .workspaceTrustGranted)) { note in
+            // A turn's trust card was answered Trust; the window follows.
+            guard let root = note.object as? String, root == fileSystem.rootPath else { return }
+            fileSystem.trustCurrentWorkspace()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+            // Save conversation state on app quit
+            if let id = conversation.savedChatID {
+                conversation.chatHistory.flushPendingSave()
+                let children = SubagentCheckpointBuilder.checkpointChildren(
+                    trace: conversation.runtimeState.pipelineTrace,
+                    transcriptStore: conversation.transcriptStore,
+                    existing: conversation.chatHistory.conversation(id: id)?.children
+                )
+                conversation.chatHistory.saveEntriesImmediately(
+                    conversation.entries,
+                    for: id,
+                    tokenCount: conversation.runtimeState.estimatedTokensUsed,
+                    lastRunRecordPath: conversation.runtimeState.pipelineTrace?.runRecord?.absolutePath,
+                    children: children
+                )
+            }
+        }
+    }
+
+    private var editorContentWithHandoffCommand: some View {
+        editorContentWithProjectCommands
+        .onWindowCommand(.openRepoWithHandoff) { _ in
             handleOpenHandoffCommandSelection()
         }
     }
 
     private var editorContentWithLayoutPersistence: some View {
-        editorContentWithZoomCommands
+        editorContentWithHandoffCommand
+        .environment(\.codeDestination, services.codeDestination)
         // Once per drag, after it settles: saving updates window state.
         .onReceive(paneSizes.objectWillChange.debounce(for: .milliseconds(300), scheduler: DispatchQueue.main)) { _ in
             saveLayoutDimensions()
@@ -306,11 +373,6 @@ struct EditorView: View {
         .onChange(of: showFileSidebar) { saveLayoutDimensions() }
         .onChange(of: showTerminal) { saveLayoutDimensions() }
         .onChange(of: showLLMPanel) { saveLayoutDimensions() }
-        .onChange(of: projectSidebarTab) { _, newValue in
-            if newValue != .files {
-                paneSizes.fileTree = max(paneSizes.fileTree, 420)
-            }
-        }
         .onChange(of: selectedFilePath) { oldPath, newPath in
             handleSelectedFileSelectionChange(from: oldPath, to: newPath)
         }

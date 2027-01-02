@@ -30,6 +30,13 @@ final class EditorViewportTests: XCTestCase {
         source = nil
     }
 
+    /// With its own version of this method a text view gets AppKit's old caret,
+    /// which draws the text below it again on every blink.
+    func testTheSystemDrawsTheCaret() {
+        let draw = #selector(NSTextView.drawInsertionPoint(in:color:turnedOn:))
+        XCTAssertEqual(NativeEditorTextView.instanceMethod(for: draw), NSTextView.instanceMethod(for: draw))
+    }
+
     func testResizingKeepsTheReadersPlaceWhenTheCaretIsElsewhere() throws {
         let scrollView = try XCTUnwrap(textView.enclosingScrollView)
         textView.setSelectedRange(NSRange(location: (textView.string as NSString).length, length: 0))
@@ -46,6 +53,25 @@ final class EditorViewportTests: XCTestCase {
             XCTAssertEqual(try firstVisibleCharacter(), topLine, "at width \(width)")
         }
         XCTAssertGreaterThan(scrollView.contentView.bounds.origin.y, 2000, "the lines never wrapped")
+    }
+
+    /// Wider line numbers leave the text less room, so zooming wraps it again.
+    func testZoomScalesTheLineNumbersAndKeepsTheReadersPlace() throws {
+        let gutter = try XCTUnwrap(textView.superview?.subviews.lazy.compactMap { $0 as? GutterView }.first)
+        try XCTUnwrap(textView.enclosingScrollView).contentView.scroll(to: NSPoint(x: 0, y: 9000))
+        settle()
+        let topLine = try lineNumber(at: firstVisibleCharacter())
+        let clipView = try XCTUnwrap(textView.enclosingScrollView).contentView
+        for (factor, width) in [(0.8, 600), (1.4, 500), (1.6, 700), (1, 600)] {
+            source.fontSize = 13 * factor
+            window.setContentSize(NSSize(width: width, height: 400))
+            settle()
+            XCTAssertEqual(gutter.regularLineNumberFont.pointSize, 10 * factor, accuracy: 0.01)
+            XCTAssertEqual(gutter.frame.width, 62 * factor, accuracy: 0.5)
+            XCTAssertEqual(textView.frame.minX, gutter.frame.maxX)
+            XCTAssertEqual(textView.frame.maxX, clipView.bounds.width, "The text wraps at an old width.")
+            XCTAssertEqual(try lineNumber(at: firstVisibleCharacter()), topLine, "at \(factor)")
+        }
     }
 
     /// An agent or another program rewrites the open file. The new text has no
@@ -101,6 +127,7 @@ final class EditorViewportTests: XCTestCase {
 
     private final class Source: ObservableObject {
         @Published var textColor = NSColor.black
+        @Published var fontSize: CGFloat = 13
         @Published var text = (1...4000).map { "line \($0) with enough words after it to wrap once" }.joined(separator: "\n")
     }
 
@@ -110,7 +137,7 @@ final class EditorViewportTests: XCTestCase {
         var body: some View {
             NativeCodeEditorView(
                 text: $source.text,
-                font: .monospacedSystemFont(ofSize: 13, weight: .regular),
+                font: .monospacedSystemFont(ofSize: source.fontSize, weight: .regular),
                 textColor: source.textColor,
                 backgroundColor: .textBackgroundColor,
                 language: "txt",

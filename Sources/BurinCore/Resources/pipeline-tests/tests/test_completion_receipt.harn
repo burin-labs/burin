@@ -33,7 +33,7 @@ import {
   record_completion_receipt_contract,
   record_settled_completion_receipt,
 } from "../../pipelines/lib/runtime/completion-receipt"
-import { task_completion_requirement_contract } from "../../pipelines/lib/runtime/task-requirements"
+import { acceptance_contract } from "./acceptance_contract_fixture"
 
 const PACKET_ONE_VERIFY: string =
   "./scripts/harnw test scripts/tests/test_run_eval_early_abort_harn.harn"
@@ -79,13 +79,13 @@ fn gate_state(verifier_passed: bool, last_command: string, any_verification: boo
     persistent_parse_failure_streak: 0,
     persistent_parse_failure_path: "",
     persistent_parse_failure_diagnostic_count: 0,
-    verify_streak_source: "model_verify",
+    failed_check: "",
     running_declared_verifier_handle: "",
   }
 }
 
 pipeline test_unrelated_semantic_rows_do_not_close_from_one_green_command() {
-  const contract = task_completion_requirement_contract(packet_one_items(), PACKET_ONE_VERIFY)
+  const contract = acceptance_contract(packet_one_items(), true)
   const rows = completion_receipt_rows(
     contract,
     PACKET_ONE_VERIFY,
@@ -103,7 +103,7 @@ pipeline test_unrelated_semantic_rows_do_not_close_from_one_green_command() {
 }
 
 pipeline test_a_red_verifier_does_not_measure_unrelated_semantic_rows() {
-  const contract = task_completion_requirement_contract(packet_one_items(), PACKET_ONE_VERIFY)
+  const contract = acceptance_contract(packet_one_items(), true)
   const rows = completion_receipt_rows(contract, PACKET_ONE_VERIFY, gate_state(false, ""))
   assert_eq(len(rows), 3)
   for row in rows {
@@ -117,7 +117,7 @@ pipeline test_a_prose_row_reports_not_measured_rather_than_closed() {
   // row accepts the assistant's own output, and there is no deterministic
   // signal to read. `met` must be nil — NOT MEASURED. Defaulting it either way
   // is the absence-reads-as-a-verdict failure this receipt exists to end.
-  const contract = task_completion_requirement_contract(packet_one_items())
+  const contract = acceptance_contract(packet_one_items(), false)
   const rows = completion_receipt_rows(contract, "", gate_state(false, ""))
   assert_eq(len(rows), 3)
   for row in rows {
@@ -141,9 +141,9 @@ pipeline test_the_receipt_reports_the_command_that_actually_ran() {
   // The agent satisfied the declaration with a superset command. Naming only
   // the declared string would send a reader looking for a run that never
   // happened under it.
-  const contract = task_completion_requirement_contract(
+  const contract = acceptance_contract(
     [{id: "verify", text: "Run the declared verifier.", source: "verify_command"}],
-    PACKET_ONE_VERIFY,
+    true,
   )
   const rows = completion_receipt_rows(
     contract,
@@ -164,6 +164,15 @@ pipeline test_the_terminal_cause_is_classified_not_scanned() {
   assert_eq(completion_receipt_terminal_cause("agent_timeout", nil, false), "timeout")
   assert_eq(completion_receipt_terminal_cause("tool_calls", {kind: "timeout"}, false), "timeout")
   assert_eq(completion_receipt_terminal_cause("end_turn", nil, true), "model_done")
+}
+
+pipeline test_a_spent_limit_does_not_become_a_voluntary_finish() {
+  for reason in ["llm_tokens", "total_budget_usd"] {
+    assert_eq(
+      completion_receipt_terminal_cause(reason, {kind: "policy_budget"}, true),
+      "budget_exhausted_stop",
+    )
+  }
 }
 
 pipeline test_typed_policy_stop_does_not_become_a_voluntary_finish() {
@@ -196,7 +205,7 @@ pipeline test_a_verifier_that_never_ran_is_not_a_verifier_that_went_red() {
   // pinned runtime and the sandbox denied the fetch. `declared_verifier_passed`
   // is false in both worlds, so every reader called them failing runs and went
   // looking for the red output. There is none to find.
-  const contract = task_completion_requirement_contract(packet_one_items(), PACKET_ONE_VERIFY)
+  const contract = acceptance_contract(packet_one_items(), true)
   const blocked = build_completion_receipt(
     "s-blocked",
     false,
@@ -525,7 +534,7 @@ pipeline test_no_ledger_and_an_empty_ledger_do_not_read_the_same() {
   assert_eq(empty.ledger_declared, true)
   // The negative control: a real ledger still reports itself declared, so the
   // flag is not just "the row list is empty" spelled twice.
-  const contract = task_completion_requirement_contract(packet_one_items(), PACKET_ONE_VERIFY)
+  const contract = acceptance_contract(packet_one_items(), true)
   const real = build_completion_receipt(
     "s-real",
     true,
@@ -539,7 +548,7 @@ pipeline test_no_ledger_and_an_empty_ledger_do_not_read_the_same() {
 }
 
 pipeline test_an_imposed_terminal_is_marked_at_the_reporting_seam() {
-  const contract = task_completion_requirement_contract(packet_one_items(), PACKET_ONE_VERIFY)
+  const contract = acceptance_contract(packet_one_items(), true)
   const base = build_completion_receipt(
     "s1",
     false,
@@ -571,7 +580,7 @@ pipeline test_completion_receipt_contract_for_session_round_trips(harness: Harne
   // The contract the judge policy stored must come back byte-for-byte, because
   // the receipt's whole claim is that it describes the ledger the gate APPLIED
   // rather than one rebuilt later against a transcript that has moved on.
-  const contract = task_completion_requirement_contract(packet_one_items(), PACKET_ONE_VERIFY)
+  const contract = acceptance_contract(packet_one_items(), true)
   record_completion_receipt_contract(harness.runtime, "sess-round-trip", contract)
   const read_back = completion_receipt_contract_for_session(harness.runtime, "sess-round-trip")
   assert_eq(read_back, contract)
@@ -585,7 +594,7 @@ pipeline test_the_receipt_terminal_field_carries_harns_record_verbatim(harness: 
   // `terminal` is Harn's typed checkpoint, carried through untouched. Burin
   // must not mirror its shape: a parallel copy would drop whatever field Harn
   // adds next, the first time Burin re-encoded the receipt.
-  const contract = task_completion_requirement_contract(packet_one_items(), PACKET_ONE_VERIFY)
+  const contract = acceptance_contract(packet_one_items(), true)
   const base = build_completion_receipt(
     "s-term",
     true,
@@ -625,7 +634,7 @@ pipeline test_the_receipt_is_findable_when_the_session_id_moved(harness: Harness
   // own session id. Keyed only by session, the receipt was written under one id
   // and looked for under another, and read as ABSENT on a run that had produced
   // one. That is this module manufacturing the exact answer it exists to stop.
-  const contract = task_completion_requirement_contract(packet_one_items(), PACKET_ONE_VERIFY)
+  const contract = acceptance_contract(packet_one_items(), true)
   const receipt = build_completion_receipt(
     "per-turn-uuid-nobody-else-knows",
     true,
@@ -646,7 +655,7 @@ pipeline test_the_receipt_is_findable_when_the_session_id_moved(harness: Harness
 
 /** A receipt the gate wrote in loop `gate_id` for run `owner`. */
 fn gate_receipt(gate_id: string, owner: string, passed: bool) -> CompletionReceipt {
-  const contract = task_completion_requirement_contract(packet_one_items(), PACKET_ONE_VERIFY)
+  const contract = acceptance_contract(packet_one_items(), true)
   return build_completion_receipt(
     gate_id,
     passed,

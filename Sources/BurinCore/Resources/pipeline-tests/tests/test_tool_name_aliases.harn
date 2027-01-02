@@ -561,13 +561,7 @@ pipeline test_recursive_shell_listing_served_as_run_stdout(harness: Harness) {
           harness.fs.write_text(path_join(dir, "src/inner/util.rs"), "pub fn util() {}\n")
           const caller = burin_tool_caller(
             harness,
-            {
-              audit_sink: nil,
-              telemetry_sink: nil,
-              redactor: nil,
-              required_reason: nil,
-              summary_renderer: nil,
-            },
+            {audit_sink: nil, telemetry_sink: nil, redactor: nil, summary_renderer: nil},
           )
           fn shell_next(call: any) {
             return {

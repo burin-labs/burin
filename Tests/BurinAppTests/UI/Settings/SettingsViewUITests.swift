@@ -16,14 +16,14 @@ final class SettingsViewUITests: XCTestCase {
         }
         XCTAssertEqual(SettingsDestination.apiKeys.tab, .models)
         XCTAssertEqual(SettingsDestination.privacy.tab, .permissions)
+        XCTAssertEqual(SettingsDestination.spendingLimit.tab, .agent)
+        XCTAssertEqual(SettingsDestination.spendingLimit.rowID, SettingsRow.spendingLimit.rawValue)
         XCTAssertEqual(SettingsDestination.setting(SettingsRegistry.ollamaNumCtx).tab, .models)
         XCTAssertEqual(SettingsDestination.setting(SettingsRegistry.otelEnabled).tab, .permissions)
     }
 
     func testSidebarLabelsFitAtModerateTextScaling() {
-        let size = SettingsSidebarLabelMetrics.fontSize(
-            uiScaleAdjustment: SettingsSidebarLabelMetrics.moderateUIScaleAdjustment
-        )
+        let size = BurinFontSize.body * BurinZoom.factor(2)
         for tab in SettingsView.SettingsTab.allCases {
             XCTAssertTrue(SettingsSidebarLabelMetrics.fitsWithoutTruncation(tab.title, fontSize: size), tab.title)
         }

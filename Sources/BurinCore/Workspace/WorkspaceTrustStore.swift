@@ -131,6 +131,27 @@ public final class WorkspaceTrustStore: @unchecked Sendable {
         return Self.linkedWorktreeParent(for: directory).map(isTrusted(projectRoot:)) == true
     }
 
+    /// Refuses to run a program for a folder that is not trusted.
+    public func requireProjectPrograms(in directory: String) throws {
+        guard allowsProjectPrograms(in: directory) else { throw FolderNotTrusted() }
+    }
+
+    /// The trusted project `directory` belongs to, if there is one. It can be a
+    /// folder inside the project, as for an edit in a single file.
+    public func trustedProject(containing directory: String) -> String? {
+        var folder = (directory as NSString).standardizingPath
+        while !folder.isEmpty {
+            if let recorded = trustLevel(forProjectRoot: folder) {
+                if recorded == .trusted { return folder }
+                break
+            }
+            let parent = (folder as NSString).deletingLastPathComponent
+            if parent == folder { break }
+            folder = parent
+        }
+        return allowsProjectPrograms(in: directory) ? directory : nil
+    }
+
     /// Whether the folder a trust hold names is trusted and is still the one
     /// the session works in. An answer for another folder, or for a folder the
     /// session has since left, is "not trusted", so that hold is asked again.
@@ -262,4 +283,8 @@ public final class WorkspaceTrustStore: @unchecked Sendable {
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return formatter.string(from: Date())
     }
+}
+
+public struct FolderNotTrusted: LocalizedError, Equatable {
+    public var errorDescription: String? { "Trust this folder to run its code." }
 }

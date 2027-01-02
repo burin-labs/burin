@@ -319,12 +319,6 @@
           }
         },
         {
-          "name": "file_index",
-          "headless": {
-            "supported": true
-          }
-        },
-        {
           "name": "generate_skills",
           "headless": {
             "supported": false,
@@ -375,8 +369,7 @@
         {
           "name": "metadata_save",
           "headless": {
-            "supported": false,
-            "reason": "The headless metadata store supports get/set only."
+            "supported": true
           }
         },
         {
@@ -416,13 +409,6 @@
           "headless": {
             "supported": false,
             "reason": "Code indexing is Harn-owned; no Swift scanner snapshot exists in headless."
-          }
-        },
-        {
-          "name": "symbol_rank",
-          "headless": {
-            "supported": false,
-            "reason": "Code indexing is Harn-owned; no Swift relevance scorer exists in headless."
           }
         },
         {
@@ -636,15 +622,6 @@
           "name": "load_skill"
         },
         {
-          "name": "preread_get"
-        },
-        {
-          "name": "preread_put"
-        },
-        {
-          "name": "preread_read_many"
-        },
-        {
           "name": "workspace_trusted",
           "headless": { "supported": true }
         }
@@ -695,13 +672,6 @@
     {
       "namespace": "workspace",
       "methods": [
-        {
-          "name": "append_jsonl",
-          "headless": {
-            "supported": false,
-            "reason": "Deterministic filesystem writes are served by harn-hostlib."
-          }
-        },
         {
           "name": "compare_swap_text",
           "headless": {

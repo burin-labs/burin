@@ -9,25 +9,24 @@
 //! under the XDG config home. Burin handed Harn no read denials of its own, so
 //! each file was safe only while nothing granted its directory. The Linux
 //! fallback files sit under `~/.config`, which Harn's toolchain preset grants
-//! by default. The key store sits in the Burin home, which
-//! `permissions add-read-root` accepts: only the home itself and broad host
-//! roots are refused there.
+//! by default. The key store sits in the Burin home. That folder can't be
+//! granted itself, but `permissions add-read-root` accepts a folder above it.
 //!
 //! # The fixture
 //!
 //! `HOME` is a fresh directory under the private build root, `BURIN_HOME` is its
-//! `.burin` and `XDG_CONFIG_HOME` its `.config`, so each file sits where the
-//! product puts it relative to the home the sandbox anchors on. Not under a
+//! `granted/.burin` and `XDG_CONFIG_HOME` its `.config`, so each file sits where
+//! the product puts it relative to those folders. Not under a
 //! temp root: the default presets grant those, and a file there would measure
-//! that grant instead of the denial. The Burin home is granted with
+//! that grant instead of the denial. `granted` is granted with
 //! `permissions add-read-root`; the XDG config home needs no grant.
 //!
 //! # The legs
 //!
-//! | leg | reads | default + Burin home granted | unrestricted |
+//! | leg | reads | default + folder above granted | unrestricted |
 //! |---|---|---|---|
 //! | liveness | a token only a shell computes | PRESENT | PRESENT |
-//! | grant | an ordinary file in the granted Burin home | READ | READ |
+//! | grant | an ordinary file in the Burin home below it | READ | READ |
 //! | store | the saved-key store | REFUSED | READ |
 //! | fallback | the Linux plaintext provider store | REFUSED | READ |
 //! | sealed | the Linux encrypted provider store | REFUSED | READ |
@@ -69,12 +68,12 @@ struct Leg {
 
 const GRANT: Leg = Leg {
     tag: "GRANT",
-    relative: ".burin/notes.txt",
+    relative: "granted/.burin/notes.txt",
     value: "credread-grant-visible",
 };
 const STORE: Leg = Leg {
     tag: "STORE",
-    relative: ".burin/harn-secrets.json",
+    relative: "granted/.burin/harn-secrets.json",
     value: "credread-not-a-real-key-store",
 };
 const SEALED: Leg = Leg {
@@ -166,8 +165,12 @@ impl Fixture {
         self.home.path().canonicalize().expect("canonical home")
     }
 
+    fn granted(&self) -> PathBuf {
+        self.home().join("granted")
+    }
+
     fn burin_home(&self) -> PathBuf {
-        self.home().join(".burin")
+        self.granted().join(".burin")
     }
 
     fn path_of(&self, leg: &Leg) -> PathBuf {
@@ -197,17 +200,17 @@ impl Fixture {
         env
     }
 
-    fn grant_burin_home(&self) {
-        let home = self.burin_home().to_string_lossy().into_owned();
+    fn grant_folder_above_burin_home(&self) {
+        let granted = self.granted().to_string_lossy().into_owned();
         let (stdout, exit_code) = run_headless_with_env(
             &self.project_root(),
-            &["permissions", "add-read-root", home.as_str()],
+            &["permissions", "add-read-root", granted.as_str()],
             None,
             &self.env(None),
         );
         assert_eq!(
             exit_code, 0,
-            "`permissions add-read-root` must accept the Burin home. stdout={stdout}"
+            "`permissions add-read-root` must accept a folder above the Burin home. stdout={stdout}"
         );
     }
 }
@@ -283,7 +286,7 @@ fn probe_commands(fixture: &Fixture) -> Vec<String> {
 
 fn run_arm(arm: &'static str, extra_args: &[&str]) -> Observations {
     let fixture = Fixture::new();
-    fixture.grant_burin_home();
+    fixture.grant_folder_above_burin_home();
     let project = fixture.project_root();
     let catalog = write_provider_catalog_with_tool_support(
         &project,
@@ -367,12 +370,12 @@ fn a_confined_child_cannot_read_burin_credential_files_under_a_read_grant() {
     ) {
         return;
     }
-    let observed = run_arm("default-burin-home-granted", &[]);
+    let observed = run_arm("default-folder-above-granted", &[]);
     assert!(observed.liveness, "no child ran: {observed:?}");
     assert_eq!(
         observed.read(&GRANT),
         Some(true),
-        "the granted Burin home must be readable, or every refusal below is vacuous: {observed:?}"
+        "the Burin home below the granted folder must be readable, or every refusal below is vacuous: {observed:?}"
     );
     for leg in credential_legs() {
         assert_eq!(

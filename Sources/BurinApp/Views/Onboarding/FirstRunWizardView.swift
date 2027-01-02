@@ -54,6 +54,7 @@ final class FirstRunWizardViewModel: ObservableObject {
     private let secrets: SecretsManager
     private let modelRegistry: ModelRegistry
     private let credentialClient: BurinCredentialProviding
+    let keyGuard: SavedKeyGuard
     private let privacy: PrivacyProfileStore
 
     var privacyStore: PrivacyProfileStore { privacy }
@@ -72,7 +73,9 @@ final class FirstRunWizardViewModel: ObservableObject {
         self.detector = detector
         self.secrets = secrets ?? .shared
         self.modelRegistry = modelRegistry ?? .shared
-        self.credentialClient = credentialClient ?? BurinCredentialClient.shared
+        let credentials = credentialClient ?? BurinCredentialClient.shared
+        self.credentialClient = credentials
+        self.keyGuard = SavedKeyGuard(credentials: credentials)
         self.admissionClient = admissionClient
         let privacyStore = privacy ?? .shared
         self.privacy = privacyStore
@@ -169,10 +172,14 @@ final class FirstRunWizardViewModel: ObservableObject {
     func continueFromProviderStep() {
         errorMessage = nil
         if !manualAPIKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let provider = manualProvider
+            let key = manualAPIKey
             Task { @MainActor in
-                guard await saveManualAPIKey() else { return }
-                state.step = .privacyChoices
-                persistState()
+                await keyGuard.save(key, account: provider.credentialAccount, name: provider.rawValue) {
+                    guard await self.saveManualAPIKey(key, for: provider) else { return }
+                    self.state.step = .privacyChoices
+                    self.persistState()
+                }
             }
             return
         }
@@ -292,15 +299,15 @@ final class FirstRunWizardViewModel: ObservableObject {
         return true
     }
 
-    private func saveManualAPIKey() async -> Bool {
-        let trimmed = manualAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func saveManualAPIKey(_ key: String, for provider: LLMProviderType) async -> Bool {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
-        guard await credentialClient.setAndVerify(manualProvider.credentialAccount, value: trimmed) else {
+        guard await credentialClient.setAndVerify(provider.credentialAccount, value: trimmed) else {
             errorMessage = SettingsL10n.APIKeys.keySaveFailed
             return false
         }
         await secrets.reloadFromCredentialBridge()
-        selectFirstModel(for: manualProvider)
+        selectFirstModel(for: provider)
         return true
     }
 
@@ -400,6 +407,7 @@ struct FirstRunWizardView: View {
         .onChange(of: viewModel.admissionContext) { _, _ in
             Task { await viewModel.refreshAdmission() }
         }
+        .asksBeforeReplacingSavedKey(viewModel.keyGuard)
         .onDisappear { viewModel.cancelPendingDemoLaunch() }
     }
 
@@ -593,7 +601,7 @@ struct FirstRunWizardView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Describe files with a model")
                             .font(.burin(BurinFontSize.bodyLarge, weight: .medium))
-                        Text("Fill gaps in repository descriptions. Off by default; model calls are capped at $0.25 per project each day.")
+                        Text("Fill gaps in repository descriptions. Off by default; model calls are capped at $0.25 per project each day. When you open a trusted project, file names, paths, and short excerpts go to the chosen model.")
                             .font(.burin(BurinFontSize.label))
                             .foregroundStyle(.secondary)
                     }

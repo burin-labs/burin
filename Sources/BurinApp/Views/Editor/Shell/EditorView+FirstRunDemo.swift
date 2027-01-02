@@ -7,8 +7,11 @@ import Foundation
 
 extension EditorView {
     func runFirstRunDemo(_ request: FirstRunDemoLaunchRequest) {
+        // First the prepared answers, then the project: opening it starts work of its own.
+        let runs = TestbenchRunSettingsStore.shared
+        let earlier = runs.projectRoot
         FirstRunDemoProject.configureRunMode(for: request)
-        fileSystem.openFolder(at: request.projectPath)
+        guard fileSystem.openFolder(at: request.projectPath) else { return runs.configure(projectRoot: earlier) }
         showLLMPanel = true
         conversation.chatMode = .agent
 
@@ -18,10 +21,10 @@ extension EditorView {
 
         Task { @MainActor in
             await Task.yield()
-            await configureConversation()
+            configureConversation()
             NotificationCenter.default.post(
                 name: .focusAIChatInput,
-                object: nil,
+                object: services,
                 userInfo: [
                     AssistiveCommandUserInfoKey.insertText: request.prompt,
                     AssistiveCommandUserInfoKey.appendText: false,

@@ -18,7 +18,6 @@ final class HarnDlqStoreTests: XCTestCase {
     func testParsesErrorClassFromHarnJSON() async throws {
         let projectRoot = try makeProjectRoot()
         let cli = SidebarMockHarnCLI(
-            versionOutput: "harn 0.8.5",
             inspectOutput: minimalInspectJSON,
             dlqOutput: """
             {
@@ -52,7 +51,6 @@ final class HarnDlqStoreTests: XCTestCase {
     func testFallsBackToLocalClassifierWhenJSONOmitsErrorClass() async throws {
         let projectRoot = try makeProjectRoot()
         let cli = SidebarMockHarnCLI(
-            versionOutput: "harn 0.8.4",
             inspectOutput: minimalInspectJSON,
             dlqOutput: """
             {
@@ -118,7 +116,6 @@ final class HarnDlqStoreTests: XCTestCase {
             """
         }
         let cli = SidebarMockHarnCLI(
-            versionOutput: "harn 0.8.5",
             inspectOutput: minimalInspectJSON,
             dlqOutput: """
             {
@@ -140,7 +137,6 @@ final class HarnDlqStoreTests: XCTestCase {
     func testReplayAcceptingDriftEmitsAuditNotification() async throws {
         let projectRoot = try makeProjectRoot()
         let cli = SidebarMockHarnCLI(
-            versionOutput: "harn 0.8.5",
             inspectOutput: minimalInspectJSON,
             dlqOutput: oneDLQEntry,
             replayOutput: """
@@ -166,7 +162,7 @@ final class HarnDlqStoreTests: XCTestCase {
 
     func testExportAsFixtureWritesFile() async throws {
         let projectRoot = try makeProjectRoot()
-        let cli = SidebarMockHarnCLI(versionOutput: "harn 0.8.5", inspectOutput: minimalInspectJSON, dlqOutput: oneDLQEntry)
+        let cli = SidebarMockHarnCLI(inspectOutput: minimalInspectJSON, dlqOutput: oneDLQEntry)
         let store = makeStore(projectRoot: projectRoot, cli: cli)
         await store.refresh()
 
@@ -186,7 +182,6 @@ final class HarnDlqStoreTests: XCTestCase {
     func testBulkReplayRecordsPerEntryFailures() async throws {
         let projectRoot = try makeProjectRoot()
         let cli = SidebarMockHarnCLI(
-            versionOutput: "harn 0.8.5",
             inspectOutput: minimalInspectJSON,
             dlqOutput: """
             {
@@ -265,7 +260,6 @@ final class HarnDlqStoreTests: XCTestCase {
         let projectRoot = try makeProjectRoot()
         let replayCalls = MutexBox<[String]>(initialState: [])
         let cli = SidebarMockHarnCLI(
-            versionOutput: "harn 0.8.5",
             inspectOutput: minimalInspectJSON,
             dlqOutput: """
             {
@@ -330,7 +324,7 @@ final class HarnDlqStoreTests: XCTestCase {
 
     func testBulkPurgeClearsSelection() async throws {
         let projectRoot = try makeProjectRoot()
-        let cli = SidebarMockHarnCLI(versionOutput: "harn 0.8.5", inspectOutput: minimalInspectJSON, dlqOutput: oneDLQEntry)
+        let cli = SidebarMockHarnCLI(inspectOutput: minimalInspectJSON, dlqOutput: oneDLQEntry)
         let store = makeStore(projectRoot: projectRoot, cli: cli)
         await store.refresh()
 
@@ -379,6 +373,7 @@ final class HarnDlqStoreTests: XCTestCase {
     ) -> HarnOrchestratorSidebarStore {
         let store = HarnOrchestratorSidebarStore(
             binaryResolver: { _ in "/tmp/mock-harn" },
+            trustsFolder: { _ in true },
             environmentProvider: { _ in [:] },
             fileExists: { FileManager.default.fileExists(atPath: $0) },
             commandRunner: { binaryPath, arguments, projectRoot, environment in

@@ -93,11 +93,6 @@ public struct PeerMessageStore: Sendable {
         )
     }
 
-    private func messageURL(to recipient: String, messageId: String) -> URL {
-        inboxDirURL(for: recipient)
-            .appendingPathComponent("\(PeerPresenceStore.sanitize(messageId)).json")
-    }
-
     private static let encoder: JSONEncoder = {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -110,16 +105,10 @@ public struct PeerMessageStore: Sendable {
     /// message id on success.
     @discardableResult
     public func send(_ message: PeerMessage) -> String? {
-        let dir = inboxDirURL(for: message.to)
         do {
-            if let link = ProjectHousekeeping.link(on: inboxPath(for: message.to), in: projectRoot) { throw link }
-            try BurinGitignoreManager.ensureProjectBurinSubdirectory(
-                projectRoot: projectRoot,
-                relativePath: "agents"
-            )
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let data = try Self.encoder.encode(message)
-            try data.write(to: messageURL(to: message.to, messageId: message.id), options: .atomic)
+            let name = "\(PeerPresenceStore.sanitize(message.id)).json"
+            try ProjectHousekeeping.write(data, to: "\(inboxPath(for: message.to))/\(name)", in: projectRoot)
             return message.id
         } catch {
             return nil

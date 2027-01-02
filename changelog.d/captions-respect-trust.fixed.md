@@ -1,0 +1,1 @@
+- File captions written by a model now start only in a folder you trust. They leave out ignored and protected files, by name as well as by content. Settings and the first-run setup say what goes to the chosen model.

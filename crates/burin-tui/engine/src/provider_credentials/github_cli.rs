@@ -13,7 +13,8 @@
 //! carry the grant, the person has allowed it, and this engine's session
 //! declared it. With no `gh` in a trusted directory, or a `gh` that is not
 //! logged in, there is no token and no grant, so a confined `gh` prints its own
-//! sign-in message.
+//! sign-in message. The answer and the folder's trust are read again each time
+//! `gh` starts, so taking either back holds at once, also in an open chat.
 
 use super::*;
 use std::collections::BTreeMap;
@@ -105,7 +106,8 @@ pub(crate) struct GithubCliLogin {
     used: AtomicBool,
     on_first_use: Mutex<Option<FirstUse>>,
     harn_carries_grant: AtomicBool,
-    decision: Mutex<Option<GithubCliLoginDecision>>,
+    #[cfg(test)]
+    assume_allowed: AtomicBool,
     /// Set when this engine's own session declares the grant. Until then the
     /// reference answers nothing, so a client that declares its own grant for
     /// it gets no login.
@@ -126,7 +128,8 @@ impl GithubCliLogin {
             used: AtomicBool::new(false),
             on_first_use: Mutex::new(None),
             harn_carries_grant: AtomicBool::new(harn_carries_login_grant()),
-            decision: Mutex::new(github_cli_login::load()),
+            #[cfg(test)]
+            assume_allowed: AtomicBool::new(false),
             declared: AtomicBool::new(false),
         })
     }
@@ -136,36 +139,46 @@ impl GithubCliLogin {
     #[cfg(test)]
     pub(crate) fn assume_harn_carries_grant_and_allowed(&self) {
         self.harn_carries_grant.store(true, Ordering::SeqCst);
-        *self.decision.lock().unwrap_or_else(PoisonError::into_inner) =
-            Some(GithubCliLoginDecision::Allowed);
+        self.assume_allowed.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether `gh` may have the login now.
+    fn allowed(&self) -> bool {
+        #[cfg(test)]
+        if self.assume_allowed.load(Ordering::SeqCst) {
+            return true;
+        }
+        github_cli_login::load() == Some(GithubCliLoginDecision::Allowed)
+            && self.folder_is_trusted()
+    }
+
+    pub(crate) fn folder_is_trusted(&self) -> bool {
+        !burin_tui_permissions::workspace_is_untrusted_read_only(
+            &self.project_root.to_string_lossy(),
+        )
     }
 
     /// Whether to ask the person. Only when a grant could follow: a Harn that
-    /// carries it, no saved answer, no `GH_TOKEN` of their own, and a `gh` in a
-    /// trusted directory. Asking runs nothing.
+    /// carries it, no saved answer, no `GH_TOKEN` of their own, and a signed-in
+    /// `gh` in a trusted directory.
     pub(crate) fn can_be_offered(&self) -> bool {
         self.harn_carries_grant.load(Ordering::SeqCst)
-            && self
-                .decision
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .is_none()
+            && github_cli_login::load().is_none()
             && self.host_environment().is_some_and(|environment| {
                 !environment
                     .keys()
                     .any(|name| name.eq_ignore_ascii_case(EXPOSED_AS))
                     && environment
                         .get("PATH")
-                        .is_some_and(|path| self.trusted_gh(path).is_some())
+                        .and_then(|path| self.trusted_gh(path))
+                        .is_some_and(|gh| is_signed_in(&gh, &environment))
             })
     }
 
     /// The grant a session carries when the person allowed it and the host's
     /// `gh` is logged in. Asks `gh` once; every later call answers from memory.
     pub(crate) fn grant(&self) -> Option<GrantSpec> {
-        let allowed = *self.decision.lock().unwrap_or_else(PoisonError::into_inner)
-            == Some(GithubCliLoginDecision::Allowed);
-        if !allowed || !self.harn_carries_grant.load(Ordering::SeqCst) {
+        if !self.allowed() || !self.harn_carries_grant.load(Ordering::SeqCst) {
             return None;
         }
         self.token()?;
@@ -183,7 +196,7 @@ impl GithubCliLogin {
     }
 
     /// Send the engine's frames one synthetic notice the first time a spawn
-    /// reads the login. It names no value; the TUI shows it as one quiet
+    /// reads the login. It names no value; both apps show it as one quiet
     /// transcript line. Held weakly, so it never keeps the response channel
     /// open past the engine it reports on.
     pub(crate) fn report_first_use_to(&self, frames: &tokio::sync::mpsc::UnboundedSender<String>) {
@@ -252,7 +265,7 @@ impl GithubCliLogin {
     }
 
     fn answers(&self) -> bool {
-        self.declared.load(Ordering::SeqCst)
+        self.declared.load(Ordering::SeqCst) && self.allowed()
     }
 
     fn read(&self, id: &SecretId) -> std::result::Result<SecretBytes, SecretError> {
@@ -282,9 +295,32 @@ fn is_login(id: &SecretId) -> bool {
     id.namespace == NAMESPACE && id.name == KEY
 }
 
-/// Run the trusted `gh auth token` under the captured host environment, without
-/// provider credentials, which reading a login never needs.
+/// Whether `gh` has an account for github.com. It prints the saved account's
+/// name and touches neither the token nor the network.
+fn is_signed_in(program: &Path, environment: &BTreeMap<String, String>) -> bool {
+    ask_gh(
+        program,
+        environment,
+        &["config", "get", "user", "--host", "github.com"],
+    )
+    .is_some()
+}
+
 fn host_token(program: &Path, environment: &BTreeMap<String, String>) -> Option<Zeroizing<String>> {
+    ask_gh(
+        program,
+        environment,
+        &["auth", "token", "--hostname", "github.com"],
+    )
+}
+
+/// Run the trusted `gh` under the captured host environment, without provider
+/// credentials, which it never needs. Gives the one word it prints.
+fn ask_gh(
+    program: &Path,
+    environment: &BTreeMap<String, String>,
+    arguments: &[&str],
+) -> Option<Zeroizing<String>> {
     let environment = environment.iter().filter(|(name, _)| {
         !burin_tui_util::repo_command::is_provider_credential(name)
             && !burin_tui_util::repo_command::is_secret_payload_env(name)
@@ -293,7 +329,7 @@ fn host_token(program: &Path, environment: &BTreeMap<String, String>) -> Option<
                 .any(|redirecting| name.eq_ignore_ascii_case(redirecting))
     });
     let mut child = burin_tui_util::repo_command::repo_command(program)
-        .args(["auth", "token", "--hostname", "github.com"])
+        .args(arguments)
         .env_clear()
         .envs(environment)
         .env("GH_PROMPT_DISABLED", "1")

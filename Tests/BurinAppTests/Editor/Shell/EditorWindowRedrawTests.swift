@@ -27,7 +27,6 @@ final class EditorWindowRedrawTests: XCTestCase {
         EditorView.initialLayout = LayoutPreference()
         services = EditorServices()
         hosting = NSHostingView(rootView: EditorView(
-            initialProjectPath: nil,
             launchOptions: FirstRunLaunchOptions(arguments: []),
             services: self.services
         ))
@@ -50,6 +49,7 @@ final class EditorWindowRedrawTests: XCTestCase {
         window.contentView = nil
         window = nil
         hosting = nil
+        services.documents.closeAll()
         services = nil
         EditorView.initialLayout = savedLayout
         try FileManager.default.removeItem(at: directory)
