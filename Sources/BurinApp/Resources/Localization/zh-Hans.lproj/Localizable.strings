@@ -28,6 +28,8 @@
 "See what agents were allowed to do in this project." = "查看智能体在此项目中获准执行的操作。";
 "Show in sidebar" = "在边栏中显示";
 "Show which files a rewind restores and ask first, or rewind straight away. A rewind that would keep a file or cannot undo something still asks." = "显示回退会恢复哪些文件并先询问，或直接回退。如果回退会保留某个文件或无法撤销某些操作，仍会询问。";
+"Use your GitHub login for gh commands" = "为 gh 命令使用你的 GitHub 登录";
+"Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats." = "只读的 gh 命令（例如列出 issue）将可以查看你的私有仓库。仅限受信任的文件夹。开启后从你的下一条消息起生效。关闭后立即失效，已打开的聊天也一样。";
 "When you rewind to a message" = "回退到某条消息时";
 "\"Hello, \\(name)!\"" = "\"Hello, \\(name)!\"";
 "#%lld" = "#%1$lld";

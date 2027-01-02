@@ -96,6 +96,14 @@ final class HarnRuntimeLauncherTests: XCTestCase {
         )
     }
 
+    func testBurinRuntimeCarriesTheLanguageOfTheLoginQuestion() {
+        let launcher = HarnRuntimeLauncher(kind: .burin, binaryPath: "/tmp/burin-cli")
+        XCTAssertEqual(
+            launcher.acpArguments(pipelinePath: "/auto.harn", gitHubLoginLanguage: "de"),
+            ["acp-serve", "--app-version", burinVersion(), "--github-login", "de", "/auto.harn"]
+        )
+    }
+
     /// An empty mode is the resolver's own spelling for "no mode". Sending it
     /// as an empty argv value would make the flag present and meaningless.
     func testAnEmptyModeIsOmittedRatherThanSentBlank() {

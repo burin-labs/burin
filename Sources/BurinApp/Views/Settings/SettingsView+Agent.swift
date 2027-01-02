@@ -77,6 +77,8 @@ extension SettingsView {
                 )
             )
 
+            GitHubCliLoginRow()
+
             siblingProjectDetectionRows
         } header: {
             SettingsSectionHeader(SettingsL10n.Agent.approvalsAndSafety)
