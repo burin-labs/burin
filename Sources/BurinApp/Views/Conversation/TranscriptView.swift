@@ -155,7 +155,9 @@ struct TranscriptView<
                             content: { itemView(item) }
                         )
                         .background {
-                            if index == items.count - 1 { NewestRowMarker(follower: follower) }
+                            if index == items.count - 1 {
+                                NewestRowMarker(follower: follower).padding(.bottom, -contentPadding.bottom)
+                            }
                         }
                     }
                 }

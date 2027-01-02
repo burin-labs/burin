@@ -160,10 +160,13 @@ final class MountedAssistantPane {
 
     func offset() throws -> CGFloat { try scrollView().contentView.bounds.minY }
 
+    /// To the lower edge of the newest message, which can lie above the document's own end.
     func distanceFromEnd() throws -> CGFloat {
         let scrollView = try scrollView()
         let content = try XCTUnwrap(scrollView.documentView)
-        return content.frame.height + scrollView.contentInsets.bottom - scrollView.contentView.bounds.maxY
+        var end = content.frame.height
+        if let row = try follower().newestRow, row.window != nil { end = row.convert(row.bounds, to: content).maxY }
+        return end + scrollView.contentInsets.bottom - scrollView.contentView.bounds.maxY
     }
 
     /// Moves the way a trackpad does: AppKit brackets the move with live-scroll

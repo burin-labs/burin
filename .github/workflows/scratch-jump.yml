@@ -120,6 +120,32 @@ jobs:
           key: ${{ steps.packages.outputs.cache-primary-key }}
       - name: Build the package
         run: make -o host-core swift-build ARGS=--build-tests
+      - name: Repeat list-tests
+        env:
+          BURIN_SKIP_KEYCHAIN: "1"
+        run: |
+          bundle="$(find "$PWD/.build" -name '*.xctest' -type d -not -path '*Intermediates*' | grep -E '/(BurinAppTests|[A-Za-z]*PackageTests)\.xctest$' | head -1)"
+          [ -n "$bundle" ] || { echo "no test bundle"; exit 1; }
+          LIBRARY="$PWD/.build/host-core/debug" bash scripts/scratch-jump.sh "$bundle" "$RUNNER_TEMP/list-tests" tests 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: end-list-tests
+          path: ${{ runner.temp }}/list-tests
+          retention-days: 1
+      - name: Repeat far-jump
+        env:
+          BURIN_SKIP_KEYCHAIN: "1"
+        run: |
+          bundle="$(find "$PWD/.build" -name '*.xctest' -type d -not -path '*Intermediates*' | grep -E '/(BurinAppTests|[A-Za-z]*PackageTests)\.xctest$' | head -1)"
+          [ -n "$bundle" ] || { echo "no test bundle"; exit 1; }
+          LIBRARY="$PWD/.build/host-core/debug" bash scripts/scratch-jump.sh "$bundle" "$RUNNER_TEMP/far-jump" far 50
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: end-far-jump
+          path: ${{ runner.temp }}/far-jump
+          retention-days: 1
       - name: Repeat probe-new
         env:
           BURIN_SKIP_KEYCHAIN: "1"
@@ -145,20 +171,6 @@ jobs:
         with:
           name: end-shrink-new
           path: ${{ runner.temp }}/shrink-new
-          retention-days: 1
-      - name: Repeat probe-old
-        env:
-          BURIN_SKIP_KEYCHAIN: "1"
-          BURIN_OLD_END: "1"
-        run: |
-          bundle="$(find "$PWD/.build" -name '*.xctest' -type d -not -path '*Intermediates*' | grep -E '/(BurinAppTests|[A-Za-z]*PackageTests)\.xctest$' | head -1)"
-          [ -n "$bundle" ] || { echo "no test bundle"; exit 1; }
-          LIBRARY="$PWD/.build/host-core/debug" bash scripts/scratch-jump.sh "$bundle" "$RUNNER_TEMP/probe-old" probe 25
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: end-probe-old
-          path: ${{ runner.temp }}/probe-old
           retention-days: 1
       - name: Repeat shrink-old
         env:
