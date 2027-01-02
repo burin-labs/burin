@@ -31,7 +31,7 @@ final class CompanionPairingTests: XCTestCase {
         chat.projectRoot = root.path
         bridge.bind(chat)
         bridge.beginPairing()
-        await TestWait.until("the Mac listen", lastSeen: bridge.listenerState) { (bridge.listener?.port?.rawValue ?? 0) != 0 }
+        await TestWait.until("the Mac listen", lastSeen: bridge.listenerState) { bridge.listenerState == "Listening" }
         let port = try XCTUnwrap(bridge.listener?.port)
 
         // Pair: both screens show one code, and the person confirms it on the Mac.
@@ -114,7 +114,9 @@ private final class TestIPad {
 
     init(port: NWEndpoint.Port, deviceID: String, secret: Data?) throws {
         self.secret = secret
-        connection = CompanionConnection(endpoint: .hostPort(host: "127.0.0.1", port: port))
+        // A WebSocket is refused when the address is only a host and a port.
+        let address = try XCTUnwrap(URL(string: "ws://127.0.0.1:\(port.rawValue)/"))
+        connection = CompanionConnection(endpoint: .url(address))
         let hello = try HandshakeMessage.clientHello(
             .init(deviceID: deviceID, mode: secret == nil ? .pair : .resume, publicKey: key.publicKey)
         ).encoded()
