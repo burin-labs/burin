@@ -94,7 +94,7 @@ final class MountedAssistantPane {
     func show(_ size: CGSize) {
         window.setContentSize(size)
         host.rootView = AnyView(
-            ScrollViewReader { [weak self, manager] proxy in
+            ScrollViewReader { [weak self, manager, sidebar] proxy in
                 LLMPanelView(conversation: manager, harnSidebarStore: sidebar)
                     .onAppear { self?.jump = { proxy.scrollTo($0) } }
             }
