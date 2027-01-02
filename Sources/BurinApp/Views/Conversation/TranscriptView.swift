@@ -154,14 +154,10 @@ struct TranscriptView<
                             reduceMotion: reduceMotionEnabled,
                             content: { itemView(item) }
                         )
-                        .padding(.bottom, index == items.count - 1 ? contentPadding.bottom : 0)
                     }
                 }
-                .padding(.top, contentPadding.top)
-                .padding(.leading, contentPadding.leading)
-                .padding(.trailing, contentPadding.trailing)
-                .padding(.bottom, items.isEmpty ? contentPadding.bottom : 0)
-                .background(TranscriptScrollProbe(follower: follower, newestID: items.last?.id, proxy: proxy))
+                .padding(contentPadding)
+                .background(TranscriptScrollProbe(follower: follower))
             }
             .overlay(alignment: .bottom) {
                 JumpToLatestButton(follower: follower)
@@ -185,7 +181,7 @@ struct TranscriptView<
                         Text(item.label),
                         id: item.id,
                         in: accessibilityRotorNamespace,
-                        prepare: { follower.jump(to: item.id, using: proxy) }
+                        prepare: { follower.hold { proxy.scrollTo(item.id) } }
                     )
                 }
             }

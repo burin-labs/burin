@@ -27,22 +27,9 @@ final class TranscriptScrollFollower: ObservableObject {
     /// True from a resize until the end of its run-loop turn. SwiftUI also
     /// moves the offset in that turn, once it has measured the new rows.
     private var isResizing = false
-    /// The last row, which ends where the conversation does.
-    var newestID: String?
-    /// Set by the first jump to a message. SwiftUI then guesses the height of the
-    /// rows it has not drawn, and the document can end far below the last one.
-    /// From here on SwiftUI goes to the end as well, by row and not by height.
-    private var proxy: ScrollViewProxy?
-    /// SCRATCH
-    static var always = ProcessInfo.processInfo.environment["BURIN_ALWAYS"] != nil
-    func useFromTheStart(_ proxy: ScrollViewProxy, _ id: String?) {
-        guard Self.always else { return }
-        self.proxy = proxy
-        newestID = id
-    }
-    /// The message of the last jump, until the reader moves.
-    private var target: String?
-    private var movedAt: TimeInterval = 0
+    /// Goes to the message of the last jump again, until the reader moves.
+    private var jump: (() -> Void)?
+    private var jumpedAt: TimeInterval = 0
 
     func attach(to scrollView: NSScrollView) {
         guard self.scrollView !== scrollView else { return }
@@ -57,9 +44,11 @@ final class TranscriptScrollFollower: ObservableObject {
             $0.pinIfFollowing()
         }
         observe(NSView.boundsDidChangeNotification, scrollView.contentView) { $0.offsetChanged() }
-        observe(NSView.frameDidChangeNotification, scrollView.contentView) {
-            $0.resized()
-            if let target = $0.target { $0.proxy?.scrollTo(target) }
+        observe(NSView.frameDidChangeNotification, scrollView.contentView) { follower in
+            follower.resized()
+            guard follower.jump != nil else { return }
+            // SwiftUI aborts the app when it is told to scroll during its own update.
+            DispatchQueue.main.async { [weak follower] in follower?.jump?() }
         }
         observe(NSView.frameDidChangeNotification, scrollView.documentView) { $0.resized() }
         pinIfFollowing()
@@ -73,19 +62,17 @@ final class TranscriptScrollFollower: ObservableObject {
     }
 
     /// Goes to a message and holds it there when the list changes its height.
-    func jump(to id: String, using proxy: ScrollViewProxy) {
-        if ProcessInfo.processInfo.environment["BURIN_OLD_END"] != nil { return proxy.scrollTo(id) }
-        self.proxy = proxy
-        target = id
-        movedAt = ProcessInfo.processInfo.systemUptime
+    func hold(_ jump: @escaping () -> Void) {
+        if ProcessInfo.processInfo.environment["BURIN_OLD_END"] != nil { return jump() }
+        self.jump = jump
+        jumpedAt = ProcessInfo.processInfo.systemUptime
         isFollowing = false
-        proxy.scrollTo(id)
+        jump()
     }
 
     /// Moves to the newest message and stays there.
     func follow() {
-        target = nil
-        movedAt = ProcessInfo.processInfo.systemUptime
+        jump = nil
         if !isFollowing { isFollowing = true }
         pinIfFollowing()
     }
@@ -134,22 +121,24 @@ final class TranscriptScrollFollower: ObservableObject {
     /// bar. The app's last event can be older than the jump.
     private var isReaderMoving: Bool {
         if isReaderScrolling { return true }
-        guard let event = NSApp.currentEvent, event.timestamp > movedAt else { return false }
+        guard let event = NSApp.currentEvent, event.timestamp > jumpedAt else { return false }
         return [.scrollWheel, .keyDown, .leftMouseDown, .leftMouseDragged].contains(event.type)
     }
 
     private func offsetChanged() {
         guard !isPinning, let now = geometry else { return }
-        // After a jump SwiftUI moves the list too, and only the reader decides.
-        let decides = proxy == nil || isReaderMoving
-        if decides { target = nil }
+        if jump != nil {
+            let arrivedAtEnd = !isResizing && now.end - now.offset <= Self.tolerance
+            guard isReaderMoving || arrivedAtEnd else { return lastOffset = now.offset }
+            jump = nil
+        }
         let movedUp = now.offset < lastOffset - 0.5
         lastOffset = now.offset
         if now.end - now.offset <= Self.tolerance {
-            if decides, !isFollowing { isFollowing = true }
+            if !isFollowing { isFollowing = true }
         } else if isReaderScrolling || !isResizing {
-            if decides, movedUp, isFollowing { isFollowing = false }
-        } else if proxy == nil {
+            if movedUp, isFollowing { isFollowing = false }
+        } else {
             // SwiftUI moved it, not the reader. Put it back before this frame is
             // drawn: on a busy Mac the queued pin can come several frames later.
             pinIfFollowing()
@@ -158,7 +147,6 @@ final class TranscriptScrollFollower: ObservableObject {
 
     private func pinIfFollowing() {
         guard isFollowing, !isReaderScrolling, !isPinning, let scrollView, let now = geometry else { return }
-        if let proxy, let newestID { return proxy.scrollTo(newestID, anchor: .bottom) }
         lastOffset = now.end
         guard abs(now.end - now.offset) > 0.5 else { return }
         isPinning = true
@@ -171,14 +159,9 @@ final class TranscriptScrollFollower: ObservableObject {
 /// Finds the scroll view that encloses the transcript's rows.
 struct TranscriptScrollProbe: NSViewRepresentable {
     let follower: TranscriptScrollFollower
-    let newestID: String?
-    let proxy: ScrollViewProxy
 
-    func makeNSView(context: Context) -> ProbeView {
-        follower.useFromTheStart(proxy, newestID)
-        return ProbeView(follower: follower)
-    }
-    func updateNSView(_ view: ProbeView, context: Context) { follower.newestID = newestID }
+    func makeNSView(context: Context) -> ProbeView { ProbeView(follower: follower) }
+    func updateNSView(_ view: ProbeView, context: Context) {}
     static func dismantleNSView(_ view: ProbeView, coordinator: ()) { view.follower.detach() }
 
     final class ProbeView: NSView {
