@@ -1,5 +1,6 @@
 import XCTest
 import SwiftUI
+import AcceptanceSupport
 import BurinCore
 @testable import BurinApp
 
