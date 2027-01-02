@@ -37,7 +37,7 @@ final class UnifiedReviewModelTests: XCTestCase {
         let path = dir + "/kept.swift"
         try "line1\nCHANGED".write(toFile: path, atomically: true, encoding: .utf8)
 
-        manager.recordKeptEdit(filePath: path, oldContent: "line1\nline2", newContent: "line1\nCHANGED", toolName: "edit", writer: .assistant(roots: [dir]))
+        manager.add(PendingEdit(filePath: path, oldContent: "line1\nline2", newContent: "line1\nCHANGED", toolName: "edit", writer: .assistant(roots: [dir])), kept: true)
 
         XCTAssertFalse(manager.hasPendingEdits, "a kept edit must not raise the pending banner or status-bar count")
         XCTAssertEqual(manager.pendingEdits.first?.status, .accepted)
@@ -89,10 +89,10 @@ final class UnifiedReviewModelTests: XCTestCase {
         manager.pendingEdits.removeAll()
     }
 
-    // MARK: - Accept writes content
+    // MARK: - Accept keeps content
 
     @MainActor
-    func testAcceptWritesProposedContent() async throws {
+    func testAcceptKeepsProposedContent() async throws {
         let manager = PendingEditsManager.shared
         manager.pendingEdits.removeAll()
         let dir = try makeTempDir()
@@ -100,7 +100,7 @@ final class UnifiedReviewModelTests: XCTestCase {
 
         let path = dir + "/accept.swift"
         let old = "original"
-        try old.write(toFile: path, atomically: true, encoding: .utf8)
+        try "proposed".write(toFile: path, atomically: true, encoding: .utf8)
 
         manager.addPendingEdit(filePath: path, oldContent: old, newContent: "proposed", toolName: "write_file", writer: .assistant(roots: [dir]), existedBefore: true)
         manager.acceptEdit(id: manager.pendingEdits[0].id)
@@ -144,7 +144,7 @@ final class UnifiedReviewModelTests: XCTestCase {
         defer { observation.cancel() }
 
         let path = dir + "/accept.swift"
-        try "original".write(toFile: path, atomically: true, encoding: .utf8)
+        try "proposed".write(toFile: path, atomically: true, encoding: .utf8)
         manager.addPendingEdit(filePath: path, oldContent: "original", newContent: "proposed", toolName: "write_file", writer: .assistant(roots: [dir]), existedBefore: true)
         manager.acceptEdit(id: manager.pendingEdits[0].id)
         await fulfillment(of: [written], timeout: 10)
@@ -243,7 +243,7 @@ final class UnifiedReviewModelTests: XCTestCase {
         defer { try? FileManager.default.removeItem(atPath: dir) }
 
         let path = dir + "/edited.swift"
-        try "original".write(toFile: path, atomically: true, encoding: .utf8)
+        try "agent version".write(toFile: path, atomically: true, encoding: .utf8)
 
         manager.addPendingEdit(filePath: path, oldContent: "original", newContent: "agent version", toolName: "write_file", writer: .assistant(roots: [dir]), existedBefore: true)
         let id = manager.pendingEdits[0].id

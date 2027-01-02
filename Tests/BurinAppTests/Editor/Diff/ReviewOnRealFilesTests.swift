@@ -105,6 +105,10 @@ final class ReviewOnRealFilesTests: XCTestCase {
             try write("mine\n")
             decide(try XCTUnwrap(review.pendingEdits.first { $0.status == .pending }).id)
             XCTAssertEqual(file, "mine\n")
+            let left = try XCTUnwrap(review.pendingEdits.first)
+            XCTAssertEqual(left.status, .pending)
+            XCTAssertEqual(left.refusal, L10n.AgentDiff.changedSince("a.txt"))
+            XCTAssertEqual(left.pendingHunkCount, left.hunkStatuses.count)
             nextAnswer()
         }
     }
@@ -147,6 +151,136 @@ final class ReviewOnRealFilesTests: XCTestCase {
         XCTAssertEqual(file, "mine\n")
     }
 
+    func testTheOtherFilesAreStillRejected() throws {
+        for name in ["a.txt", "b.txt", "c.txt"] { try agentWrites("new\n", to: name) }
+        chat.finalizeAgentRun()
+        try "mine\n".write(toFile: folder + "/b.txt", atomically: true, encoding: .utf8)
+        review.rejectAll()
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder).filter { $0.hasSuffix(".txt") }, ["b.txt"])
+        XCTAssertEqual(review.pendingEdits.filter { $0.status == .pending }.map(\.fileName), ["b.txt"])
+    }
+
+    func testUnsavedTextInATabIsLeftAlone() throws {
+        try write(text)
+        try agentEdits("line 10\n", to: "ten\n")
+        chat.finalizeAgentRun()
+        let left = file
+        let tab = OpenDocuments()
+        let document = DocumentModel(filePath: path)
+        tab[path] = document
+        defer { tab[path] = nil }
+        document.content += "mine"
+        XCTAssertTrue(document.hasUnsavedChanges)
+        review.rejectAll()
+        XCTAssertEqual(file, left)
+        XCTAssertNotNil(review.pendingEdits.first?.refusal)
+    }
+
+    /// The change in between is not the agent's, so neither text is right.
+    func testAChangeBetweenTwoEditsIsLeftAlone() throws {
+        try write(text)
+        try agentEdits("line 3\n", to: "three\n")
+        try write(try XCTUnwrap(file) + "mine\n")
+        try agentEdits("line 15\n", to: "fifteen\n")
+        let left = file
+        chat.finalizeAgentRun()
+        review.rejectAll()
+        XCTAssertEqual(file, left)
+        XCTAssertEqual(review.pendingEdits.count, 1)
+    }
+
+    func testTheBytesComeBackAsTheyWere() throws {
+        let odd = "\u{FEFF}one\r\ntwo\r\ne\u{301}"
+        try write(odd)
+        try agentEdits("two", to: "2")
+        chat.finalizeAgentRun()
+        review.rejectAll()
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: path)), Data(odd.utf8))
+    }
+
+    func testADeletedScriptCanRunAgain() throws {
+        try write("#!/bin/sh\n")
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: path)
+        _ = chat.toolExecutor!.deleteFile(["path": "a.txt"])
+        chat.finalizeAgentRun()
+        review.rejectAll()
+        XCTAssertTrue(FileManager.default.isExecutableFile(atPath: path))
+    }
+
+    func testADeletedPictureIsNotReplacedByAnEmptyFile() throws {
+        try Data([0xFF, 0xD8, 0x00]).write(to: URL(fileURLWithPath: path))
+        _ = chat.toolExecutor!.deleteFile(["path": "a.txt"])
+        chat.finalizeAgentRun()
+        review.rejectAll()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: path))
+        XCTAssertEqual(review.pendingEdits.first?.refusal, L10n.AgentDiff.notText("a.txt"))
+    }
+
+    func testAnEmptyNewFileIsRemoved() throws {
+        try agentWrites("")
+        chat.finalizeAgentRun()
+        review.rejectAll()
+        XCTAssertNil(file)
+    }
+
+    // MARK: - More than one answer
+
+    func testTheNextAnswerListsOnlyItsOwnChanges() throws {
+        try write(text)
+        try agentEdits("line 3\n", to: "three\n")
+        chat.finalizeAgentRun()
+        review.rejectAll()
+        chat.finalizeAgentRun()
+        XCTAssertTrue(review.pendingEdits.isEmpty)
+    }
+
+    func testAnUndecidedFileIsOneEntryAcrossAnswers() throws {
+        try write(text)
+        try agentEdits("line 3\n", to: "three\n")
+        chat.finalizeAgentRun()
+        try agentEdits("line 15\n", to: "fifteen\n")
+        chat.finalizeAgentRun()
+        XCTAssertEqual(review.pendingEdits.count, 1)
+        review.rejectAll()
+        XCTAssertEqual(file, text)
+    }
+
+    // MARK: - What Harn writes itself
+
+    func testAFormattedFileCanBeRejected() throws {
+        try write(text)
+        try agentEdits("line 3\n", to: "three  \n")
+        chat.toolExecutor!.keepForReview("a.txt", written: false)
+        try write(try XCTUnwrap(file).replacingOccurrences(of: "three  ", with: "three"))
+        chat.toolExecutor!.keepForReview("a.txt", written: true)
+        chat.finalizeAgentRun()
+        review.rejectAll()
+        XCTAssertEqual(file, text)
+    }
+
+    func testARenamedFileIsNamedAndLeftAlone() throws {
+        try write(text)
+        chat.toolExecutor!.keepForReview("a.txt", written: true)
+        chat.finalizeAgentRun()
+        XCTAssertEqual(review.otherPaths, ["a.txt"])
+        XCTAssertTrue(review.pendingEdits.isEmpty)
+        XCTAssertEqual(chat.entries.last?.text, L10n.AgentDiff.otherFilesChanged(["a.txt"]))
+        XCTAssertEqual(file, text)
+    }
+
+    /// A refused edit, a change by the person, a rename.
+    func testARefusedEditLeavesNoOldTextBehind() throws {
+        try write(text)
+        let tools = chat.toolExecutor!
+        try agentEdits("line 3\n", to: "three\n")
+        for written in [false, true] { tools.keepForReview("a.txt", written: written) }
+        try write("mine\n")
+        tools.keepForReview("a.txt", written: true)
+        chat.finalizeAgentRun()
+        review.rejectAll()
+        XCTAssertEqual(file, "mine\n")
+    }
+
     // MARK: - The /undo command
 
     func testTheUndoCommandTakesBackTwoEditsOfOneFile() throws {
@@ -163,6 +297,8 @@ final class ReviewOnRealFilesTests: XCTestCase {
         chat.finalizeAgentRun()
         chat.undoLastEdits()
         XCTAssertNil(file)
+        chat.redoLastEdits()
+        XCTAssertEqual(file, "new\n")
     }
 
     func testTheUndoCommandLeavesAFileChangedSinceAlone() throws {
@@ -187,11 +323,10 @@ final class ReviewOnRealFilesTests: XCTestCase {
 
     private func nextAnswer() {
         review.pendingEdits = []
-        chat.toolExecutor?.changedFiles = []
     }
 
-    private func agentWrites(_ content: String) throws {
-        let (message, failed) = chat.toolExecutor!.writeFile(["path": "a.txt", "content": content])
+    private func agentWrites(_ content: String, to name: String = "a.txt") throws {
+        let (message, failed) = chat.toolExecutor!.writeFile(["path": name, "content": content])
         XCTAssertFalse(failed, message)
     }
 

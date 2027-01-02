@@ -15,6 +15,12 @@ open class CoreToolExecutor {
 
     /// Tracks files changed during this executor's lifetime
     public var changedFiles: [ChangedFile] = []
+    /// How many of them an earlier answer already handed to the review.
+    var reviewedChanges = 0
+    /// What a file held right before a change that Harn announced.
+    var announcedFiles: [String: Data?] = [:]
+    /// Files Harn wrote without the app. Their old text is not known here.
+    var otherChangedPaths: [String] = []
 
     /// In-session cache for file reads
     public var fileReadCache: [String: (content: String, timestamp: Date)] = [:]
@@ -102,6 +108,9 @@ open class CoreToolExecutor {
 
     private func clearWorkspaceScopedState() {
         changedFiles.removeAll()
+        reviewedChanges = 0
+        announcedFiles.removeAll()
+        otherChangedPaths.removeAll()
         lastSeenContent.removeAll()
     }
 
@@ -389,14 +398,4 @@ open class CoreToolExecutor {
         there = (try? URL(fileURLWithPath: there).resourceValues(forKeys: [.canonicalPathKey]).canonicalPath) ?? there
         return missing.reversed().reduce(there) { ($0 as NSString).appendingPathComponent($1) }
     }
-
-    public func getChangeSummary() -> String? {
-        guard !changedFiles.isEmpty else { return nil }
-        var summary = "Files changed (\(changedFiles.count)):\n"
-        for change in changedFiles {
-            summary += "  \(change.path) [\(change.toolName)] — \(change.summary)\n"
-        }
-        return summary
-    }
-
 }

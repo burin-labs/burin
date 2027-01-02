@@ -73,8 +73,10 @@ final class InlineDiffReviewTests: XCTestCase {
             .appendingPathComponent("burin-inline-diff-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: scratchDir, withIntermediateDirectories: true)
 
+        let file = scratchDir.appendingPathComponent("test_accept_all_hunks.swift")
+        try? "a\nB\nc".write(to: file, atomically: true, encoding: .utf8)
         manager.addPendingEdit(
-            filePath: scratchDir.appendingPathComponent("test_accept_all_hunks.swift").path,
+            filePath: file.path,
             oldContent: "a\nb\nc",
             newContent: "a\nB\nc",
             toolName: "edit_file", writer: .person()
@@ -105,8 +107,10 @@ final class InlineDiffReviewTests: XCTestCase {
             .appendingPathComponent("burin-inline-diff-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: scratchDir, withIntermediateDirectories: true)
 
+        let file = scratchDir.appendingPathComponent("test_reject_all_hunks.swift")
+        try? "a\nB\nc".write(to: file, atomically: true, encoding: .utf8)
         manager.addPendingEdit(
-            filePath: scratchDir.appendingPathComponent("test_reject_all_hunks.swift").path,
+            filePath: file.path,
             oldContent: "a\nb\nc",
             newContent: "a\nB\nc",
             toolName: "edit_file", writer: .person()
