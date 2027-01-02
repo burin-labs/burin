@@ -117,7 +117,7 @@ final class NativeRewindAcceptanceTests: XCTestCase {
         XCTAssertTrue(manager.startTurn("Ask two helpers to write the files", images: [], contentBlocks: []))
         try await waitUntil("the answer") { !manager.admittingTurn && !manager.isProcessing }
 
-        let said = manager.entries.map { $0.toolResult ?? $0.text }.joined(separator: "\n")
+        let said = toolCalls(of: manager).map { String(describing: $0) }.joined(separator: "\n")
         XCTAssertEqual(names.map(text), ["by a helper\n", "by a helper\n"], said)
         XCTAssertEqual(Set(review.pendingEdits.map { URL(fileURLWithPath: $0.change.fullPath).lastPathComponent }), Set(names), said)
         review.rejectAll()
@@ -144,13 +144,17 @@ final class NativeRewindAcceptanceTests: XCTestCase {
         ])
         XCTAssertTrue(manager.startTurn("Write notes.txt", images: [], contentBlocks: []))
         try await waitUntil("the next step") {
-            FileManager.default.fileExists(atPath: notes.path) && manager.entries.contains { $0.kind == .toolCall && $0.toolName == "run" }
+            FileManager.default.fileExists(atPath: notes.path) && toolCalls(of: manager).contains { $0.name == "run" }
         }
         XCTAssertTrue(manager.isProcessing)
         manager.cancelCurrentOperation()
         try await waitUntil("the review", timeout: 20) { review.hasPendingEdits }
         review.rejectAll()
         XCTAssertFalse(FileManager.default.fileExists(atPath: notes.path))
+    }
+
+    private func toolCalls(of manager: ConversationManager) -> [ToolCallEntry] {
+        manager.transcriptStore.entries.compactMap { if case .toolCall(let call) = $0 { call } else { nil } }
     }
 
     /// Wall time per phase; assertions between phases are excluded.
