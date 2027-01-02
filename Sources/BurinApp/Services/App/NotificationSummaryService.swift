@@ -55,7 +55,7 @@ enum NotificationSummaryService {
         sessionRoute: SessionTitleService.SessionRoute?,
         timeout: TimeInterval = 20
     ) async -> NotificationSummaryOutcome? {
-        guard !projectRoot.isEmpty, await HarnPipelineInvocation.mayStartBesideTurn(in: projectRoot) else { return nil }
+        guard !projectRoot.isEmpty else { return nil }
 
         var input: [String: HarnValue] = [
             "event": .string(eventKey(event)),
