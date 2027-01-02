@@ -38,7 +38,7 @@ struct EditorPlace {
     }
 }
 
-private extension EditorPlace.Fold {
+extension EditorPlace.Fold {
     /// Nil if a change crosses the edge of what it hides, or if another line now
     /// stands above that: it can begin a different block.
     func moved(by changes: [TextReplacement], from old: NSString, to new: NSString) -> Self? {

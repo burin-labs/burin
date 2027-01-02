@@ -65,7 +65,10 @@ class TerminalTabManager: ObservableObject {
         activeSessionId = session.id
     }
 
-    func launch(_ request: TerminalLaunchRequest) {
+    /// Returns false when the request's folder may not run its code.
+    @discardableResult
+    func launch(_ request: TerminalLaunchRequest) -> Bool {
+        if let root = request.projectRoot, !ProjectPrograms.mayRun(in: root) { return false }
         let session = TerminalSession(
             name: request.title,
             workingDirectory: request.workingDirectory,
@@ -74,6 +77,7 @@ class TerminalTabManager: ObservableObject {
         )
         sessions.append(session)
         activeSessionId = session.id
+        return true
     }
 
     func endAll() {

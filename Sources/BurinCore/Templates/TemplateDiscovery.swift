@@ -419,7 +419,9 @@ extension TemplateDiscovery {
 
 extension TemplateDiscovery {
 
+    /// The checks build the project, so they wait until it is trusted.
     func validateAllTemplates(library: TemplateLibrary, scanResult: ScanResult) {
+        guard WorkspaceTrustStore.shared.allowsProjectPrograms(in: projectRoot) else { return }
         for (idx, tmpl) in library.manifest.templates.enumerated() {
             guard tmpl.scope == .file, !tmpl.compilable else { continue }
             guard let content = library.get(id: tmpl.id)?.content else { continue }

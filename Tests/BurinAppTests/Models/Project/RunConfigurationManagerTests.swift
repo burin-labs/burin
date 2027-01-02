@@ -305,6 +305,21 @@ final class RunConfigurationManagerTests: XCTestCase {
         XCTAssertEqual(manager.activeSessionId, session?.id)
     }
 
+    func testARunConfigurationWaitsUntilItsFolderIsTrusted() {
+        let manager = TerminalTabManager(workingDirectory: tempDir)
+        let before = manager.sessions.count
+        var request = TerminalLaunchRequest(title: "build", command: "make build", workingDirectory: tempDir)
+        request.projectRoot = tempDir
+
+        WorkspaceTrustStore.shared.setTrustLevel(.untrusted, forProjectRoot: tempDir)
+        XCTAssertFalse(manager.launch(request))
+        XCTAssertEqual(manager.sessions.count, before)
+
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: tempDir)
+        XCTAssertTrue(manager.launch(request))
+        XCTAssertEqual(manager.sessions.count, before + 1)
+    }
+
     private func configDirectory() -> String {
         runConfigDir
     }
