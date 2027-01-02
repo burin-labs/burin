@@ -1,3 +1,4 @@
+import BurinCore
 import SwiftUI
 import XCTest
 @testable import BurinApp
@@ -90,8 +91,9 @@ final class MountedEditorWindow {
         let file = (other ?? self).path(name)
         bringToFront()
         NotificationCenter.default.post(name: .openFileInEditor, object: nil, userInfo: ["filePath": file])
-        settle(1)
+        wait { services.conversation.activeFilePath == file }
         XCTAssertEqual(services.conversation.activeFilePath, file, "the switch never happened")
+        settle(1)
     }
 
     /// Offscreen windows never get the keyboard, so say it did.
@@ -154,4 +156,19 @@ final class FrontWindow: NSWindow {
 extension DocumentModel {
     /// Unsaved edits outlive a closed window, and would reach the next test.
     func discardEdits() { change(to: savedContent, basedOn: content) }
+}
+
+/// Records which thread frees an object.
+final class FreeingThread: Sendable {
+    let wasMain = MutexBox<Bool?>(initialState: nil)
+
+    private final class Tag {
+        let wasMain: MutexBox<Bool?>
+        init(_ wasMain: MutexBox<Bool?>) { self.wasMain = wasMain }
+        deinit { wasMain.withLock { $0 = Thread.isMainThread } }
+    }
+
+    func watch(_ object: AnyObject) {
+        objc_setAssociatedObject(object, "FreeingThread", Tag(wasMain), .OBJC_ASSOCIATION_RETAIN)
+    }
 }

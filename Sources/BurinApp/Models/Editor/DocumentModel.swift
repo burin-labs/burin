@@ -236,6 +236,9 @@ class DocumentModel: ObservableObject {
     /// Where the caret was when this file's editor last left the screen.
     var lastSelection: NSRange?
 
+    /// The syntax colors of `content`, shared by everything that shows it.
+    let syntax = DocumentSyntax()
+
     /// Every change to `content`, as steps to take back.
     var undoManager: UndoManager { history.undoManager }
     private let history = DocumentHistory()

@@ -17,12 +17,15 @@ public struct ParseSample: Sendable {
     public let language: String
     public let durationSeconds: Double
     public let byteCount: Int
+    /// Whether the whole text was parsed, rather than what an edit changed.
+    public let isFull: Bool
     public let timestamp: Date
 
-    public init(language: String, durationSeconds: Double, byteCount: Int, timestamp: Date = Date()) {
+    public init(language: String, durationSeconds: Double, byteCount: Int, isFull: Bool = false, timestamp: Date = Date()) {
         self.language = language
         self.durationSeconds = durationSeconds
         self.byteCount = byteCount
+        self.isFull = isFull
         self.timestamp = timestamp
     }
 }
@@ -69,13 +72,13 @@ public final class ParseTimeRecorder: @unchecked Sendable {
         return enabled
     }
 
-    public func record(language: String, durationSeconds: Double, byteCount: Int) {
+    public func record(language: String, durationSeconds: Double, byteCount: Int, isFull: Bool = false) {
         lock.lock()
         guard enabled else { lock.unlock(); return }
         if buffer.count >= Self.maxSamples {
             buffer.removeFirst(buffer.count - Self.maxSamples + 1)
         }
-        buffer.append(ParseSample(language: language, durationSeconds: durationSeconds, byteCount: byteCount))
+        buffer.append(ParseSample(language: language, durationSeconds: durationSeconds, byteCount: byteCount, isFull: isFull))
         lock.unlock()
     }
 
@@ -131,6 +134,7 @@ public final class ParseTimeRecorder: @unchecked Sendable {
 public func recordParseTime<T>(
     language: String,
     byteCount: Int,
+    isFull: Bool = false,
     _ work: () -> T
 ) -> T {
     if !ParseTimeRecorder.shared.isEnabled {
@@ -139,6 +143,6 @@ public func recordParseTime<T>(
     let start = Date()
     let result = work()
     let elapsed = Date().timeIntervalSince(start)
-    ParseTimeRecorder.shared.record(language: language, durationSeconds: elapsed, byteCount: byteCount)
+    ParseTimeRecorder.shared.record(language: language, durationSeconds: elapsed, byteCount: byteCount, isFull: isFull)
     return result
 }
