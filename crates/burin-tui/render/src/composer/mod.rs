@@ -83,6 +83,15 @@ pub struct PasteChip {
 }
 
 impl PasteChip {
+    pub fn new(id: impl Into<String>, text: &str) -> Self {
+        Self {
+            id: id.into(),
+            byte_len: text.len(),
+            line_count: count_lines(text),
+            full_text: text.to_string(),
+        }
+    }
+
     /// The compact label rendered in the buffer, mirroring the TS
     /// `partToLabel` pasted-blob form:
     /// `[ pasted #<id>: <n> lines, <size> ]`.
@@ -461,12 +470,7 @@ impl Composer {
         }
         if should_collapse_paste(text, threshold_lines) {
             self.paste_counter += 1;
-            let chip = PasteChip {
-                id: format!("pb-{}", self.paste_counter),
-                byte_len: text.len(),
-                line_count: count_lines(text),
-                full_text: text.to_string(),
-            };
+            let chip = PasteChip::new(format!("pb-{}", self.paste_counter), text);
             let label = chip.label();
             self.pastes.push(chip);
             // Insert the label verbatim (single-line — labels never contain
@@ -553,6 +557,16 @@ impl Composer {
     /// Edit the buffer while preserving attachments, including external edits.
     pub fn edit_text(&mut self, text: &str) {
         self.editor = Self::text_area_from_text(text);
+    }
+
+    /// Put an unsent message back in front of what is being written.
+    pub fn put_back(&mut self, text: &str, pastes: Vec<PasteChip>, files: Vec<FileMentionChip>) {
+        let draft = self.text();
+        let both = !text.is_empty() && !draft.is_empty();
+        let gap = if both { "\n\n" } else { "" };
+        self.edit_text(&format!("{text}{gap}{draft}"));
+        self.pastes.extend(pastes);
+        self.file_mentions.extend(files);
     }
 
     /// Return the buffer text and clear the composer (submit).

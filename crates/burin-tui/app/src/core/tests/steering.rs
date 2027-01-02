@@ -554,6 +554,7 @@ fn cancelling_a_turn_withdraws_pending_messages_before_the_cancel() {
         "the withdrawal goes out before the cancel"
     );
     assert!(app.pending_steering.is_empty());
+    assert!(app.composer.is_empty());
 
     // Harn confirms the withdrawal; nothing is resent and no turn starts.
     assert!(!apply_render_event(&mut app, &withdrawn(request_id)));
@@ -563,6 +564,111 @@ fn cancelling_a_turn_withdraws_pending_messages_before_the_cancel() {
         req_rx.try_recv().is_err(),
         "a withdrawn message is not resent"
     );
+    assert_eq!(app.composer.text(), "then deploy it");
+    assert!(user_message_texts(&app).is_empty());
+}
+
+#[test]
+fn a_stop_puts_waiting_messages_back_with_everything_attached() {
+    let project = super::canonical_tempdir().unwrap();
+    std::fs::write(project.path().join("notes.txt"), "remember the tests").unwrap();
+    let (transport, mut req_rx) = ChannelTransport::for_test();
+    let mut app = App::new_with_project_root(project.path().to_string_lossy().into_owned());
+    app.session_id = Some("sess-1".into());
+    app.active_prompt_id = Some(7);
+
+    type_line(&mut app, "first @no");
+    let mention = app.composer.active_mention().expect("a mention");
+    let notes = project.path().join("notes.txt");
+    app.composer.insert_file_mention(
+        mention.span,
+        "notes.txt",
+        notes.to_string_lossy(),
+        false,
+        None,
+    );
+    app.composer.insert_str_with_threshold("one\ntwo\nthree", 2);
+    app.composer
+        .attach_image("image/png", "AAAA", 3, "clipboard");
+    submit_prompt_without_checkpoint(&mut app, &transport).expect("steer during turn");
+    let sent = req_rx.try_recv().expect("a delivery prompt")["params"]["prompt"].clone();
+    assert_eq!(sent.as_array().map(Vec::len), Some(4), "{sent}");
+
+    super::super::events::cancel_turn(&mut app, &transport).expect("cancel turn");
+    while req_rx.try_recv().is_ok() {}
+    // An engine that goes away without an answer does not take it along.
+    apply_render_event(&mut app, &RenderEvent::EngineExited { reason: None });
+    submit_prompt_without_checkpoint(&mut app, &transport).expect("send it again");
+    let again = req_rx.try_recv().expect("a prompt")["params"]["prompt"].clone();
+    assert_eq!(again, sent);
+}
+
+/// A stop with two waiting messages, the second with an image, and a draft
+/// with another one.
+fn stop_with_two_waiting() -> (App, [u64; 2]) {
+    let (transport, mut req_rx) = ChannelTransport::for_test();
+    let mut app = App::new_with_project_root("/burin-test/nonexistent-worktree");
+    app.session_id = Some("sess-1".into());
+    app.active_prompt_id = Some(7);
+    let ids = ["one", "two"].map(|text| {
+        type_line(&mut app, text);
+        if text == "two" {
+            app.composer.attach_image("image/png", "VFdP", 3, "two.png");
+        }
+        submit_prompt_without_checkpoint(&mut app, &transport).expect("steer during turn");
+        let id = req_rx.try_recv().expect("a delivery prompt")["id"].as_u64();
+        id.expect("numeric request id")
+    });
+    type_line(&mut app, "draft");
+    app.composer
+        .attach_image("image/png", "RFJBRlQ=", 5, "draft.png");
+    super::super::events::cancel_turn(&mut app, &transport).expect("cancel turn");
+    assert_eq!(app.composer.text(), "draft", "Harn has not answered yet");
+    // A second stop, here through the other way to stop, changes nothing.
+    app.interrupt_in_flight(&transport).expect("stop again");
+    let withdrawals = std::iter::from_fn(|| req_rx.try_recv().ok())
+        .filter(|frame| frame["method"] == "$/cancel_request");
+    assert_eq!(withdrawals.count(), 2);
+    (app, ids)
+}
+
+#[test]
+fn stopped_messages_keep_their_order_however_harn_answers() {
+    let refused = |id: u64| RenderEvent::Error {
+        id: json!(id),
+        code: -32000,
+        message: "busy".into(),
+        data: None,
+    };
+    for first_answer in [withdrawn as fn(u64) -> RenderEvent, refused] {
+        let (mut app, [one, two]) = stop_with_two_waiting();
+        apply_render_event(&mut app, &first_answer(two));
+        assert_eq!(app.composer.text(), "draft", "one answer is still missing");
+        apply_render_event(&mut app, &withdrawn(one));
+        assert_eq!(app.composer.text(), "one\n\ntwo\n\ndraft");
+        let images = app.composer.images().iter();
+        let images: Vec<_> = images.map(|image| image.data_base64.as_str()).collect();
+        assert_eq!(images, ["VFdP", "RFJBRlQ="]);
+        assert!(user_message_texts(&app).is_empty());
+        apply_render_event(&mut app, &withdrawn(one));
+        assert_eq!(app.composer.text(), "one\n\ntwo\n\ndraft");
+    }
+}
+
+#[test]
+fn a_message_the_agent_already_has_does_not_come_back() {
+    let (mut app, [one, two]) = stop_with_two_waiting();
+    apply_render_event(&mut app, &withdrawn(one));
+    apply_render_event(&mut app, &inserted(two));
+    assert_eq!(app.composer.text(), "one\n\ndraft");
+    assert_eq!(app.composer.images().len(), 1, "the draft's own");
+    assert_eq!(user_message_texts(&app), ["two"]);
+
+    let (mut app, [one, two]) = stop_with_two_waiting();
+    apply_render_event(&mut app, &inserted(one));
+    apply_render_event(&mut app, &inserted(two));
+    assert_eq!(app.composer.text(), "draft");
+    assert_eq!(user_message_texts(&app), ["one", "two"]);
 }
 
 /// An accepted steer must leave a durable, classified mark on the timeline.

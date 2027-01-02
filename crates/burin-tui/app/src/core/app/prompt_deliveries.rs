@@ -27,6 +27,21 @@ pub(crate) struct PromptReplacement {
     pub objective: Option<String>,
 }
 
+impl PromptReplacement {
+    fn blocks(&self) -> Vec<Value> {
+        vec![json!({ "type": "text", "text": self.text })]
+    }
+}
+
+/// A message a stop withdrew before the agent read it.
+#[derive(Clone, Debug)]
+pub(crate) struct StoppedMessage {
+    /// The request Harn still has to answer.
+    awaits: Option<u64>,
+    message_id: String,
+    blocks: Vec<Value>,
+}
+
 impl App {
     pub(super) fn deliver_mid_turn(
         &mut self,
@@ -116,6 +131,21 @@ impl App {
                 )),
             });
         }
+        let awaits = Some(pending.request_id);
+        if let Some(index) = self
+            .stopped_messages
+            .iter()
+            .position(|m| m.awaits == awaits)
+        {
+            if outcome == DeliveryOutcome::Inserted {
+                // The agent has it; putting it back would send it twice.
+                self.stopped_messages.remove(index);
+            } else {
+                self.stopped_messages[index].awaits = None;
+            }
+            self.put_back_stopped_messages();
+            return;
+        }
         if let Some(replacement) = self.prompt_replacements.remove(&pending.request_id) {
             match outcome {
                 DeliveryOutcome::Withdrawn { .. } => {
@@ -194,24 +224,69 @@ impl App {
     /// Withdraw every message Harn still holds and drop its row. Sent before
     /// a stop's `session/cancel`, because a pending steer survives the cancel
     /// and would open the next turn. Returns how many rows were dropped.
+    ///
+    /// The messages return to the message box once Harn answers.
     pub(crate) fn withdraw_pending_deliveries(
         &mut self,
         transport: &dyn AcpClientTransport,
     ) -> usize {
+        for held in self.prompt_deliveries.iter() {
+            let replacement = self.prompt_replacements.remove(&held.request_id);
+            // A controller is told that its steer was not delivered, and
+            // `/withdraw` already took the message back for good.
+            let wanted = replacement.is_some()
+                || !held.withdrawn
+                    && !self
+                        .pending_session_control_steers
+                        .contains_key(&held.request_id);
+            let listed = |stopped: &StoppedMessage| stopped.awaits == Some(held.request_id);
+            if wanted && !self.stopped_messages.iter().any(listed) {
+                self.stopped_messages.push(StoppedMessage {
+                    awaits: Some(held.request_id),
+                    message_id: held.message_id.clone(),
+                    blocks: replacement.map_or_else(|| held.blocks.clone(), |new| new.blocks()),
+                });
+            }
+        }
+        for resend in self.queued_prompt_resends.drain(..) {
+            self.stopped_messages.push(StoppedMessage {
+                awaits: None,
+                blocks: resend.blocks(),
+                message_id: resend.message_id,
+            });
+        }
         let _ = self
             .prompt_deliveries
             .withdraw_all(None, |method, params| transport.notify(method, params));
-        self.prompt_replacements.clear();
-        self.queued_prompt_resends.clear();
+        self.put_back_stopped_messages();
         let before = self.pending_steering.len();
         self.pending_steering
             .retain(|row| row.status != PendingSteeringStatus::Queued);
         before - self.pending_steering.len()
     }
 
+    /// Put the messages a stop withdrew back in the message box, all at once,
+    /// so that they keep their order however Harn answers.
+    fn put_back_stopped_messages(&mut self) {
+        if self.stopped_messages.iter().any(|m| m.awaits.is_some()) {
+            return;
+        }
+        // Each goes in front, so the oldest ends up first.
+        for message in std::mem::take(&mut self.stopped_messages).iter().rev() {
+            if let Some(echo_id) = self.rewind.prompt_identities.get(&message.message_id) {
+                self.timeline.retract_message(echo_id);
+            }
+            crate::core::actions::put_back_in_composer(self, &message.blocks);
+        }
+    }
+
     /// The runtime or session these prompts went to is gone; no answer will
     /// come, and a new runtime reuses request ids.
     pub(crate) fn forget_prompt_deliveries(&mut self) {
+        for message in &mut self.stopped_messages {
+            message.awaits = None;
+        }
+        self.put_back_stopped_messages();
         self.prompt_deliveries = Default::default();
         self.prompt_replacements.clear();
         self.queued_prompt_resends.clear();
@@ -264,7 +339,7 @@ impl App {
                 |method, params| transport.request(method, params),
                 &session_id,
                 replacement.delivery,
-                vec![json!({ "type": "text", "text": replacement.text })],
+                replacement.blocks(),
                 Some(replacement.message_id.clone()),
                 replacement.objective.as_deref(),
             )?;

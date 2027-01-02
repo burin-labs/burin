@@ -1355,7 +1355,8 @@ pub(super) fn cancel_turn(app: &mut App, transport: &dyn AcpClientTransport) -> 
     // Withdraw future work even when there is no active turn left to cancel.
     // Harn's pending messages go first: one still pending when the cancel
     // lands would survive it and open the next turn.
-    let dropped_prompts = app.discard_queued_prompts() + app.withdraw_pending_deliveries(transport);
+    app.withdraw_pending_deliveries(transport);
+    let dropped_prompts = app.discard_queued_prompts();
     // A prompt still waiting on its pre-turn checkpoint has not reached the
     // engine, so there is nothing to cancel on the wire — put the text back in
     // the composer and say so. The checkpoint worker finishes on its own; its

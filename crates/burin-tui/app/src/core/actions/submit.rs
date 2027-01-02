@@ -651,6 +651,46 @@ fn composer_prompt_blocks(app: &App) -> Vec<Value> {
     blocks
 }
 
+/// The reverse of [`composer_prompt_blocks`]: put a message nobody read back in
+/// front of the draft, with its images, pastes, and files.
+pub(in crate::core) fn put_back_in_composer(app: &mut App, blocks: &[Value]) {
+    let (mut text, mut pastes, mut files) = ("", Vec::new(), Vec::new());
+    // Images keep the order of the texts they came with.
+    let later = app.composer.images().to_vec();
+    app.composer.clear_images();
+    for block in blocks {
+        let source = block.get("resource").unwrap_or(block);
+        let field = |name: &str| source[name].as_str().unwrap_or_default();
+        if block["type"] == "text" {
+            text = field("text");
+        } else if block["type"] == "image" {
+            let (mime, data) = (field("mimeType"), field("data"));
+            app.composer
+                .attach_image(mime, data, data.len() / 4 * 3, "clipboard");
+        } else if let Some(id) = field("uri").strip_prefix(PASTE_URI) {
+            pastes.push(PasteChip::new(id, field("text")));
+        } else {
+            let path = Path::new(&app.project_root).join(field("name"));
+            files.push(FileMentionChip {
+                id: field("uri").to_string(),
+                relative_path: field("name").to_string(),
+                absolute_path: path.to_string_lossy().into_owned(),
+                is_dir: path.is_dir(),
+                byte_len: None,
+            });
+        }
+    }
+    for image in later {
+        app.composer.attach_image(
+            image.mime_type,
+            image.data_base64,
+            image.byte_len,
+            image.source,
+        );
+    }
+    app.composer.put_back(text, pastes, files);
+}
+
 /// An ACP `image` content block carrying base64 bytes. The shape matches
 /// `harn-serve`'s `AcpContentBlock::Image` (mimeType + data), which it
 /// re-emits to the provider as a multimodal image part.
@@ -700,11 +740,13 @@ fn file_mention_block(chip: &FileMentionChip) -> Option<Value> {
     }))
 }
 
+const PASTE_URI: &str = "memory://composer-paste/";
+
 fn paste_chip_block(chip: &PasteChip) -> Value {
     json!({
         "type": "resource",
         "resource": {
-            "uri": format!("memory://composer-paste/{}", chip.id),
+            "uri": format!("{PASTE_URI}{}", chip.id),
             "name": format!("pasted-{}.txt", chip.id),
             "mimeType": "text/plain",
             "text": chip.full_text.clone(),

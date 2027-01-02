@@ -21,6 +21,8 @@ pub struct PendingDelivery {
     pub delivery: PromptDelivery,
     /// The message's text, for a turn this delivery opens.
     pub text: String,
+    /// The whole message, images included, to hand it back.
+    pub blocks: Vec<Value>,
     pub objective: Option<String>,
     /// A withdrawal went out; Harn still answers the request.
     pub withdrawn: bool,
@@ -69,7 +71,7 @@ impl PromptDeliveries {
             session_prompt_delivery_params(
                 session_id,
                 delivery,
-                blocks,
+                blocks.clone(),
                 Some(&message_id),
                 objective,
             ),
@@ -79,6 +81,7 @@ impl PromptDeliveries {
             message_id,
             delivery,
             text,
+            blocks,
             objective: objective.map(str::to_string),
             withdrawn: false,
         };

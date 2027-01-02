@@ -126,7 +126,7 @@ impl App {
     ///
     /// A cancel is the user withdrawing the work in flight, and silently
     /// running whatever they had lined up behind it would be the opposite of
-    /// stopping. Messages Harn holds are withdrawn by
+    /// stopping. Messages Harn holds go back to the message box in
     /// [`App::withdraw_pending_deliveries`].
     pub fn discard_queued_prompts(&mut self) -> usize {
         let dropped = self.queued_prompts.len();
