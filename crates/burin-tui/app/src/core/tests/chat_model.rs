@@ -18,7 +18,9 @@ use super::{apply_render_event, chunk, App};
 use crate::core::events::{finish_turn, TurnOutcome};
 
 const CHAT: (&str, &str) = ("mlx", "chat-model");
-const CLOUD: (&str, &str) = ("openai", "gpt-4o-mini");
+/// A provider whose address the catalog lets a variable replace. Without that,
+/// the made-up key would go to the real one.
+const CLOUD: (&str, &str) = ("together", "Qwen/Qwen3-235B-A22B-Instruct-2507-tput");
 const NAME: &str = "Parser overview";
 const HEADLINE: &str = "Parser overview is ready";
 
@@ -99,8 +101,10 @@ fn name(
         route,
         Some(children),
     )
-    .ok()
-    .flatten()
+    .unwrap_or_else(|failure| {
+        eprintln!("no name: {}", failure.diagnostic());
+        None
+    })
 }
 
 fn summary(root: &str, route: Option<(&str, &str)>, children: &ModelChildCapability) -> String {
@@ -144,8 +148,8 @@ fn names_and_summaries_ask_only_the_chats_own_model() {
         "LOCAL_LLM_MODEL",
         "MLX_BASE_URL",
         "OLLAMA_HOST",
-        "OPENAI_API_KEY",
-        "OPENAI_BASE_URL",
+        "TOGETHER_AI_API_KEY",
+        "TOGETHER_AI_BASE_URL",
     ]);
     let home = tempfile::tempdir().unwrap();
     let folder = tempfile::tempdir().unwrap();
@@ -166,8 +170,8 @@ fn names_and_summaries_ask_only_the_chats_own_model() {
     env.set("HARN_PROJECT_ROOT", &project);
     env.set("MLX_BASE_URL", &chat.endpoint);
     env.set("OLLAMA_HOST", "http://127.0.0.1:9");
-    env.set("OPENAI_API_KEY", "made-up-key");
-    env.set("OPENAI_BASE_URL", format!("{}/v1", cloud.endpoint));
+    env.set("TOGETHER_AI_API_KEY", "made-up-key");
+    env.set("TOGETHER_AI_BASE_URL", format!("{}/v1", cloud.endpoint));
     let root = project.to_str().unwrap();
     burin_tui_util::workspace_trust::declare_trusted_for_run(root);
     let engine =
@@ -175,7 +179,12 @@ fn names_and_summaries_ask_only_the_chats_own_model() {
             .unwrap();
     let children = engine.model_child_capability().expect("a local engine");
 
-    let asked = || (chat.requests(), cloud.requests());
+    // A chat on the cloud provider does reach its stand-in, so the zeros below
+    // mean something.
+    let cloud_name = name(root, Some(CLOUD), &children);
+    assert_eq!((chat.requests(), cloud.requests()), (0, 1));
+    assert_eq!(cloud_name.as_deref(), Some(NAME));
+    let asked = || (chat.requests(), cloud.requests() - 1);
 
     // No model for the chat: nobody is asked. Then a chat on a local server
     // other than Ollama: only that server is. Every step is recorded before the
@@ -228,12 +237,4 @@ fn names_and_summaries_ask_only_the_chats_own_model() {
         }
         assert_eq!(asked(), expected, "notify: {notify}");
     }
-
-    // A chat on the cloud provider does reach it, so its silence above means something.
-    name(root, Some(CLOUD), &children);
-    assert_eq!(chat.requests(), 4);
-    assert!(
-        cloud.requests() > 0,
-        "the cloud stand-in was never reachable"
-    );
 }
