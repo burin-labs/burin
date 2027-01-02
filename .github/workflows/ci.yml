@@ -206,6 +206,11 @@ jobs:
       - name: Check the documentation links and the menu and shortcut catalog
         if: ${{ !cancelled() && steps.harn.outcome == 'success' }}
         run: ./scripts/harnw run scripts/check-documentation-contracts.harn
+      - name: Check that the feature matrix lists every command and names real files
+        if: ${{ !cancelled() && steps.harn.outcome == 'success' }}
+        run: |
+          ./scripts/harnw test scripts/tests/test_check_cross_surface_matrix_harn.harn
+          ./scripts/harnw run scripts/check-cross-surface-matrix.harn
       - name: Check that the pipelines load in any order
         if: ${{ !cancelled() && steps.harn.outcome == 'success' }}
         run: |
