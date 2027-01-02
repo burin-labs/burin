@@ -665,17 +665,21 @@ extension UnsavedWorkTests {
         var shown: [String?] = []
         var named: [String?] = []
         var read: [[String]] = []
+        var mounted: [String] = []
         LeaveProjectQuestion.chooseLocation = { [unowned self] draft in
             shown.append(window.services.selection.path)
             named.append(draft.filePath)
             read.append(editorTexts(window))
+            mounted.append("\(editors(window))")
             return draft === first ? URL(fileURLWithPath: path("one/chosen.txt")) : nil
         }
         NotificationCenter.default.post(name: .saveAllFiles, object: nil)
         XCTAssertEqual(named, [untitled, inFront])
         XCTAssertEqual(shown, named)
-        XCTAssertEqual(read, [["a draft"], ["another draft"]], "the text in the window")
+        XCTAssertEqual(read, [["a draft"], ["another draft"]], "the text in the window; all editors: \(mounted)")
         XCTAssertEqual(window.services.selection.path, inFront, "the file from before did not come back")
+        wait { self.editors(window).count == 1 }
+        XCTAssertEqual(editors(window).map(\.text), ["another draft"], "an editor stayed behind: \(editors(window))")
     }
 
     /// The half with the keyboard shows another file than the selected one.
@@ -807,11 +811,17 @@ extension UnsavedWorkTests {
         LeaveProjectQuestion.refuseLocation = { [unowned self] in refused.append($0) }
     }
 
-    private func editorTexts(_ window: TestWindow) -> [String] {
-        func search(_ view: NSView) -> [String] {
-            (view as? NativeEditorTextView).map { [$0.string] } ?? view.subviews.flatMap(search)
+    /// What the person can see.
+    private func editorTexts(_ window: TestWindow) -> [String] { editors(window).filter { $0.alpha > 0 }.map(\.text) }
+
+    /// Until a command ends, SwiftUI keeps the editor it replaced in the window,
+    /// fully transparent and behind the new one.
+    private func editors(_ window: TestWindow) -> [(text: String, alpha: CGFloat)] {
+        func search(_ view: NSView, _ above: CGFloat) -> [(text: String, alpha: CGFloat)] {
+            let alpha = view.isHidden ? 0 : view.alphaValue * above
+            return (view as? NativeEditorTextView).map { [($0.string, alpha)] } ?? view.subviews.flatMap { search($0, alpha) }
         }
-        return window.window.contentView.map(search) ?? []
+        return window.window.contentView.map { search($0, 1) } ?? []
     }
 
     private func path(_ name: String) -> String { directory.appendingPathComponent(name).path }
