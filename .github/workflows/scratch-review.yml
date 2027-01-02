@@ -4,7 +4,7 @@ name: Scratch review
 
 on:
   push:
-    branches: [scratch/review-files]
+    branches: [scratch/review-files-2]
 
 permissions:
   contents: read
@@ -97,4 +97,4 @@ jobs:
           BURIN_SKIP_KEYCHAIN: "1"
         run: >-
           make -o host-core -o tui-binary swift-test ARGS='--skip-build --parallel --verbose
-          --filter ReviewOnRealFilesTests --filter UnifiedReviewModelTests --filter InlineDiffReviewTests'
+          --filter ReviewOnRealFilesTests --filter UnifiedReviewModelTests --filter InlineDiffReviewTests --filter MultiRootTests --filter CoreToolExecutor --filter HarnHostServerCacheInvalidationTests --filter DeclaredHostCapabilityManifestTests'
