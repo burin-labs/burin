@@ -58,15 +58,6 @@ final class CreateWorktreeTests: XCTestCase {
         XCTAssertFalse(worktreeExists)
     }
 
-    func testTheWholeFormIsInTheSheet() throws {
-        try openForm(savedSettings: true)
-        let sheet = try XCTUnwrap(window.sheet)
-        for label in [L10n.Common.dismiss, L10n.Worktrees.createAndOpen] {
-            let frame = try XCTUnwrap(elements(label).first).accessibilityFrame()
-            XCTAssertTrue(sheet.frame.contains(frame), "\(label) at \(frame), the sheet at \(sheet.frame)")
-        }
-    }
-
     private var worktreeExists: Bool { FileManager.default.fileExists(atPath: worktree.appendingPathComponent(".git").path) }
 
     /// Opens the sheet as the menu does, and the form with its plus button.

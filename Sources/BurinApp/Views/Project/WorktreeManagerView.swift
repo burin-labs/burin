@@ -66,7 +66,8 @@ struct WorktreeManagerView: View {
                 errorBanner(error)
             }
         }
-        .frame(width: 680, height: showCreateForm ? 720 : 360)
+        // One height: an open sheet keeps its size when the form appears, and would cut it off.
+        .frame(width: 680, height: 720)
         .onAppear {
             loadWorktrees()
             loadWorktreeEnvironment()
@@ -104,7 +105,7 @@ struct WorktreeManagerView: View {
             Spacer()
 
             Button {
-                showCreateForm.toggle()
+                withAnimation { showCreateForm.toggle() }
             } label: {
                 Image(systemName: showCreateForm ? "minus.circle" : "plus.circle")
                     .font(.burin(BurinFontSize.headline))

@@ -258,30 +258,24 @@ public enum RepoEnvironmentProfileDoctor {
         profile: RepoEnvironmentProfile,
         projectRoot: String,
         source: String,
-        profileExists: Bool,
-        additionalIssues: [String] = []
+        profileExists: Bool
     ) -> RepoEnvironmentProfileDoctorReport {
         do {
-            var report = try EnvironmentPipeline.doctorReport(
+            return try EnvironmentPipeline.doctorReport(
                 profile: profile,
                 projectRoot: projectRoot,
                 source: source,
                 profileExists: profileExists
             )
-            if !additionalIssues.isEmpty {
-                report.issues = additionalIssues + report.issues
-                report.valid = report.issues.isEmpty
-            }
-            return report
         } catch {
-            // Pipeline unavailable: fail closed with the caller's issues plus an
-            // unavailable marker, so `validate` never silently returns "ok".
+            // Pipeline unavailable: fail closed with an unavailable
+            // marker, so `validate` never silently returns "ok".
             return RepoEnvironmentProfileDoctorReport(
                 profilePath: RepoEnvironmentProfile.path(projectRoot: projectRoot),
                 profileExists: profileExists,
                 source: source,
                 schemaVersion: profile.schemaVersion,
-                issues: additionalIssues + [unavailableIssue(error)]
+                issues: [unavailableIssue(error)]
             )
         }
     }
