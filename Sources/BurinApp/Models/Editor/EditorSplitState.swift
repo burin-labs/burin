@@ -147,6 +147,8 @@ class EditorSplitState: ObservableObject {
         paneFiles[focusedPane] = path
     }
 
+    var fileInFocusedPane: String? { file(for: focusedPane) }
+
     func editorPane(_ pane: PaneID) -> EditorPane {
         EditorPane(id: pane, splitFrom: origins[pane])
     }

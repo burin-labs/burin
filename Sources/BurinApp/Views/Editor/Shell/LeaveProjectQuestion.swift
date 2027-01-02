@@ -58,9 +58,15 @@ enum LeaveProjectQuestion {
     /// The window shows the file while the save panel asks for its place.
     private static func choosePlace(for draft: DocumentModel) -> URL? {
         let services = ProjectWindows.shared.open.last { $0.documents.all[draft.filePath] === draft }
-        let shown = services?.selection.path
-        services?.selection.path = draft.filePath
-        defer { services?.selection.path = shown }
+        let selection = services?.selection
+        // A click moves between the halves of a split editor without selecting
+        // the half's file, so that file is not always the selected one.
+        let (shown, inPane) = (selection?.path, selection?.splitState.fileInFocusedPane)
+        selection?.path = draft.filePath
+        defer {
+            selection?.path = shown
+            if let inPane { selection?.splitState.selectFile(inPane) }
+        }
         services?.window?.makeKeyAndOrderFront(nil)
         // At once, so that the panel never stands before another file's text.
         services?.window?.contentView?.layoutSubtreeIfNeeded()
