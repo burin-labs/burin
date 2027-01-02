@@ -92,7 +92,7 @@ public enum TestProcessRunner {
         #endif
     }
 
-    #if os(Linux)
+    #if os(Linux) || os(macOS)
     private static func runWithPOSIXProcess(config: ProcessRunConfig) throws -> TestProcessResult {
         let outputDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent("burin-test-process-\(UUID().uuidString)", isDirectory: true)
@@ -101,8 +101,30 @@ public enum TestProcessRunner {
 
         let stdoutURL = outputDirectory.appendingPathComponent("stdout.log")
         let stderrURL = outputDirectory.appendingPathComponent("stderr.log")
+        let pid = try spawn(config, stdoutURL: stdoutURL, stderrURL: stderrURL)
+        let status = waitForPOSIXProcess(pid, timeout: config.timeout, killGrace: config.killGrace)
+        guard let status else {
+            throw TestProcessError.timedOut(config.timeout)
+        }
 
+        let stdout = try String(contentsOf: stdoutURL, encoding: .utf8)
+        let stderr = try String(contentsOf: stderrURL, encoding: .utf8)
+        let reason: Process.TerminationReason = wasSignaled(status) ? .uncaughtSignal : .exit
+        let exitCode = wasSignaled(status) ? signalCode(status) : statusCode(status)
+        return TestProcessResult(
+            exitCode: exitCode,
+            stdout: stdout,
+            stderr: stderr,
+            terminationReason: reason
+        )
+    }
+
+    static func spawn(_ config: ProcessRunConfig, stdoutURL: URL, stderrURL: URL) throws -> pid_t {
+        #if os(macOS)
+        var actions: posix_spawn_file_actions_t?
+        #else
         var actions = posix_spawn_file_actions_t()
+        #endif
         let actionStatus = posix_spawn_file_actions_init(&actions)
         guard actionStatus == 0 else {
             throw TestProcessError.launchFailed(
@@ -141,25 +163,17 @@ public enum TestProcessRunner {
             throw TestProcessError.launchFailed("posix_spawn failed: \(posixErrorMessage(spawnStatus))")
         }
 
-        let status = waitForPOSIXProcess(pid, timeout: config.timeout, killGrace: config.killGrace)
-        guard let status else {
-            throw TestProcessError.timedOut(config.timeout)
-        }
-
-        let stdout = try String(contentsOf: stdoutURL, encoding: .utf8)
-        let stderr = try String(contentsOf: stderrURL, encoding: .utf8)
-        let reason: Process.TerminationReason = wasSignaled(status) ? .uncaughtSignal : .exit
-        let exitCode = wasSignaled(status) ? signalCode(status) : statusCode(status)
-        return TestProcessResult(
-            exitCode: exitCode,
-            stdout: stdout,
-            stderr: stderr,
-            terminationReason: reason
-        )
+        return pid
     }
 
+    #if os(macOS)
+    private typealias FileActions = posix_spawn_file_actions_t?
+    #else
+    private typealias FileActions = posix_spawn_file_actions_t
+    #endif
+
     private static func configurePOSIXFileActions(
-        _ actions: inout posix_spawn_file_actions_t,
+        _ actions: inout FileActions,
         cwd: UnsafeMutablePointer<CChar>?,
         stdoutURL: URL,
         stderrURL: URL
@@ -167,11 +181,16 @@ public enum TestProcessRunner {
         defer { if let cwd { free(cwd) } }
 
         if let cwd {
+            #if os(macOS)
+            guard #available(macOS 26.0, *) else {
+                throw TestProcessError.launchFailed("Changing directories needs macOS 26")
+            }
+            let status = posix_spawn_file_actions_addchdir(&actions, cwd)
+            #else
             let status = posix_spawn_file_actions_addchdir_np(&actions, cwd)
+            #endif
             guard status == 0 else {
-                throw TestProcessError.launchFailed(
-                    "posix_spawn_file_actions_addchdir_np failed: \(posixErrorMessage(status))"
-                )
+                throw TestProcessError.launchFailed("Could not set the working directory: \(posixErrorMessage(status))")
             }
         }
 
@@ -202,46 +221,38 @@ public enum TestProcessRunner {
         }
     }
 
-    private static func waitForPOSIXProcess(
+    static func waitForPOSIXProcess(
         _ pid: pid_t,
         timeout: TimeInterval,
         killGrace: TimeInterval
     ) -> Int32? {
-        let termDeadline = Date().addingTimeInterval(timeout)
-        while Date() < termDeadline {
-            if let status = reap(pid, options: WNOHANG) {
-                return status
+        for (signal, duration) in [(nil, timeout), (SIGTERM, killGrace), (SIGKILL, killGrace)] {
+            if let signal { _ = kill(pid, signal) }
+            let deadline = Date().addingTimeInterval(duration)
+            while true {
+                switch poll(pid) {
+                case .exited(let status): return status
+                case .lost: return nil
+                case .running: break
+                }
+                guard Date() < deadline else { break }
+                Thread.sleep(forTimeInterval: 0.02)
             }
-            Thread.sleep(forTimeInterval: 0.02)
         }
-
-        _ = kill(pid, SIGTERM)
-        let killDeadline = Date().addingTimeInterval(killGrace)
-        while Date() < killDeadline {
-            if let status = reap(pid, options: WNOHANG) {
-                return status
-            }
-            Thread.sleep(forTimeInterval: 0.02)
-        }
-
-        _ = kill(pid, SIGKILL)
-        return reap(pid, options: 0)
+        return nil
     }
 
-    private static func reap(_ pid: pid_t, options: Int32) -> Int32? {
+    enum ChildState {
+        case running, exited(Int32), lost
+    }
+
+    static func poll(_ pid: pid_t) -> ChildState {
         var status: Int32 = 0
         while true {
-            let result = waitpid(pid, &status, options)
-            if result == pid {
-                return status
-            }
-            if result == 0 {
-                return nil
-            }
-            if errno == EINTR {
-                continue
-            }
-            return nil
+            let result = waitpid(pid, &status, WNOHANG)
+            if result == pid { return .exited(status) }
+            if result == 0 { return .running }
+            if errno != EINTR { return .lost }
         }
     }
 

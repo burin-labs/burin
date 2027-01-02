@@ -37,31 +37,24 @@ final class PrivacyBoundaryIntegrationTests: XCTestCase {
         try SubprocessIntegrationTestSupport.requireOptIn()
     }
 
+    func testModelFixtureReportsAnEarlyExitBeforeTheFirstRequest() throws {
+        let root = try makeTemporaryDirectory(prefix: "invalid-model-plan")
+        let plan = root.appendingPathComponent("responses.json")
+        try "[]".write(to: plan, atomically: true, encoding: .utf8)
+        XCTAssertThrowsError(try TestModelServer(receipt: root.appendingPathComponent("requests.json"), responsePlan: plan)) {
+            guard case TestProcessError.launchFailed = $0 else { return XCTFail("unexpected error \($0)") }
+        }
+    }
+
     func testNativeBridgeRefusesHostedInferenceBeforeProviderTransport() async throws {
         let binary = try SubprocessIntegrationTestSupport.requireHarnBinary()
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("burin-model-privacy-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let receipt = directory.appendingPathComponent("requests.json")
-        let server = Process()
-        server.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("Fixtures/privacy-model-server.py")
-        server.arguments = ["python3", fixture.path, receipt.path, String(ProcessInfo.processInfo.processIdentifier)]
-        let serverOutput = Pipe()
-        server.standardOutput = serverOutput
-        try server.run()
-        defer {
-            server.terminate()
-            server.waitUntilExit()
-        }
-        var endpointData = Data()
-        while let byte = try serverOutput.fileHandleForReading.read(upToCount: 1), !byte.isEmpty {
-            if byte == Data([10]) { break }
-            endpointData.append(byte)
-        }
-        let endpoint = try XCTUnwrap(String(data: endpointData, encoding: .utf8))
-        XCTAssertTrue(endpoint.hasPrefix("http://127.0.0.1:"), "the provider listener must bind before prompting")
+        let server = try TestModelServer(receipt: receipt)
+        defer { server.close() }
+        let endpoint = server.endpoint
         let providers = directory.appendingPathComponent("providers.toml")
         try "[providers.groq]\nbase_url = \"\(endpoint)/v1\"\nauth_style = \"none\"\n[providers.local]\nbase_url = \"\(endpoint)\"\nauth_style = \"none\"\n"
             .write(to: providers, atomically: true, encoding: .utf8)

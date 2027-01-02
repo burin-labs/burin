@@ -6,17 +6,6 @@ import XCTest
 
 @MainActor
 final class HarnDebugPrivacyIntegrationTests: XCTestCase {
-    private func readEndpoint(from output: Pipe) throws -> String {
-        var data = Data()
-        while let byte = try output.fileHandleForReading.read(upToCount: 1), !byte.isEmpty {
-            if byte == Data([10]) { break }
-            data.append(byte)
-        }
-        let endpoint = try XCTUnwrap(String(data: data, encoding: .utf8))
-        XCTAssertTrue(endpoint.hasPrefix("http://127.0.0.1:"))
-        return endpoint
-    }
-
     /// The debugger refuses a folder nobody trusted.
     private func trustedFolder() throws -> URL {
         let root = FileManager.default.temporaryDirectory
@@ -35,20 +24,9 @@ final class HarnDebugPrivacyIntegrationTests: XCTestCase {
         _ = try SubprocessIntegrationTestSupport.requireResolved(HarnDebugAdapterLocator.locate(), named: "harn-dap")
         let root = try trustedFolder()
         let receipt = root.appendingPathComponent("requests.json")
-        let fixture = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("Fixtures/privacy-model-server.py")
-        let server = Process()
-        server.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        server.arguments = ["python3", fixture.path, receipt.path, String(ProcessInfo.processInfo.processIdentifier)]
-        let output = Pipe()
-        server.standardOutput = output
-        try server.run()
-        defer {
-            server.terminate()
-            server.waitUntilExit()
-        }
-        let endpoint = try readEndpoint(from: output)
+        let server = try TestModelServer(receipt: receipt)
+        defer { server.close() }
+        let endpoint = server.endpoint
         let providers = root.appendingPathComponent("providers.toml")
         try "[providers.groq]\nbase_url = \"\(endpoint)/v1\"\nauth_style = \"none\"\n"
             .write(to: providers, atomically: true, encoding: .utf8)
