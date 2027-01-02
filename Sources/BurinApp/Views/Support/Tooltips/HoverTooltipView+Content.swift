@@ -157,13 +157,16 @@ class HoverTooltipWindow: NSPanel {
         scrollView.scrollerStyle = .overlay
         scrollView.drawsBackground = false
         scrollView.documentView = view
-        scrollView.wantsLayer = true
-        scrollView.layer?.cornerRadius = BurinCornerRadius.base
-        scrollView.layer?.masksToBounds = true
-        scrollView.layer?.borderWidth = 1
-        scrollView.layer?.borderColor = HoverTooltipPalette.border.cgColor
-        scrollView.layer?.backgroundColor = HoverTooltipPalette.background.cgColor
-        contentView = scrollView
+        // A scroll view does not keep a background and border set on its own layer.
+        let box = NSView(frame: scrollView.frame)
+        box.addSubview(scrollView)
+        contentView = box
+        box.wantsLayer = true
+        box.layer?.cornerRadius = BurinCornerRadius.base
+        box.layer?.masksToBounds = true
+        box.layer?.borderWidth = 1
+        box.layer?.borderColor = HoverTooltipPalette.border.cgColor
+        box.layer?.backgroundColor = HoverTooltipPalette.background.cgColor
 
         if let visible = parentWindow.screen?.visibleFrame {
             var origin = frame.origin

@@ -52,7 +52,7 @@ final class HoverValueTests: XCTestCase {
         let box = try show(String(repeating: "many words and ", count: 400))
         XCTAssertLessThanOrEqual(box.frame.width, 390)
         XCTAssertEqual(box.frame.height, 234)
-        let scroll = try XCTUnwrap(box.contentView as? NSScrollView)
+        let scroll = try XCTUnwrap(box.contentView?.subviews.first as? NSScrollView)
         XCTAssertGreaterThan(try XCTUnwrap(scroll.documentView).frame.height, scroll.contentSize.height * 2)
     }
 
@@ -61,7 +61,7 @@ final class HoverValueTests: XCTestCase {
         let box = try show("{\n  name: \"pears\",\n  sizes: [\n    1,\n    2\n  ]\n}")
         XCTAssertGreaterThan(box.frame.height, small * 2)
         XCTAssertLessThan(box.frame.height, 234)
-        let scroll = try XCTUnwrap(box.contentView as? NSScrollView)
+        let scroll = try XCTUnwrap(box.contentView?.subviews.first as? NSScrollView)
         XCTAssertLessThanOrEqual(try XCTUnwrap(scroll.documentView).frame.height, scroll.contentSize.height)
     }
 
