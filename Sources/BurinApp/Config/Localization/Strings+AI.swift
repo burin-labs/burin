@@ -179,9 +179,12 @@ extension L10n {
         static let captureHypothesis = String(localized: "Capture hypothesis…")
         static let retryFromHere = String(localized: "Retry from here")
         static let copy = String(localized: "Copy")
+        static let notSent = String(localized: "Not sent")
+        static let sendAgain = String(localized: "Retry")
+        static let deletedElsewhere = String(
+            localized: "This chat was deleted in another window or app, so your message wasn't sent. Retry sends it in a new chat."
+        )
         static let rollbackToHere = String(localized: "Rollback to here")
-        static let previousVariant = String(localized: "Previous response variant")
-        static let nextVariant = String(localized: "Next response variant")
         static let collapseThinking = String(localized: "Collapse thinking details")
         static let expandThinking = String(localized: "Expand thinking details")
         /// Read out for a row Burin wrote about the run, so it is not mistaken

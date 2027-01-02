@@ -35,7 +35,7 @@ pub fn question(locale: Locale) -> GithubCliLoginQuestion {
     GithubCliLoginQuestion {
         title: locale.translate("Let the agent use your GitHub login?"),
         detail: locale.translate(
-            "Read-only gh commands, like listing issues, would use your gh login and can see your private repositories. Burin keeps it in memory and gives it to gh alone. Commands that change anything never get it.",
+            "Read-only gh commands, like listing issues, would use your gh login and can see your private repositories. Burin keeps it in memory and gives it to gh alone. Burin never gives it to commands that change anything.",
         ),
         allow: locale.translate("Allow"),
         not_now: locale.translate("Not now"),

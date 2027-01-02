@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import Darwin
+import SwiftTerm
 import XCTest
 @testable import BurinApp
 
@@ -37,6 +38,23 @@ final class TerminalTests: XCTestCase {
                 "TERM=xterm-256color"
             ]
         )
+    }
+
+    func testZoomKeepsTheTerminalsTextAndPlace() throws {
+        let terminal = TerminalView(frame: CGRect(x: 0, y: 0, width: 600, height: 300))
+        terminal.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
+        terminal.feed(text: (1...400).map { "line \($0)\r\n" }.joined())
+        let rows = terminal.terminalDimensions.rows
+
+        PTYTerminalViewRepresentable.change(terminal, to: .monospacedSystemFont(ofSize: 20.5, weight: .regular))
+        XCTAssertLessThan(terminal.terminalDimensions.rows, rows)
+        XCTAssertEqual(terminal.scrollPosition, 1, accuracy: 0.01, "The prompt scrolled out of view.")
+
+        terminal.scroll(toPosition: 0.5)
+        PTYTerminalViewRepresentable.change(terminal, to: .monospacedSystemFont(ofSize: 10.5, weight: .regular))
+        XCTAssertEqual(terminal.scrollPosition, 0.5, accuracy: 0.05, "The reader lost their place.")
+        let text = String(decoding: terminal.getBufferAsData(), as: UTF8.self)
+        XCTAssertTrue(text.contains("line 1\n") && text.contains("line 400\n"), "Text was lost.")
     }
 
     func testCleanZshPTYStartsWithSelfErasingPartialLineMarker() throws {

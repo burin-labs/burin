@@ -23,7 +23,7 @@ struct CrystallizationInboxSidebarView: View {
             if store.items.isEmpty {
                 emptyState
             } else {
-                SidebarListDetail {
+                SidebarListDetail(page: "learned") {
                     candidateList
                 } detail: {
                     detailColumn

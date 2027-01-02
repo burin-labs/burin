@@ -147,6 +147,7 @@ public final class HarnWorkflowPatchRunner: Sendable {
     }
 
     private func buildInvocation(spec: InvocationSpec) throws -> HarnWorkflowPreviewRunner.LaunchInvocation {
+        try WorkspaceTrustStore.shared.requireProjectPrograms(in: spec.projectRoot)
         guard let binaryPath = HarnVMBridge.findHarnBinary(config: spec.config) else {
             throw HarnWorkflowPatchRunnerError.harnBinaryNotFound
         }

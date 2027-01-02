@@ -41,6 +41,16 @@ final class AgentMessageBubbleOriginTests: XCTestCase {
         XCTAssertFalse(images.contains("info.circle"), "model reply picked up the notice glyph: \(images)")
     }
 
+    func testAMessageThatWasNotSentSaysSoAndCanBeSentAgain() throws {
+        var entry = ChatEntry(kind: .userMessage, text: "Hello", origin: .ideUser, stream: .conversation)
+        entry.isUnsent = true
+        var retries = 0
+        let view = AgentMessageBubble(entry: entry, onRetryUnsent: { retries += 1 })
+        XCTAssertNoThrow(try view.inspect().find(text: L10n.Chat.notSent))
+        try view.inspect().find(button: L10n.Chat.sendAgain).tap()
+        XCTAssertEqual(retries, 1)
+    }
+
     func testSystemNoticeStillRendersItsText() throws {
         let view = bubble(origin: .system)
         let texts = try view.inspect().findAll(ViewType.Text.self).compactMap { try? $0.string() }

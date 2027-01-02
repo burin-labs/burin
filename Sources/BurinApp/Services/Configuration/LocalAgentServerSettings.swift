@@ -13,7 +13,8 @@ import BurinCore
 enum LocalAgentServerSettings {
     static let defaultBaseURL = "http://127.0.0.1:8787"
     private static let baseURLKey = "burin_localAgentServerBaseURL"
-    private static let credentialKey = "local-agent-server-token"
+    static let environmentTokenKey = "HARN_SERVE_API_KEY"
+    static let credentialKey = "local-agent-server-token"
     private static let runtimeModeKey = "burin_harnRuntimeMode"
 
     static var baseURLString: String {
@@ -54,28 +55,12 @@ enum LocalAgentServerSettings {
         }
     }
 
-    @MainActor
-    static func apiToken() async -> String? {
-        if let env = ProcessInfo.processInfo.environment["HARN_SERVE_API_KEY"], !env.isEmpty {
-            return env
-        }
-        let stored = await BurinCredentialClient.shared.get(credentialKey) ?? ""
-        return stored.isEmpty ? nil : stored
-    }
-
-    @MainActor
-    static func save(baseURL: String, token: String) async {
+    static func save(baseURL: String) {
         let trimmedURL = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmedURL.isEmpty || trimmedURL == defaultBaseURL {
             UserDefaults.standard.removeObject(forKey: baseURLKey)
         } else {
             UserDefaults.standard.set(trimmedURL, forKey: baseURLKey)
-        }
-        let trimmedToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmedToken.isEmpty {
-            await BurinCredentialClient.shared.delete(credentialKey)
-        } else {
-            await BurinCredentialClient.shared.set(credentialKey, value: trimmedToken)
         }
     }
 }

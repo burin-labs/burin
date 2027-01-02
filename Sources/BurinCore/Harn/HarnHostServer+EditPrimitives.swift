@@ -82,11 +82,6 @@ extension HarnHostServer {
         InvalidationCascade.invalidateCaches(
             path: fullPath, projectRoot: environment.projectRoot
         )
-        if let toolExec = environment.toolExecutor {
-            toolExec.fileReadCache = toolExec.fileReadCache.filter {
-                !$0.key.hasPrefix(fullPath)
-            }
-        }
         environment.notifyFilesChanged([fullPath])
         return .object(["success": .bool(true)])
     }

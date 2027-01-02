@@ -54,6 +54,8 @@ extension EditorView {
         }
 
         finishProjectBinding(newWorkspace)
+        // One that came while the project opened.
+        if let newWorkspace { seedPendingHandoffIfNeeded(for: newWorkspace) }
         drainPendingSystemIntegrationAction()
     }
 
@@ -71,6 +73,7 @@ extension EditorView {
     func handleWorkspaceTrustChanged() async {
         guard let workspace = fileSystem.workspace else { return }
         conversation.stopIfTrustWasTakenAway()
+        harnSidebarStore.stopIfTrustWasTakenAway()
         configureConversation()
         configureServices(for: workspace)
     }
@@ -91,7 +94,7 @@ extension EditorView {
         dashboardHomeViewModel.configure(projectRoot: nil)
         conversation.worktreeInfo = nil
         isEnriching = false
-        dismissEnrichmentPrompt()
+        asksToAnalyze = false
         enrichmentEstimate = nil
         enrichmentReadinessStatus = .hidden
         enrichmentPhase = "Analyzing conventions..."
@@ -172,17 +175,11 @@ extension EditorView {
 
     var bodyWithWorkspaceFileHandlers: some View {
         bodyWithObservers
-        .onWindowCommand(.openFolder) { _ in
-            fileSystem.openFolderDialog()
-        }
         .onWindowCommand(.addRootToWorkspace) { notification in
             handleAddRootCommandSelection(scopeAlert: ScopeAlertReminderContext.request(from: notification))
         }
         .onWindowCommand(.reanchorWorkspace) { notification in
             handleReanchorCommandSelection(scopeAlert: ScopeAlertReminderContext.request(from: notification))
-        }
-        .onWindowCommand(.newProject) { _ in
-            showNewProjectWizard = true
         }
     }
 
@@ -241,11 +238,6 @@ extension EditorView {
                         highlightedDirectoryPath = nil
                     }
                 }
-            }
-        }
-        .onWindowCommand(.openRecentProject) { notification in
-            if let path = notification.userInfo?["path"] as? String {
-                fileSystem.openFolder(at: path)
             }
         }
     }
@@ -417,7 +409,7 @@ extension EditorView {
     func reviewConventionAnalysis() {
         guard fileSystem.rootPath != nil else { return }
         if enrichmentEstimate != nil, !isEnriching {
-            activeEditorAlert = .enrichment
+            asksToAnalyze = true
         } else {
             showAgentContextWorkbench = true
         }
@@ -439,10 +431,6 @@ extension EditorView {
         .onChange(in: RepoScanner.shared, of: \.isScanning) { isScanning in
             if !isScanning { checkEnrichmentNeeded() }
         }
-    }
-
-    private func dismissEnrichmentPrompt() {
-        if activeEditorAlert == .enrichment { activeEditorAlert = nil }
     }
 
     func checkEnrichmentNeeded() {
@@ -470,7 +458,7 @@ extension EditorView {
         enrichmentReadinessStatus = check.map {
             ProjectContextReadinessStatus.resolve(intake: $0.intake, hasEstimate: true)
         } ?? .hidden
-        dismissEnrichmentPrompt()
+        asksToAnalyze = false
     }
 
     func analyzeContextNow(projectRoot: String) {

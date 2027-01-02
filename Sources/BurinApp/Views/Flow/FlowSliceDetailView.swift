@@ -16,11 +16,14 @@ struct FlowSliceDetailView: View {
 
     @State private var hoveredAtomId: String?
 
-    private var canAccept: Bool {
-        proposal.conflicts.isEmpty
-            && !proposal.invariants.contains(where: { $0.verdict == .block })
-            && proposal.requiredTests.allSatisfy { $0.status != .failed && $0.status != .error }
-            && service.pendingDecisionSliceID != proposal.id
+    /// Why the proposal cannot be accepted yet, or nil when it can.
+    private var acceptBlocker: String? {
+        if !proposal.conflicts.isEmpty { return L10n.FlowSliceReview.conflictsBlockAcceptHint }
+        if proposal.invariants.contains(where: { $0.verdict == .block }) { return L10n.FlowSliceReview.blockedHint }
+        if proposal.requiredTests.contains(where: { $0.status == .failed || $0.status == .error }) {
+            return L10n.FlowSliceReview.testsBlockAcceptHint
+        }
+        return nil
     }
 
     var body: some View {
@@ -48,7 +51,7 @@ struct FlowSliceDetailView: View {
             FlowSliceActionsFooter(
                 proposal: proposal,
                 service: service,
-                canAccept: canAccept
+                acceptBlocker: acceptBlocker
             )
         }
     }
@@ -67,14 +70,13 @@ struct FlowSliceDetailView: View {
                 FlowSliceStatePill(state: proposal.state)
                 Spacer()
             }
-            HStack(spacing: BurinSpacing.md) {
+            FlowLayout(spacing: BurinSpacing.md) {
                 metaField(label: L10n.FlowSliceReview.captainLabel, value: proposal.captain.persona)
                 if let intentId = proposal.intentId {
                     metaField(label: L10n.FlowSliceReview.intentLabel, value: intentId)
                 }
                 metaField(label: L10n.FlowSliceReview.createdLabel, value: relativeDateLabel(proposal.createdAt))
                 metaField(label: L10n.FlowSliceReview.updatedLabel, value: relativeDateLabel(proposal.updatedAt))
-                Spacer()
             }
         }
         .padding(BurinSpacing.md)
@@ -111,11 +113,6 @@ struct FlowSliceDetailView: View {
                             }
                         )
                     }
-                    InfoBanner(
-                        symbol: "exclamationmark.triangle.fill",
-                        tint: .orange,
-                        message: L10n.FlowSliceReview.conflictsBlockAcceptHint
-                    )
                 }
             }
         }
@@ -155,13 +152,7 @@ struct FlowSliceDetailView: View {
                         FlowSliceInvariantRow(result: invariant)
                     }
                 }
-                if proposal.invariants.contains(where: { $0.verdict == .block }) {
-                    InfoBanner(
-                        symbol: "exclamationmark.octagon.fill",
-                        tint: .red,
-                        message: L10n.FlowSliceReview.blockedHint
-                    )
-                } else if proposal.invariants.contains(where: { $0.verdict == .requireApproval }) {
+                if acceptBlocker == nil, proposal.invariants.contains(where: { $0.verdict == .requireApproval }) {
                     InfoBanner(
                         symbol: "person.badge.shield.checkmark",
                         tint: .orange,

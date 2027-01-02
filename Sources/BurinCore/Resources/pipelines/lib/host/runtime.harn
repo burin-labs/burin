@@ -340,6 +340,18 @@ pub fn host_task(env: HarnessEnv) -> string {
   return ""
 }
 
+/** The input of the helper whose call is being checked. Every such call sets it. */
+let _handed_over_input: dict<string, unknown>? = nil
+
+/**
+ * Keep `input` for code that runs under a helper's rights, which don't include
+ * asking the host for it. Where the host answers, its answer counts.
+ */
+pub fn hand_over_pipeline_input(input: dict<string, unknown>) -> nil {
+  _handed_over_input = input
+  return nil
+}
+
 /**
  * Get the host-injected pipeline input payload.
  *
@@ -362,6 +374,9 @@ pub fn host_pipeline_input(env: HarnessEnv) -> dict<string, unknown> {
     return input
   }
   const error = unwrap_err(result)
+  if _handed_over_input != nil && error_category(error) == "tool_rejected" {
+    return _handed_over_input
+  }
   // Harn exposes string errors; only an absent standalone transport permits this fallback.
   if error != "Runtime error: host_call: unsupported operation runtime.pipeline_input"
     || (env.get("BURIN_PIPELINE_INPUT_JSON") ?? "").trim() == "" {
