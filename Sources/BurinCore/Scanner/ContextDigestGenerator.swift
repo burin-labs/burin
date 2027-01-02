@@ -62,10 +62,9 @@ private struct HarnContextDigestRecord: Decodable {
     let directory: String?
     let sourceDirectories: [String]?
     let body: String
-    let testCommand: String?
 
     private enum CodingKeys: String, SnakeCaseCodingKey {
-        case id, name, language, directory, sourceDirectories, body, taskType, testCommand
+        case id, name, language, directory, sourceDirectories, body, taskType
     }
 
     var contextDigest: ContextDigest {
@@ -76,8 +75,7 @@ private struct HarnContextDigestRecord: Decodable {
             taskType: taskType,
             directory: directory,
             sourceDirectories: sourceDirectories,
-            body: body,
-            testCommand: testCommand
+            body: body
         )
     }
 }
