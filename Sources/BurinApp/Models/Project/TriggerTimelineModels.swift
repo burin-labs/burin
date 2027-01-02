@@ -39,13 +39,13 @@ enum TriggerTimelineNodeKind: String, Codable, CaseIterable, Equatable, Sendable
         case .stage: return String(localized: "Stage")
         case .worker: return String(localized: "Worker")
         case .dispatch: return String(localized: "Dispatch")
-        case .a2aHop: return String(localized: "A2A hop")
+        case .a2aHop: return String(localized: "Remote agent")
         case .handoff: return String(localized: "Handoff")
-        case .workerEnqueue: return String(localized: "Enqueue")
+        case .workerEnqueue: return String(localized: "Queued")
         case .retry: return String(localized: "Retry")
-        case .dlq: return String(localized: "DLQ")
+        case .dlq: return String(localized: "Needs attention")
         case .approval: return String(localized: "Approval")
-        case .unknown: return String(localized: "Node")
+        case .unknown: return String(localized: "Step")
         }
     }
 }
@@ -92,9 +92,12 @@ struct TriggerTimelineNode: Identifiable, Equatable, Codable, Sendable {
             occurredAtMs, metadata
     }
 
-    /// What the timeline calls this step. Harn records a label only when it is a
-    /// short name, so a step without one is named after its kind.
-    var title: String { label.isEmpty ? kind.displayName : label }
+    var name: String? {
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    var title: String { name ?? kind.displayName }
 
     var isTerminal: Bool {
         kind == .dlq || ["succeeded", "success", "failed", "error", "completed"].contains(status.lowercased())

@@ -93,7 +93,7 @@ struct TriggerTimelineView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help("\(row.node.title) — \(row.node.kind.rawValue)")
+        .help(row.node.title)
 
         remoteSegment(for: row.node)
     }
@@ -125,7 +125,7 @@ struct TriggerTimelineView: View {
                 statusPill(for: row.node)
             }
             HStack(spacing: BurinSpacing.xs) {
-                if !row.node.label.isEmpty {
+                if row.node.name != nil {
                     Text(row.node.kind.displayName)
                         .font(.burin(BurinFontSize.micro, weight: .semibold))
                         .foregroundColor(row.node.kind.iconTint(for: row.node))
@@ -376,7 +376,7 @@ private struct TriggerTimelineNodeInspector: View {
                     VStack(alignment: .leading, spacing: BurinSpacing.xs) {
                         Text(node.title)
                             .font(.burin(BurinFontSize.headline, weight: .semibold))
-                        if !node.label.isEmpty {
+                        if node.name != nil {
                             Text(node.kind.displayName)
                                 .font(.burin(BurinFontSize.body))
                                 .foregroundColor(.secondary)

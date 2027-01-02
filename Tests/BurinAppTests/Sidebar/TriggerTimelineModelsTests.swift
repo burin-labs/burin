@@ -119,7 +119,7 @@ final class TriggerTimelineModelsTests: XCTestCase {
           "nodes": [
             { "id": "retry:b:e:1", "label": "", "kind": "retry", "status": "scheduled",
               "outcome": "retry", "metadata": { "delay_ms": 500 } },
-            { "id": "approval:b:e", "label": "", "kind": "approval", "status": "waiting",
+            { "id": "approval:b:e", "label": "  ", "kind": "approval", "status": "waiting",
               "outcome": "request_approval", "metadata": {} },
             { "id": "dispatch:b:e:1", "label": "summarize_issue", "kind": "dispatch",
               "status": "ok", "outcome": "ok", "metadata": {} }
