@@ -50,8 +50,7 @@ extension TestbenchReplayStore {
         let check = check.trimmingCharacters(in: .whitespacesAndNewlines)
         let run = StudioRunProcess(
             binary: binary, projectRoot: projectRoot,
-            directory: StudioRunProcess.directory(
-                in: URL(fileURLWithPath: projectRoot).appendingPathComponent(".harn-runs/studio", isDirectory: true), prefix: "run"),
+            directory: StudioRunProcess.directory(projectRoot: projectRoot, prefix: "run"),
             arguments: ["--model", model] + (check.isEmpty ? [] : ["--verify-command", check])
                 + ["--task", task.trimmingCharacters(in: .whitespacesAndNewlines)]
         )

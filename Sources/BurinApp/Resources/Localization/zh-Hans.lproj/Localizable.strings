@@ -3888,7 +3888,7 @@
 "You stopped the recording." = "你已停止录制。";
 "Check command, such as make test" = "检查命令，例如 make test";
 "The run passes when this command exits 0 in the agent's copy of the project." = "当此命令在智能体的项目副本中以 0 退出时，运行即通过。";
-"Record a run above. Runs saved in this project's .harn-runs folder also appear here." = "在上方录制一次运行。保存在此项目 .harn-runs 文件夹中的运行也会显示在这里。";
+"Record a run above. Older runs in this project's .harn-runs folder are no longer listed." = "在上方录制一次运行。此项目 .harn-runs 文件夹中的旧运行不再列出。";
 "This project isn't trusted, so the agent can read it but can't change its files." = "此项目未受信任，因此智能体可以读取它，但不能更改其文件。";
 "Looking up how this project is checked…" = "正在查找此项目的检查方式…";
 "Your command. Leave it empty to record with no check." = "你的命令。留空则不检查直接录制。";

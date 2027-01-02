@@ -3888,7 +3888,7 @@
 "You stopped the recording." = "記録を停止しました。";
 "Check command, such as make test" = "チェックコマンド（例: make test）";
 "The run passes when this command exits 0 in the agent's copy of the project." = "エージェントのプロジェクトのコピーでこのコマンドが 0 で終了すると合格です。";
-"Record a run above. Runs saved in this project's .harn-runs folder also appear here." = "上で実行を記録してください。このプロジェクトの .harn-runs フォルダーに保存された実行もここに表示されます。";
+"Record a run above. Older runs in this project's .harn-runs folder are no longer listed." = "上で実行を記録してください。このプロジェクトの .harn-runs フォルダーにある以前の実行は表示されなくなりました。";
 "This project isn't trusted, so the agent can read it but can't change its files." = "このプロジェクトは信頼されていないため、エージェントは読み取れますがファイルを変更できません。";
 "Looking up how this project is checked…" = "このプロジェクトのチェック方法を調べています…";
 "Your command. Leave it empty to record with no check." = "あなたのコマンドです。空にするとチェックなしで記録します。";

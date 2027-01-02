@@ -3888,7 +3888,7 @@
 "You stopped the recording." = "기록을 중지했습니다.";
 "Check command, such as make test" = "검사 명령(예: make test)";
 "The run passes when this command exits 0 in the agent's copy of the project." = "에이전트의 프로젝트 사본에서 이 명령이 0으로 끝나면 통과입니다.";
-"Record a run above. Runs saved in this project's .harn-runs folder also appear here." = "위에서 실행을 기록하세요. 이 프로젝트의 .harn-runs 폴더에 저장된 실행도 여기에 표시됩니다.";
+"Record a run above. Older runs in this project's .harn-runs folder are no longer listed." = "위에서 실행을 기록하세요. 이 프로젝트의 .harn-runs 폴더에 있는 이전 실행은 더 이상 표시되지 않습니다.";
 "This project isn't trusted, so the agent can read it but can't change its files." = "이 프로젝트는 신뢰되지 않아 에이전트가 읽을 수는 있지만 파일을 변경할 수 없습니다.";
 "Looking up how this project is checked…" = "이 프로젝트의 검사 방법을 찾는 중…";
 "Your command. Leave it empty to record with no check." = "직접 입력한 명령입니다. 비워 두면 검사 없이 기록합니다.";

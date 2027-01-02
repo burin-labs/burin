@@ -3887,7 +3887,7 @@
 "You stopped the recording." = "Вы остановили запись.";
 "Check command, such as make test" = "Команда проверки, например make test";
 "The run passes when this command exits 0 in the agent's copy of the project." = "Запуск проходит, когда эта команда завершается с кодом 0 в копии проекта агента.";
-"Record a run above. Runs saved in this project's .harn-runs folder also appear here." = "Запишите запуск выше. Запуски из папки .harn-runs этого проекта тоже появляются здесь.";
+"Record a run above. Older runs in this project's .harn-runs folder are no longer listed." = "Запишите запуск выше. Старые запуски из папки .harn-runs этого проекта больше не показываются.";
 "This project isn't trusted, so the agent can read it but can't change its files." = "Этому проекту не доверяют, поэтому агент может читать его, но не может менять его файлы.";
 "Looking up how this project is checked…" = "Выясняем, как проверяется этот проект…";
 "Your command. Leave it empty to record with no check." = "Ваша команда. Оставьте пустой, чтобы записать без проверки.";
