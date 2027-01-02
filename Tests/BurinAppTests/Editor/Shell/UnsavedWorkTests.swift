@@ -678,7 +678,6 @@ extension UnsavedWorkTests {
         XCTAssertEqual(window.services.selection.path, inFront, "the file from before did not come back")
     }
 
-    /// The half with the keyboard shows another file than the selected one.
     func testAfterASavePanelEachHalfOfASplitEditorShowsItsOwnFile() throws {
         let window = try open("one")
         let draft = try newFile(in: window)
@@ -702,7 +701,7 @@ extension UnsavedWorkTests {
         NotificationCenter.default.post(name: .saveAllFiles, object: nil)
         XCTAssertEqual(during, draft.filePath)
         XCTAssertEqual(split.paneFiles, before)
-        XCTAssertEqual(window.services.selection.path, path("one/more.txt"))
+        XCTAssertEqual(window.services.selection.path, path("one/notes.txt"))
     }
 
     /// The file is gone from disk, so its text is only in its tab.

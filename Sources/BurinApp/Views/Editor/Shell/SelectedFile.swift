@@ -46,11 +46,19 @@ final class SelectedFile {
     }
 
     @ObservationIgnored let outline: DocumentOutline
-    /// The focused pane shows the selected file.
+    /// Its focused pane shows the selected file, whichever of the two changes.
     @ObservationIgnored let splitState = EditorSplitState()
 
     init(outline: DocumentOutline = DocumentOutline()) {
         self.outline = outline
         outline.didJump = { [weak self] in self?.open($0) }
+        splitState.didFocus = { [weak self] in
+            guard let self else { return }
+            if let file = splitState.fileInFocusedPane {
+                if path != file { path = file }
+            } else if let path {
+                splitState.selectFile(path)
+            }
+        }
     }
 }

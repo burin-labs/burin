@@ -179,6 +179,7 @@ extension EditorView {
         pinnedTabPaths.remove(path)
         if previewTabPath == path { previewTabPath = nil }
         openDocuments.close(path)
+        splitState.replace(path, with: nil)
         if selectedFilePath == path { openToType(openTabPaths.last) }
     }
 
@@ -303,6 +304,7 @@ extension EditorView {
         if previewTabPath == oldPath {
             previewTabPath = newPath
         }
+        splitState.replace(oldPath, with: newPath)
         if selectedFilePath == oldPath {
             selectedFilePath = newPath
         }

@@ -135,7 +135,7 @@ private struct WindowCommandModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content.onReceive(NotificationCenter.default.publisher(for: name)) { notification in
-            if services?.takes(notification) != false { perform(notification) }
+            if isAvailable, services?.takes(notification) != false { perform(notification) }
         }
         .onAppear { count(isAvailable) }
         .onChange(of: isAvailable) { count(isAvailable) }

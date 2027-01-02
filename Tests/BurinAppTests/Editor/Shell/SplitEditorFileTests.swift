@@ -57,6 +57,29 @@ final class SplitEditorFileTests: XCTestCase {
         XCTAssertEqual(Set(window.services.documents.all.keys), [window.path("b.txt")])
     }
 
+    /// A half whose file was closed elsewhere must not bring it back.
+    func testAHalfWithoutAFileTakesTheSelectedOne() {
+        let selection = SelectedFile()
+        let split = selection.splitState
+        let left = split.focusedPane
+        selection.path = "/a.txt"
+        split.split(direction: .horizontal)
+        selection.path = "/b.txt"
+        XCTAssertEqual(split.file(for: left), "/a.txt")
+        split.replace("/a.txt", with: nil)
+        split.focusedPane = left
+        XCTAssertEqual(split.file(for: left), "/b.txt")
+        XCTAssertEqual(selection.path, "/b.txt")
+    }
+
+    func testBothHalvesFollowARename() {
+        let split = EditorSplitState()
+        split.selectFile("/Untitled")
+        split.split(direction: .horizontal)
+        split.replace("/Untitled", with: "/named.txt")
+        XCTAssertEqual(split.root.allPanes.map(split.file(for:)), ["/named.txt", "/named.txt"])
+    }
+
     private func openBoth() throws {
         window = try MountedEditorWindow(files: ["a.txt": "a\n", "b.txt": "b\n"])
         window.settle(1)
