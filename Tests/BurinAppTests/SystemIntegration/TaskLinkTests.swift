@@ -60,7 +60,7 @@ final class TaskLinkTests: XCTestCase {
         case .task, .run, .agent: [("burin://\(kind.rawValue)?prompt=\(kind.rawValue)", kind.rawValue)]
         case .conversation: [("burin://conversation/\(UUID().uuidString)", nil)]
         // The project is open already. `testAHandoffFromTheTerminal...` opens it.
-        case .handoff: [(try terminalLink(to: project), nil)]
+        case .handoff: [try terminalLink(to: project)].map { ($0, try handoffText($0)) }
         case .assistive, .accessibility, .command:
             AssistiveCommand.allCases.map { command in
                 let link = "burin://\(kind.rawValue)/\(command.rawValue)"
@@ -94,6 +94,22 @@ final class TaskLinkTests: XCTestCase {
         let conversation = services.conversation
         XCTAssertTrue(conversation.transcriptStore.entries.isEmpty, "the chat holds text nobody sent")
         XCTAssertTrue(conversation.messageHistory.isEmpty, "the model would get text nobody sent")
+    }
+
+    func testAHandoffDuringAReplyLeavesTheReplyAlone() throws {
+        try openProject()
+        let conversation = window.services.conversation
+        let chats = conversation.chatHistory.conversations.map(\.id)
+        conversation.runtimeState.isProcessing = true
+        defer { conversation.runtimeState.isProcessing = false }
+
+        let link = try terminalLink(to: window.directory.path)
+        try follow(link)
+        assertBoxShows(try handoffText(link))
+        window.settle(1)
+        XCTAssertTrue(conversation.isProcessing, "the reply was stopped")
+        XCTAssertEqual(conversation.chatHistory.conversations.map(\.id), chats, "a new chat took the reply's place")
+        XCTAssertFalse(conversation.entries.contains { $0.kind == .userMessage }, "a link sent its text")
     }
 
     func testATaskLinkOpensAClosedAssistantPane() throws {
@@ -143,6 +159,10 @@ final class TaskLinkTests: XCTestCase {
         let moved = Data(envelope.replacingOccurrences(of: "/PROJECT", with: folder).utf8).base64EncodedString()
         return start + moved.replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: "=", with: "")
+    }
+
+    private func handoffText(_ link: String) throws -> String {
+        try XCTUnwrap(HandoffEnvelope.decode(fromDeepLink: XCTUnwrap(URL(string: link)))).message
     }
 
     private var wasSent: Bool {

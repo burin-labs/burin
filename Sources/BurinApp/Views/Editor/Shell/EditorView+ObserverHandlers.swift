@@ -54,6 +54,8 @@ extension EditorView {
         }
 
         finishProjectBinding(newWorkspace)
+        // One that came while the project opened.
+        if let newWorkspace { seedPendingHandoffIfNeeded(for: newWorkspace) }
         drainPendingSystemIntegrationAction()
     }
 
