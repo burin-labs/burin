@@ -108,11 +108,6 @@ extension EditorView {
         .onWindowCommand(.openTrustRecords) { _ in
             openSidebar(.trust)
         }
-        .onWindowCommand(.attachLocalAgentSessionToConversation) { notification in
-            guard let request = LocalAgentConversationAttachRequest(notification: notification) else { return }
-            showLLMPanel = true
-            Task { await conversation.attachLocalAgentSession(request) }
-        }
     }
 
     func handleCursorMoved(_ notification: Notification) {

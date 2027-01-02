@@ -12,8 +12,8 @@ use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 pub use crate::cli_agent::AgentArgs;
 use crate::cli_checkpoints::CheckpointArgs;
 use crate::cli_forwarded::{
-    AttachArgs, ChannelsArgs, GuiArgs, ImportArgs, KeysArgs, LearnArgs, LibrarianArgs, MemoryArgs,
-    PermissionsArgs, ServeArgs, SubagentsArgs,
+    ChannelsArgs, GuiArgs, ImportArgs, KeysArgs, LearnArgs, LibrarianArgs, MemoryArgs,
+    PermissionsArgs, SubagentsArgs,
 };
 use crate::cli_harn::{AgentsArgs, MergeCaptainArgs, PersonaArgs, WorkflowArgs};
 use crate::surface_disposition::unserved_long_about;
@@ -107,9 +107,7 @@ impl Cli {
     }
 
     pub fn command_with_visibility(visible: impl Fn(LaunchSurface) -> bool) -> clap::Command {
-        let help = burin_tui_util::local_agent_attach::attach_help_text("");
-        let mut command = Self::command()
-            .mut_subcommand("attach", |attach| attach.long_about(help.trim().to_owned()));
+        let mut command = Self::command();
         let actions = session_actions_with_visibility(&visible).join(", ");
         command = command.mut_subcommand("sessions", |sub| {
             sub.mut_arg("action", |arg| {
@@ -207,8 +205,6 @@ pub enum Command {
     Agent(Box<AgentArgs>),
     /// Create, inspect, and safely restore Git checkpoints.
     Checkpoint(CheckpointArgs),
-    /// Inspect a Harn Agents API server, or submit a task to it.
-    Attach(AttachArgs),
     /// Run and inspect agent jobs.
     #[command(
         long_about = "Forwards the action verb and every remaining argument to `harn persona`, appending \
@@ -415,19 +411,6 @@ pub enum Command {
          auto, then writes the transcript and run record under `.harn/`. This costs a model call."
     )]
     Scan,
-    /// Start the local Harn Agents API server for attachable clients.
-    #[command(
-        long_about = "Flags: `--bind <addr>` (default `127.0.0.1:8787`, or `127.0.0.1:8789` for ACP \
-         WebSocket), `--api-key <key>` (or `HARN_SERVE_API_KEY`), `--public-url <url>`, \
-         `--pipeline <file.harn>` (default `mode/auto.harn`), `--transport \
-         <agents-api|acp-websocket>`, `--session-environment <inherited|isolated>` (ACP \
-         WebSocket; the environment for clients that choose none, default `inherited`), \
-         `--json`, `--dry-run`, `--no-auth`, `--no-web`. A \
-         non-loopback `--bind` requires a key and refuses `--no-auth`. Opens a network listener \
-         and writes `.burin/local-agent-server.json` (mode 0600) so `burin headless attach` can \
-         find it, removing that file on exit. `--dry-run` writes nothing."
-    )]
-    Serve(ServeArgs),
     /// Start, stop, steer, resume, or inspect one served ACP session.
     Session(SessionArgs),
     /// List, inspect, report on, and exchange saved sessions.
@@ -924,8 +907,7 @@ pub struct SubcommandInfo {
 }
 
 /// How completely a subcommand is ported in this Rust surface. Every
-/// subcommand is now backed by a real handler — no `Stub` tier remains
-/// (the local-agent-server `serve`/`attach` ports closed the last two, #1379).
+/// subcommand is backed by a real handler.
 ///
 /// This field describes how a subcommand **dispatches**, and nothing else.
 /// In particular it says nothing about whether the subcommand records what it
@@ -986,11 +968,6 @@ pub const SUBCOMMANDS: &[SubcommandInfo] = &[
     info(
         "checkpoint",
         "Create, inspect, and safely restore Git checkpoints.",
-        ImplStatus::Implemented,
-    ),
-    info(
-        "attach",
-        "Inspect and attach to a running local Harn Agents API server.",
         ImplStatus::Implemented,
     ),
     info(
@@ -1123,11 +1100,6 @@ pub const SUBCOMMANDS: &[SubcommandInfo] = &[
         "scan",
         "Scan the project workspace.",
         ImplStatus::EngineDriven,
-    ),
-    info(
-        "serve",
-        "Start the local Harn Agents API server for attachable clients.",
-        ImplStatus::Implemented,
     ),
     info(
         "session",

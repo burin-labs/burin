@@ -464,6 +464,14 @@ enum HarnLLMEnvironment {
         let byProvider: [String: ResolvedCredential]
     }
 
+    /// The common spellings of this Mac's own address.
+    nonisolated static func isLoopbackHost(_ host: String?) -> Bool {
+        guard let host = host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return false }
+        if ["localhost", "ip6-localhost", "::1", "[::1]"].contains(host) { return true }
+        let parts = host.split(separator: ".")
+        return host.hasPrefix("127.") && parts.count == 4 && parts.allSatisfy { Int($0) != nil }
+    }
+
     /// The host in the provider's server address, unless it is this Mac.
     private static func otherComputer(
         serving provider: ProviderRegistry.Provider?, environment: [String: String]
@@ -472,7 +480,7 @@ enum HarnLLMEnvironment {
         guard let address = provider?.resolvedBaseURL(environment: inherited) else { return nil }
         let host = URLComponents(string: address.contains("://") ? address : "http://\(address)")?.host
         // An address nobody can read is not proof that the work stays here.
-        guard !LocalAgentSessionLocatorTrustGate.isLoopbackHost(host) else { return nil }
+        guard !isLoopbackHost(host) else { return nil }
         return host ?? address
     }
 

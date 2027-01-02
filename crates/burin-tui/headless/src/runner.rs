@@ -98,27 +98,6 @@ pub fn run(cli: Cli) -> i32 {
     ensure_harn_providers_config(&project_root);
     model_selection_config::apply_persisted_process_environment();
 
-    // `serve`/`attach` own their stdout/stderr and return an exit code directly
-    // (`serve` prints a banner / metadata after the child is listening; `attach`
-    // runs an async HTTP flow then prints its summary), so they bypass the
-    // `Result<Value>` print path below. The Rust headless binary always runs in
-    // the JSON-out "headless" shape for `serve` (matching `runServeHeadless`).
-    match &cli.command {
-        Command::Serve(a) => {
-            return subcommands::run_serve(
-                &project_root,
-                &a.to_passthrough(),
-                true,
-                print_json,
-                explicit_trust,
-            )
-        }
-        Command::Attach(a) => {
-            return subcommands::run_attach(&project_root, &a.to_passthrough(), print_json)
-        }
-        _ => {}
-    }
-
     let result: anyhow::Result<Value> = match &cli.command {
         Command::Help => subcommands::run_help(),
         Command::Version => subcommands::run_version(&project_root),
@@ -184,7 +163,6 @@ pub fn run(cli: Cli) -> i32 {
         Command::Channels(a) => subcommands::run_channels(&project_root, &a.to_passthrough()),
         Command::Workflow(a) => subcommands::run_workflow(&project_root, a),
         // `serve`/`attach` are handled above (they return an exit code directly).
-        Command::Serve(_) | Command::Attach(_) => unreachable!("handled above"),
     };
 
     match result {

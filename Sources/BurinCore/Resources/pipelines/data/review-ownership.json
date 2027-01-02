@@ -69,7 +69,6 @@
         "Sources/BurinApp/Views/Conversation/SessionInputsSheet.swift",
         "Sources/BurinCore/Harn/HarnHostServer+SessionInputs.swift",
         "Sources/BurinCore/Harn/HarnVMBridge+SessionInputs.swift",
-        "Sources/BurinCore/Harn/LocalAgentServerClient+SessionInputs.swift",
         "crates/burin-tui/app/src/commands/session_inputs.rs",
         "crates/burin-tui/app/src/core/app/session_inputs.rs",
         "crates/burin-tui/host-core-ffi/src/session_inputs.rs",

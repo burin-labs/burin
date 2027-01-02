@@ -23,32 +23,11 @@ function vsCodeHost(): BurinExtensionHost {
       get visibleTextEditors() {
         return vscode.window.visibleTextEditors
       },
-      createStatusBarItem() {
-        return vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100)
-      },
       createTerminal(options) {
         return vscode.window.createTerminal(options)
       },
-      showInformationMessage(message) {
-        return vscode.window.showInformationMessage(message)
-      },
       showWarningMessage(message) {
         return vscode.window.showWarningMessage(message)
-      },
-      showErrorMessage(message) {
-        return vscode.window.showErrorMessage(message)
-      },
-      showInputBox(options) {
-        return vscode.window.showInputBox(options)
-      },
-      showQuickPick(items, options) {
-        return vscode.window.showQuickPick([...items], options)
-      },
-      showSaveDialog(options) {
-        return vscode.window.showSaveDialog({
-          ...options,
-          defaultUri: options.defaultUri ? toVscodeUri(options.defaultUri) : undefined,
-        })
       },
     },
     workspace: {
@@ -58,18 +37,8 @@ function vsCodeHost(): BurinExtensionHost {
       getConfiguration(section) {
         return vscode.workspace.getConfiguration(section)
       },
-      fs: {
-        writeFile(uri, content) {
-          return vscode.workspace.fs.writeFile(toVscodeUri(uri), content)
-        },
-      },
     },
     env: {
-      clipboard: {
-        writeText(value) {
-          return vscode.env.clipboard.writeText(value)
-        },
-      },
       openExternal(uri: HostUri) {
         return vscode.env.openExternal(toVscodeUri(uri))
       },
@@ -78,15 +47,6 @@ function vsCodeHost(): BurinExtensionHost {
       parse(value) {
         return vscode.Uri.parse(value)
       },
-      file(value) {
-        return vscode.Uri.file(value)
-      },
-    },
-    setInterval(callback, ms) {
-      return setInterval(callback, ms)
-    },
-    clearInterval(handle) {
-      clearInterval(handle)
     },
   }
 }

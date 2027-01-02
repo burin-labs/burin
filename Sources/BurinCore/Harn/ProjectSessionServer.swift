@@ -45,9 +45,7 @@ public actor ProjectSessionServer {
         self.readyLimit = readyLimit
     }
 
-    /// A client for the project's sessions. A server the person started for
-    /// this project is reused when it runs the same Harn under the same
-    /// privacy limits; it is never stopped from here.
+    /// A client for the project's sessions.
     public func client(for launch: Launch) async throws -> LocalAgentServerClient {
         let root = launch.projectRoot
         if let server = running[root] {
@@ -59,7 +57,7 @@ public actor ProjectSessionServer {
         }
         if let pending = starting[root] { return try await pending.task.value }
         let id = UUID()
-        let task = Task { try await self.attachOrStart(launch) }
+        let task = Task { try await self.start(launch) }
         starting[root] = (id, task)
         defer { if starting[root]?.id == id { starting[root] = nil } }
         return try await task.value
@@ -83,21 +81,6 @@ public actor ProjectSessionServer {
 
     var startingProjects: Set<String> { Set(starting.keys) }
 
-    private func attachOrStart(_ launch: Launch) async throws -> LocalAgentServerClient {
-        if let existing = await Self.existingServer(for: launch) { return existing }
-        return try await start(launch)
-    }
-
-    private static func existingServer(for launch: Launch) async -> LocalAgentServerClient? {
-        guard let handle = try? await ExternalHarnRuntime().attachIfHealthy(
-            workspaceRoot: launch.projectRoot, requiring: launch.privacyProfile
-        ), handle.state.harnBinaryPath == launch.harnBinaryPath,
-        // The same file, unchanged since the server started, is the same version.
-        let changed = (try? FileManager.default.attributesOfItem(atPath: launch.harnBinaryPath))?[.modificationDate] as? Date,
-        changed < handle.state.startedAt else { return nil }
-        return handle.client
-    }
-
     private func start(_ launch: Launch) async throws -> LocalAgentServerClient {
         let host = "127.0.0.1"
         guard let port = (0..<16).lazy.map({ _ in Int.random(in: 49_152...65_535) })
@@ -106,10 +89,6 @@ public actor ProjectSessionServer {
             throw ExternalHarnRuntimeError.launchFailed("no free port")
         }
         let key = UUID().uuidString + UUID().uuidString
-        let plan = ExternalHarnRuntime.LaunchPlan(
-            workspaceRoot: launch.projectRoot, pipelinePath: launch.pipelinePath,
-            harnBinaryPath: launch.harnBinaryPath, bindHost: host, apiKey: key, privacyProfile: launch.privacyProfile
-        )
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         process.arguments = [
@@ -121,7 +100,10 @@ public actor ProjectSessionServer {
         process.currentDirectoryURL = URL(fileURLWithPath: launch.pipelinePath).deletingLastPathComponent()
         // The key travels here and nowhere else: arguments are public.
         process.environment = ProcessInfo.processInfo.environment.merging(
-            ExternalHarnRuntime.harnLaunchEnvironment(for: plan), uniquingKeysWith: { _, prepared in prepared }
+            ExternalHarnRuntime.harnLaunchEnvironment(
+                workspaceRoot: launch.projectRoot, apiKey: key, privacyProfile: launch.privacyProfile
+            ),
+            uniquingKeysWith: { _, prepared in prepared }
         )
         let lifeline = Pipe()
         _ = fcntl(lifeline.fileHandleForWriting.fileDescriptor, F_SETFD, FD_CLOEXEC)
@@ -207,11 +189,5 @@ private struct CountingHTTPClient: HarnAgentsHTTPClient {
         use.begin()
         defer { use.end() }
         return try await base.data(for: request)
-    }
-
-    func privateInputData(for request: URLRequest) async throws -> (Data, URLResponse) {
-        use.begin()
-        defer { use.end() }
-        return try await base.privateInputData(for: request)
     }
 }

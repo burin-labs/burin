@@ -356,8 +356,8 @@ jobs:
             .build/workspace-state.json
           # SwiftPM keeps the download of a package we dropped. Raise the number when
           # one goes, or every later cache still carries it.
-          key: swift-packages-2-${{ hashFiles('Package.resolved') }}
-          restore-keys: swift-packages-2-
+          key: swift-packages-3-${{ hashFiles('Package.resolved') }}
+          restore-keys: swift-packages-3-
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: ${{ runner.temp }}/rust

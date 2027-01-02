@@ -33,16 +33,13 @@ final class PersistentSessionRegistryTests: XCTestCase {
             projectRoot: "/repo",
             task: "describe X",
             startedAt: Date(timeIntervalSince1970: 1_700_000_000),
-            state: "running",
-            externalSessionID: "sess-abc",
-            externalRuntimeBaseURL: "http://127.0.0.1:28900"
+            state: "running"
         )
         try registry.saveSync([record])
 
         let reloaded = registry.load()
         XCTAssertEqual(reloaded.records.count, 1)
-        XCTAssertEqual(reloaded.records.first?.externalSessionID, "sess-abc")
-        XCTAssertEqual(reloaded.records.first?.externalRuntimeBaseURL, "http://127.0.0.1:28900")
+        XCTAssertEqual(reloaded.records.first, record)
         XCTAssertEqual(reloaded.liveCount, 1)
     }
 
@@ -90,7 +87,7 @@ final class PersistentSessionRegistryTests: XCTestCase {
         XCTAssertEqual(rehydratedA?.state, .running)
     }
 
-    func testRoundTripPreservesExternalAnchorFields() throws {
+    func testRoundTripPreservesTheEntry() throws {
         let url = tempStore()
         let registry = PersistentSessionRegistry(storeURL: url)
         let id = UUID()
@@ -106,10 +103,7 @@ final class PersistentSessionRegistryTests: XCTestCase {
             startedAt: Date(timeIntervalSince1970: 1_700_000_000),
             state: .running
         )
-        let record = entry.toPersistentRecord(
-            externalSessionID: "sess-xyz",
-            externalRuntimeBaseURL: "http://127.0.0.1:28900"
-        )
+        let record = entry.toPersistentRecord()
         try registry.saveSync([record])
 
         let snapshot = registry.load()
@@ -119,7 +113,6 @@ final class PersistentSessionRegistryTests: XCTestCase {
         XCTAssertEqual(restored?.model, "or-gemini-flash")
         XCTAssertEqual(restored?.kind, .agentLoop)
         XCTAssertEqual(restored?.state, .running)
-        XCTAssertEqual(snapshot.records[0].externalSessionID, "sess-xyz")
     }
 
     func testDiskRoundTripPreservesFailurePresentationAndCompletionTime() throws {
