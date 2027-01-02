@@ -28,6 +28,14 @@ fn type_text(text: &str) -> impl Iterator<Item = KeyCode> + '_ {
     text.chars().map(KeyCode::Char)
 }
 
+/// Press the down arrow `down` times, then Enter. A question starts with no
+/// choice picked, a permission with its first one.
+fn choose(down: usize) -> Vec<KeyCode> {
+    let mut keys = vec![KeyCode::Down; down];
+    keys.push(KeyCode::Enter);
+    keys
+}
+
 /// A plain reply of the replayed model, which ends the turn.
 fn say(id: &str, matches: &str, text: &str) -> Value {
     json!({
@@ -289,8 +297,8 @@ fn changes_a_file_unasked() -> Vec<Value> {
 fn the_question_before_a_file_change_shows_its_choices_and_obeys_the_answer() {
     let _process_lane = common::acquire_headless_process_lane();
     let model = changes_a_file_unasked();
-    for (choice, changed_file) in [('1', true), ('2', false)] {
-        let keys = vec![KeyCode::Char(choice), KeyCode::Enter];
+    for (choice, changed_file) in [(1, true), (2, false)] {
+        let keys = choose(choice);
         let seen = runtime().block_on(turn(
             "A list of colours.",
             model.clone(),
@@ -322,12 +330,13 @@ fn the_question_before_a_file_change_shows_its_choices_and_obeys_the_answer() {
 #[test]
 fn the_question_before_a_file_change_is_answered_by_its_permission() {
     let _process_lane = common::acquire_headless_process_lane();
-    for (key, changed_file) in [('y', true), ('n', false)] {
+    // The first choice allows, the last one rejects.
+    for (choice, changed_file) in [(0, true), (2, false)] {
         let seen = runtime().block_on(turn(
             "A list of colours.",
             changes_a_file_unasked(),
             approval_rung_by_name("prompt").expect("the level that asks each time"),
-            vec![vec![KeyCode::Char(key)]],
+            vec![choose(choice)],
         ));
         assert_eq!(seen.cards.len(), 1, "{:?}", seen.cards);
         assert!(seen.cards[0].0.contains("+red"), "{:?}", seen.cards);
@@ -352,9 +361,14 @@ fn the_question_before_a_file_change_is_not_answered_for_another_file() {
         "A list of colours.",
         model,
         approval_rung_by_name("prompt").expect("the level that asks each time"),
-        vec![vec![KeyCode::Char('a')], vec![KeyCode::Char('n')]],
+        vec![choose(1), choose(2)],
     ));
     assert_eq!(seen.cards.len(), 2, "{:?}", seen.cards);
     assert!(seen.cards[1].0.contains("+round"), "{:?}", seen.cards);
     assert!(seen.changed_file, "{}", seen.messages);
+    assert!(
+        !seen.messages.contains("Wrote shapes.txt"),
+        "{}",
+        seen.messages
+    );
 }
