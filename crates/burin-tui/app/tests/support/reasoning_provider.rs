@@ -114,13 +114,19 @@ impl Provider {
     #[allow(dead_code)]
     pub fn start_with_run(command: &str) -> Self {
         assert!(!command.is_empty());
-        Self::start_with_dispatch(false, REPORTED_TOKENS, Some(command.to_string()))
+        Self::start_with_tool("run", json!({"command": command}))
+    }
+
+    /// Ask for `tool` once, then answer.
+    #[allow(dead_code)]
+    pub fn start_with_tool(tool: &str, arguments: Value) -> Self {
+        Self::start_with_dispatch(false, REPORTED_TOKENS, Some((tool.to_string(), arguments)))
     }
 
     fn start_with_dispatch(
         invalid_classifier: bool,
         tokens: Option<(usize, usize)>,
-        dispatch: Option<String>,
+        dispatch: Option<(String, Value)>,
     ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -146,7 +152,7 @@ impl Provider {
                         &request,
                         invalid.load(Ordering::Acquire),
                         tokens,
-                        dispatch.as_deref(),
+                        dispatch.as_ref(),
                     )
                 } else {
                     (
@@ -255,17 +261,17 @@ fn reply(
     request: &Value,
     invalid_classifier: bool,
     tokens: Option<(usize, usize)>,
-    dispatch: Option<&str>,
+    dispatch: Option<&(String, Value)>,
 ) -> (&'static str, String) {
     let schema = request
         .pointer("/response_format/json_schema/schema")
         .or_else(|| request.pointer("/response_format/schema"));
     let properties = schema.and_then(|schema| schema.get("properties"));
-    let run = dispatch.filter(|_| {
+    let call = dispatch.filter(|(name, _)| {
         properties.is_none()
             && request["tools"]
                 .as_array()
-                .is_some_and(|tools| tools.iter().any(|tool| tool["function"]["name"] == "run"))
+                .is_some_and(|tools| tools.iter().any(|tool| tool["function"]["name"] == *name))
             && !request["messages"]
                 .as_array()
                 .is_some_and(|messages| messages.iter().any(|message| message["role"] == "tool"))
@@ -298,10 +304,10 @@ fn reply(
     } else {
         "<user_response>ready</user_response><done>##DONE##</done>".to_string()
     };
-    let native_call = run.map(|command| {
+    let native_call = call.map(|(name, arguments)| {
         json!({
             "id": "studio-run", "type": "function",
-            "function": {"name": "run", "arguments": json!({"command": command}).to_string()}
+            "function": {"name": name, "arguments": arguments.to_string()}
         })
     });
     let finish_reason = if native_call.is_some() {

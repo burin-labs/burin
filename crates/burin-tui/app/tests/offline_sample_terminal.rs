@@ -723,7 +723,7 @@ fn open_folder(project: &Path, trusted: bool, replies: Option<&str>) -> SampleTe
         child,
         screen: vt100::Parser::new(36, 120, 0),
         output: Vec::new(),
-        sample: PathBuf::new(),
+        sample: project.to_path_buf(),
         dirs,
     }
 }
@@ -799,7 +799,7 @@ fn the_review_takes_back_what_the_agent_changed_in_the_files() {
         std::fs::write(at(name), &whole).unwrap();
     }
     std::fs::set_permissions(at("twice.txt"), PermissionsExt::from_mode(0o755)).unwrap();
-    std::fs::write(at("gone.txt"), format!("{ONLY_IN_FILE}\r\nlast line")).unwrap();
+    std::fs::write(at("gone.txt"), format!("first line\r\n{ONLY_IN_FILE}")).unwrap();
 
     let middle = lines(20..=34);
     let middle_changed = middle
@@ -840,7 +840,8 @@ fn the_review_takes_back_what_the_agent_changed_in_the_files() {
     assert!(!at("gone.txt").exists());
     assert_eq!(read("same.txt"), whole);
     let mut found = Vec::new();
-    for folder in [terminal.dirs[0].path(), terminal.dirs[2].path()] {
+    let own = terminal.dirs.iter().map(|dir| dir.path());
+    for folder in own.chain([project.path()]) {
         files_with(folder, ONLY_IN_FILE, &mut found);
     }
     assert!(found.is_empty(), "kept on disk: {found:?}");
@@ -884,8 +885,20 @@ fn the_review_takes_back_what_the_agent_changed_in_the_files() {
     let mode = std::fs::metadata(at("twice.txt")).unwrap().permissions();
     assert_eq!(mode.mode() & 0o777, 0o755);
     assert!(!at("new.txt").exists());
-    assert_eq!(read("gone.txt"), format!("{ONLY_IN_FILE}\r\nlast line"));
+    assert_eq!(read("gone.txt"), format!("first line\r\n{ONLY_IN_FILE}"));
     for name in ["same.txt", "touched.txt"] {
         assert_eq!(read(name), "the person's text\n");
     }
+
+    // A reopened chat has no earlier texts to compare, and says so.
+    let session = user_sessions(&terminal)[0].0.clone();
+    terminal.restart_in_session(&session);
+    terminal.wait_for("the reopened chat", |visible| {
+        visible.contains("The edits are made.") && visible.contains(" idle ")
+    });
+    terminal.send(b"/review\r");
+    terminal.wait_for("the empty review", |visible| {
+        visible.contains("The review covers changes made since this chat was opened.")
+            && !visible.contains("touched.txt, hunks")
+    });
 }

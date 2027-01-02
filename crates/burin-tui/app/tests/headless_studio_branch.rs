@@ -373,6 +373,112 @@ fn a_stopped_replay_blames_trust_only_when_it_was_taken_away() {
     replay_with_an_edit(true, true, true);
 }
 
+/// The bundled resources with pipelines that do not tell the app about an edit,
+/// as they were before the review read the files. Returns the pipelines.
+fn pipelines_without_review_calls(copy: &Path) -> PathBuf {
+    let bundled = common::bundled_pipelines_dir();
+    for entry in std::fs::read_dir(bundled.parent().unwrap()).unwrap() {
+        let entry = entry.unwrap();
+        if entry.path() != bundled {
+            std::os::unix::fs::symlink(entry.path(), copy.join(entry.file_name())).unwrap();
+        }
+    }
+    let pipelines = copy.join("pipelines");
+    let copied = std::process::Command::new("cp")
+        .arg("-R")
+        .args([&bundled, &pipelines])
+        .status()
+        .unwrap();
+    assert!(copied.success());
+    let workspace = pipelines.join("lib/host/workspace.harn");
+    let now = std::fs::read_to_string(&workspace).unwrap();
+    let call = "    workspace.keep_for_review({path: path, written: written})\n";
+    assert_eq!(now.matches(call).count(), 1);
+    std::fs::write(&workspace, now.replace(call, "    nil\n")).unwrap();
+    pipelines
+}
+
+/// A recording of an edit made before Burin told the app about each edit still
+/// replays, with the edit in its file.
+#[test]
+fn a_recorded_edit_from_before_the_review_calls_still_replays() {
+    let _environment =
+        reasoning_provider::isolate_provider_environment(&common::bundled_pipelines_dir());
+    let provider = reasoning_provider::Provider::start_with_tool(
+        "edit",
+        serde_json::json!({
+            "action": "exact_patch", "path": "notes.txt",
+            "old_string": "before\n", "new_string": "after\n",
+        }),
+    );
+    let [project, home, artifacts, resources] =
+        std::array::from_fn(|_| tempfile::tempdir().unwrap());
+    std::fs::write(project.path().join("notes.txt"), "before\n").unwrap();
+    let config = provider.host_config(artifacts.path()).display().to_string();
+    let now = environment(&provider, config, home.path(), project.path(), true);
+    let mut then = now.clone();
+    let old_pipelines = pipelines_without_review_calls(resources.path());
+    then.push(("BURIN_PIPELINE_DIR", old_pipelines.display().to_string()));
+    let run = |environment: &[(&'static str, String)], arguments: &[&str]| -> Value {
+        let mut all = vec!["agent", "--print-json", "--trust-workspace"];
+        all.extend(["--timeout", common::AGENT_TEST_TIMEOUT_SECONDS]);
+        all.extend(arguments);
+        let (stdout, _) = common::run_headless_with_env(project.path(), &all, None, environment);
+        serde_json::from_str(&stdout).unwrap_or_else(|error| panic!("{error}: {stdout}"))
+    };
+
+    let recording = artifacts.path().join("recording");
+    let recorded = run(
+        &then,
+        &[
+            "--model",
+            "groq/openai/gpt-oss-120b",
+            "--approve",
+            "auto",
+            "--no-web",
+            "--needs-link",
+            "false",
+            "--record-tape",
+            recording.to_str().unwrap(),
+            "--task",
+            "Change before to after in notes.txt.",
+        ],
+    );
+    let notes =
+        |report: &Value| std::fs::read_to_string(workspace(report).join("notes.txt")).unwrap();
+    assert_eq!(notes(&recorded), "after\n", "{recorded}");
+    let records = tape(&recording);
+    let edit = records
+        .iter()
+        .map(|record| &record["kind"])
+        .find(|kind| kind["tool"] == "edit")
+        .expect("the recording holds the edit");
+    let served_calls = edit["after_calls"].as_u64().unwrap();
+
+    let replay = artifacts.path().join("replay");
+    let replayed = run(
+        &now,
+        &[
+            "--branch-from",
+            recording.to_str().unwrap(),
+            "--live-after",
+            &served_calls.to_string(),
+            "--record-tape",
+            replay.to_str().unwrap(),
+        ],
+    );
+    let report = &replayed["studio"]["branch"];
+    assert!(report.is_object(), "{replayed}");
+    assert!(report["divergence"].is_null(), "{replayed}");
+    assert_eq!(report["served_calls"], served_calls, "{replayed}");
+    assert!(
+        report["served_tool_calls"].as_u64().unwrap() > 0,
+        "{replayed}"
+    );
+    assert_ne!(workspace(&replayed), workspace(&recorded));
+    assert_eq!(notes(&replayed), "after\n", "{replayed}");
+}
+
 fn random_id_after_first_call(recording: &Path) -> String {
     std::fs::read_to_string(recording.join("run.tape"))
         .unwrap()
