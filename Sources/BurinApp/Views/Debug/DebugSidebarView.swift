@@ -16,7 +16,7 @@ struct DebugSidebarView: View {
     @ObservedObject var debugManager: DebugManager
     let runs: TestbenchReplayStore
     let fileSystem: FileSystemModel
-    @Binding var selectedFilePath: String?
+    let onChooseLine: (SelectedFile.Jump) -> Void
     @State var expandedScopes: Set<String> = ["Locals", "Local"]
     @State var newWatchExpression = ""
     @State var localsFilter: String = ""

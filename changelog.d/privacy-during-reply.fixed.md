@@ -1,0 +1,1 @@
+- An open Burin in the terminal follows a privacy setting changed in another window or in the Mac app. A tighter setting stops the running reply and says why. A looser one applies from your next message.

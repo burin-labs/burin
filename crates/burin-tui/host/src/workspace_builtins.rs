@@ -22,6 +22,15 @@ impl BurinHostResponder {
             // The responder canonicalizes its root, so it has no other spelling.
             "project_root_aliases" => HostResponse::Ok(json!([])),
             "compare_swap_text" => self.compare_swap_text(args),
+            "keep_for_review" => {
+                if let Some(path) = args.get("path").and_then(Value::as_str) {
+                    let mut folders = vec![self.project_root.clone()];
+                    folders.extend(self.mounted_folders());
+                    let written = args.get("written").and_then(Value::as_bool) == Some(true);
+                    self.controls.keep_for_review(&folders, path, written);
+                }
+                HostResponse::Ok(Value::Null)
+            }
             _ => unsupported_host_call(&format!("workspace.{op}")),
         }
     }

@@ -25,7 +25,7 @@ pub use prompt_history::{
     prompt_history_search_results, PromptHistorySearchPane, PROMPT_HISTORY_SEARCH_RESULT_LIMIT,
 };
 pub use review::ReviewPane;
-pub(crate) use review::{CancelledEditDisclosure, ReviewContentEdit, ReviewPatchDirection};
+pub(crate) use review::{left_alone_sentence, CancelledEditDisclosure};
 pub use settings::{
     SettingsFieldId, SettingsKind, SettingsPane, SettingsRuntimeView, SettingsSection,
     SettingsSurface,

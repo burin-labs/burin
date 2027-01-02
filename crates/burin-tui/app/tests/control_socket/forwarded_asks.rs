@@ -510,6 +510,48 @@ fn a_run_stops_when_its_folder_is_no_longer_trusted() {
     );
 }
 
+/// The privacy limit is fixed when the engine starts, so a run that may no
+/// longer send what it sends has to end. Trust given for this run alone does
+/// not exempt it.
+#[test]
+fn a_run_stops_when_the_privacy_limit_is_tightened() {
+    let project = socket_project_dir();
+    let project = project.path();
+    let socket_home = socket_home();
+    let socket = socket_path(&socket_home);
+    let config = crate::common::hermetic_burin_home(project).join("config.json");
+    let save = |reach: &str| {
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        let privacy = json!({"inferenceReach": reach, "allowTrainingDiscounts": false});
+        std::fs::write(&config, json!({ "privacy": privacy }).to_string()).unwrap();
+    };
+    save("anyHosted");
+    let mut spawned = spawn_ask_run(project, Some(&socket), None, false);
+    wait_for_pending_ask(&socket, &mut spawned.child);
+
+    save("localOnly");
+    let pid = spawned.child.id();
+    let (sender, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || sender.send(finish(spawned)));
+    let Ok(run) = finished.recv_timeout(SUPERVISOR_GONE_BOUND) else {
+        let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
+        panic!("the run went on for {SUPERVISOR_GONE_BOUND:?} under the old limit");
+    };
+
+    assert!(
+        !project.join(ASK_EFFECT_FILE).exists(),
+        "the waiting command must not run: {}",
+        run.stdout
+    );
+    assert!(!run.status.success(), "{}", run.stdout);
+    assert_eq!(
+        run.value["incomplete_reason"],
+        json!("interrupted_privacy_tightened"),
+        "{}",
+        run.stdout
+    );
+}
+
 /// `--trust-workspace` is an answer for one run. It was never in the ledger, so
 /// what the ledger says cannot take it away.
 #[test]

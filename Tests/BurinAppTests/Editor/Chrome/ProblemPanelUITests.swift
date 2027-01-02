@@ -8,10 +8,7 @@ import LSPClient
 final class ProblemPanelUITests: XCTestCase {
 
     private func makeSUT() -> ProblemPanelView {
-        ProblemPanelView(
-            diagnosticsManager: DiagnosticsManager(),
-            selectedFilePath: .constant(nil)
-        )
+        ProblemPanelView(diagnosticsManager: DiagnosticsManager()) { _ in }
     }
 
     // MARK: - Structure
@@ -98,10 +95,7 @@ final class ProblemPanelUITests: XCTestCase {
             safety: .behaviorPreserving
         )
         manager.updateDiagnostics(forFile: "demo.harn", entries: [entry])
-        let panel = ProblemPanelView(
-            diagnosticsManager: manager,
-            selectedFilePath: .constant(nil)
-        )
+        let panel = ProblemPanelView(diagnosticsManager: manager) { _ in }
         let view = try panel.inspect()
         let texts = view.findAll(ViewType.Text.self)
         let strings = texts.compactMap { try? $0.string() }

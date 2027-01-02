@@ -931,20 +931,11 @@ fn snapshot_non_picker_overlay_empty_states() {
 #[test]
 fn review_overlay_surfaces_checkpoint_revert_command() {
     let mut fixture = ViewFixture::default();
-    let preview = burin_tui_render::diff_preview_for_tool_input(
-        "edit",
-        &serde_json::json!({
-            "path": "src/lib.rs",
-            "unified_diff": "@@ -1,1 +1,1 @@\n-old\n+new"
-        }),
-        |_| None,
-    )
-    .expect("review diff preview");
     fixture
         .overlay_data
         .review
-        .record_candidate("tool-1", preview);
-    fixture.overlay_data.review.commit_candidate("tool-1");
+        .set_files(vec![crate::core::tests::changed_file("src/lib.rs")]);
+    fixture.overlay_data.review.show();
     fixture
         .overlay_data
         .review

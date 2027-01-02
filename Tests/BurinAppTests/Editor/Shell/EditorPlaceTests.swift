@@ -73,7 +73,8 @@ final class EditorPlaceTests: XCTestCase {
         let left = try seen()
         window.services.selection.splitState.split(direction: .horizontal)
         TestWait.until("two editors") { self.editors("long.swift").count == 2 }
-        window.settle(0.5)
+        // Before that, `seen` cannot tell which row is at the top.
+        for editor in editors("long.swift") { try waitForTheWholeFile(in: editor) }
         for editor in editors("long.swift") { XCTAssertEqual(try seen(in: editor).top, left.top) }
 
         try scroll(toLine: 300, in: XCTUnwrap(editors("long.swift").last))
@@ -82,7 +83,7 @@ final class EditorPlaceTests: XCTestCase {
         try showOther()
         try showLong()
         TestWait.until("two editors") { self.editors("long.swift").count == 2 }
-        window.settle(0.5)
+        for editor in editors("long.swift") { try waitForTheWholeFile(in: editor) }
         XCTAssertEqual(try editors("long.swift").map { try seen(in: $0) }, places)
     }
 
@@ -103,9 +104,8 @@ final class EditorPlaceTests: XCTestCase {
             )
             XCTAssertEqual(editor.editorCoordinator?.cachedHiddenRanges.count, 1)
 
-            NotificationCenter.default.post(
-                name: .editorScrollToLine, object: nil, userInfo: ["line": line, "filePath": window.path("long.swift")]
-            )
+            window.services.go(to: .init(path: window.path("long.swift"), line: line))
+            TestWait.oneTurn()
             try expectOnScreen(line: line, "at once")
             try waitForTheWholeFile(blocks: 17_000)
             window.settle(0.2)
@@ -226,8 +226,8 @@ final class EditorPlaceTests: XCTestCase {
         TestWait.oneTurn()
     }
 
-    private func waitForTheWholeFile(blocks: Int = 2_000) throws {
-        let editor = try editor()
+    private func waitForTheWholeFile(blocks: Int = 2_000, in other: NativeEditorTextView? = nil) throws {
+        let editor = try other ?? editor()
         let view = try XCTUnwrap(editor.editorCoordinator?.documentView)
         TestWait.until("the whole file laid out") {
             !view.isFillingLayout && editor.layoutManager?.firstUnlaidCharacterIndex() == editor.textStorage?.length

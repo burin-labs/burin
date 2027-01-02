@@ -173,17 +173,8 @@ fn snapshot_non_picker_overlay_render_matrix() {
             // One staged edit with a discard mark so the file list, diff body,
             // and ↩ markers all render in the snapshot.
             let mut pane = crate::core::ReviewPane::default();
-            let preview = burin_tui_render::diff_preview_for_tool_input(
-                "edit",
-                &serde_json::json!({
-                    "path": "src/catalog.rs",
-                    "unified_diff": "@@ -1,2 +1,2 @@\n-old provider row\n+new provider row\n context\n@@ -9,1 +9,1 @@\n-stale entry\n+fresh entry"
-                }),
-                |_| None,
-            )
-            .expect("review diff preview");
-            pane.record_candidate("tool-1", preview);
-            pane.commit_candidate("tool-1");
+            pane.set_files(vec![crate::core::tests::changed_file("src/catalog.rs")]);
+            pane.show();
             pane.move_hunk(1);
             pane.toggle_focused_hunk();
             pane
