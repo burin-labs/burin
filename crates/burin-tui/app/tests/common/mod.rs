@@ -527,13 +527,40 @@ pub fn with_hermetic_burin_home<'a>(cmd: &'a mut Command, project: &Path) -> &'a
 /// the command under test.
 pub fn provision_hermetic_burin_home(project: &Path) -> PathBuf {
     let home = hermetic_burin_home(project);
-    std::fs::create_dir_all(&home).expect("create hermetic burin home");
-    let ledger = home.join("workspace-trust.json");
-    let trusted = trusted_workspace_ledger(project).to_string();
-    if std::fs::read_to_string(&ledger).ok().as_deref() != Some(trusted.as_str()) {
-        std::fs::write(&ledger, trusted).expect("write hermetic workspace trust ledger");
+    provision_burin_home(&home, trusted_workspace_ledger(project));
+    home
+}
+
+/// A made-up Burin home outside `project`, as a real one is, and the
+/// environment that selects it. A recording keeps copies of the project in
+/// Burin's home, so a run that records can't use the one inside the project.
+pub fn burin_home_outside(
+    home: &Path,
+    project: &Path,
+    trusted: bool,
+) -> [(&'static str, String); 3] {
+    let burin = home.join("burin-home");
+    let mut ledger = trusted_workspace_ledger(project);
+    if !trusted {
+        ledger["entries"] = serde_json::json!([]);
     }
-    burin_tui_engine::declare_sandbox_profile_for_host(&home);
+    provision_burin_home(&burin, ledger);
+    let burin = burin.to_str().expect("UTF-8 test home").to_string();
+    [
+        ("HOME", home.to_str().expect("UTF-8 test home").to_string()),
+        ("BURIN_HOME", burin.clone()),
+        ("BURIN_TUI_CONFIG_DIR", burin),
+    ]
+}
+
+fn provision_burin_home(home: &Path, ledger: serde_json::Value) {
+    std::fs::create_dir_all(home).expect("create hermetic burin home");
+    let path = home.join("workspace-trust.json");
+    let ledger = ledger.to_string();
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(ledger.as_str()) {
+        std::fs::write(&path, ledger).expect("write hermetic workspace trust ledger");
+    }
+    burin_tui_engine::declare_sandbox_profile_for_host(home);
     // These fixtures exercise agent behavior, not the machine's default privacy
     // ceiling. Declare their model authority without replacing an explicit or
     // damaged profile that a privacy test is trying to exercise.
@@ -556,7 +583,6 @@ pub fn provision_hermetic_burin_home(project: &Path) -> PathBuf {
         )
         .expect("declare hermetic fixture inference authority");
     }
-    home
 }
 
 /// Fail with the real cause when a turn was denied for want of a trust ledger.
