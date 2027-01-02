@@ -576,6 +576,28 @@ final class UnsavedWorkTests: XCTestCase {
 // MARK: - What the user does, and what there is then
 
 extension UnsavedWorkTests {
+    func testCloseAllAsksOnceBeforeAnyWindowCloses() throws {
+        let unchanged = try open("one")
+        let changed = try open("two")
+        try edit(changed, "two/notes.txt")
+
+        ProjectWindows.shared.closeAll()
+        settle(0.5)
+        XCTAssertEqual(asked.map(\.files), [["notes.txt"]])
+        for window in [unchanged, changed] {
+            XCTAssertTrue(window.services.documents.isInWindow, "a window closed although the person cancelled")
+        }
+        XCTAssertEqual(unsaved(changed), ["edited"])
+
+        answer = .discard
+        ProjectWindows.shared.closeAll()
+        settle(0.5)
+        XCTAssertEqual(asked.count, 2)
+        for window in [unchanged, changed] { XCTAssertFalse(window.services.documents.isInWindow) }
+        XCTAssertFalse(UnsavedChangesManager.shared.hasUnsavedChanges, "quitting would ask again")
+        XCTAssertEqual(text("two/notes.txt"), "saved")
+    }
+
     // MARK: - Save and Save All
 
     /// The file is gone from disk, so its text is only in its tab.

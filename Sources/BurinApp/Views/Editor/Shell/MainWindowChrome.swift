@@ -132,6 +132,8 @@ struct MainWindowChrome: NSViewRepresentable {
         }
 
         @objc private func closeWindow(_ sender: NSButton) {
+            // The system would close the other windows too, unasked.
+            if NSApp.currentEvent?.modifierFlags.contains(.option) == true { return ProjectWindows.shared.closeAll() }
             guard mayClose(), let action = systemClose?.action else { return }
             NSApp.sendAction(action, to: systemClose?.target ?? window, from: sender)
         }

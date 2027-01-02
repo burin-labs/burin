@@ -59,6 +59,12 @@ struct BurinCodeApp: App {
                 FileMenuItems()
             }
 
+            CommandGroup(replacing: .saveItem) {
+                Button(L10n.Common.close) { NSApp.keyWindow?.performClose(nil) }
+                Button(L10n.TabBarExt.closeAll) { ProjectWindows.shared.closeAll() }
+                    .keyboardShortcut("w", modifiers: [.command, .option])
+            }
+
             // Edit menu additions
             CommandGroup(after: .pasteboard) {
                 EditMenuItems()
