@@ -288,6 +288,8 @@ public final class ProviderRegistry: @unchecked Sendable {
     func installEffectiveStorage(_ refreshed: Storage, onlyIfUninitialized: Bool = false) {
         let installed = storage.withLock { current -> Bool in
             if onlyIfUninitialized, current.defaultSelectionPolicy != nil { return false }
+            // Two chats can start while the same catalog is being decoded.
+            if let source = refreshed.source, current.source == source { return false }
             current = refreshed
             return true
         }
