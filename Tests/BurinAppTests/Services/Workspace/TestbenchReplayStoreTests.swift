@@ -3,6 +3,7 @@
 //  BurinAppTests
 //
 
+import BurinCore
 import XCTest
 @testable import BurinApp
 
