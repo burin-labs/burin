@@ -215,6 +215,7 @@ extension NativeCodeEditorView.Coordinator {
     }
 
     private func postSelectionsChanged(_ ranges: [NSRange]) {
+        codeDestination?.refresh()
         NotificationCenter.default.post(
             name: .editorSelectionsChanged,
             object: lineIndex,
@@ -242,10 +243,6 @@ extension NativeCodeEditorView.Coordinator {
 
     /// Whether a command meant for the editor in use is not for this one.
     private var isBehindAnotherProject: Bool { textView?.window?.isBehindAnotherProject == true }
-
-    /// Whether code from a reply goes here, and a question is about what is
-    /// selected here: only in the editor last used.
-    private var takesCommands: Bool { isFocusedPane && !isBehindAnotherProject }
 
     // swiftlint:disable:next function_body_length cyclomatic_complexity
     func installNotificationObservers() {
@@ -307,104 +304,6 @@ extension NativeCodeEditorView.Coordinator {
                     else { return }
                     if let targetPath, targetPath != self.filePath { return }
                     self.flashLine(line, in: textView)
-                }
-            }
-        )
-
-        notificationObservers.append(
-            NotificationCenter.default.addObserver(
-                forName: .getEditorSelection,
-                object: nil,
-                queue: .main
-            ) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    guard let self, let textView = self.textView, self.takesCommands else { return }
-                    let selectedRange = textView.selectedRange()
-                    guard selectedRange.length > 0 else { return }
-                    let selection = (textView.string as NSString).substring(with: selectedRange)
-                    NotificationCenter.default.post(
-                        name: .editorSelectionResult,
-                        object: nil,
-                        userInfo: [
-                            "selection": selection,
-                            "filePath": self.filePath ?? "",
-                            "line": self.currentLine(in: textView)
-                        ]
-                    )
-                }
-            }
-        )
-
-        notificationObservers.append(
-            NotificationCenter.default.addObserver(
-                forName: .getEditorSelectionForInlineEdit,
-                object: nil,
-                queue: .main
-            ) { [weak self] notification in
-                let targetPath = notification.userInfo?["filePath"] as? String
-                MainActor.assumeIsolated {
-                    guard let self, let textView = self.textView, self.takesCommands else { return }
-                    if let targetPath, targetPath != self.filePath { return }
-                    let selectedRange = textView.selectedRange()
-                    guard selectedRange.length > 0 else { return }
-                    let selection = (textView.string as NSString).substring(with: selectedRange)
-                    NotificationCenter.default.post(
-                        name: .editorSelectionForInlineEdit,
-                        object: nil,
-                        userInfo: [
-                            "selection": selection,
-                            "range": selectedRange,
-                            "filePath": self.filePath ?? ""
-                        ]
-                    )
-                }
-            }
-        )
-
-        notificationObservers.append(
-            NotificationCenter.default.addObserver(
-                forName: .applyInlineEdit,
-                object: nil,
-                queue: nil
-            ) { [weak self] notification in
-                guard let acceptance = notification.object as? InlineEditService.Acceptance else { return }
-                MainActor.assumeIsolated { self?.apply(acceptance) }
-            }
-        )
-
-        notificationObservers.append(
-            NotificationCenter.default.addObserver(
-                forName: .applyCodeReplaceSelection,
-                object: nil,
-                queue: .main
-            ) { [weak self] notification in
-                let code = notification.userInfo?["code"] as? String
-                MainActor.assumeIsolated {
-                    guard let self, let textView = self.textView, let code, self.takesCommands else { return }
-                    let selectedRange = textView.selectedRange()
-                    guard selectedRange.length > 0 else { return }
-                    if textView.shouldChangeText(in: selectedRange, replacementString: code) {
-                        textView.replaceCharacters(in: selectedRange, with: code)
-                        textView.didChangeText()
-                    }
-                }
-            }
-        )
-
-        notificationObservers.append(
-            NotificationCenter.default.addObserver(
-                forName: .applyCodeInsertAtCursor,
-                object: nil,
-                queue: .main
-            ) { [weak self] notification in
-                let code = notification.userInfo?["code"] as? String
-                MainActor.assumeIsolated {
-                    guard let self, let textView = self.textView, let code, self.takesCommands else { return }
-                    let insertionPoint = NSRange(location: textView.selectedRange().location, length: 0)
-                    if textView.shouldChangeText(in: insertionPoint, replacementString: code) {
-                        textView.replaceCharacters(in: insertionPoint, with: code)
-                        textView.didChangeText()
-                    }
                 }
             }
         )

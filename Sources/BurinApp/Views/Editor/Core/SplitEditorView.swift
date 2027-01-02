@@ -12,6 +12,7 @@ struct SplitEditorView: View {
     @ObservedObject var splitState: EditorSplitState
     @ObservedObject var themeManager: ThemeManager
     let openDocuments: OpenDocuments
+    let inlineEdits: InlineEditService
     let activeFilePath: String?
     let selection: SelectedFile
     let onNavigate: (String, Int?) -> Void
@@ -69,7 +70,9 @@ struct SplitEditorView: View {
                     onNavigate: onNavigate,
                     onFixWithAI: onFixWithAI,
                     isFocusedPane: isFocused,
-                    onFocus: { if splitState.focusedPane != paneID { splitState.focusedPane = paneID } }
+                    onFocus: { splitState.focus(paneID) },
+                    pane: paneID,
+                    inlineEdits: inlineEdits
                 )
                 .background(themeManager.colors.editorBackground)
                 .id("\(paneID.id)-\(path)")

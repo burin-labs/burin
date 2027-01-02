@@ -6,7 +6,6 @@
 "Burin could not edit %@. Nothing was changed." = "Burin n’a pas pu modifier %@. Rien n’a été modifié.";
 "Burin stopped this edit because the folder is no longer trusted." = "Burin a arrêté cette modification, car le dossier n’est plus approuvé.";
 "The code in %@ changed while Burin was working. Nothing was replaced." = "Le code de %@ a changé pendant que Burin travaillait. Rien n’a été remplacé.";
-"Open %@ to accept this edit. Nothing was replaced." = "Ouvrez %@ pour accepter cette modification. Rien n’a été remplacé.";
 "A server it started in the background may still be running." = "Un serveur lancé en arrière-plan est peut-être encore en cours d’exécution.";
 "Code intelligence is off until you trust it." = "L'assistance au code est désactivée tant que vous ne lui faites pas confiance.";
 "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "Les questions des agents, les approbations et les sessions de workflow terminées, échouées ou manquées apparaîtront ici.";

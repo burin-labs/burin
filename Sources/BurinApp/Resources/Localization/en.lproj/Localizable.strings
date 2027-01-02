@@ -6,7 +6,6 @@
 "Burin could not edit %@. Nothing was changed." = "Burin could not edit %@. Nothing was changed.";
 "Burin stopped this edit because the folder is no longer trusted." = "Burin stopped this edit because the folder is no longer trusted.";
 "The code in %@ changed while Burin was working. Nothing was replaced." = "The code in %@ changed while Burin was working. Nothing was replaced.";
-"Open %@ to accept this edit. Nothing was replaced." = "Open %@ to accept this edit. Nothing was replaced.";
 "A server it started in the background may still be running." = "A server it started in the background may still be running.";
 "Code intelligence is off until you trust it." = "Code intelligence is off until you trust it.";
 "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here.";

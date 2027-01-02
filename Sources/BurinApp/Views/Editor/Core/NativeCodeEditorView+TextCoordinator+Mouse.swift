@@ -43,19 +43,6 @@ extension NativeCodeEditorView.Coordinator {
         return text.lineRange(for: NSRange(location: starts[line - 1], length: 0))
     }
 
-    func currentLine(in textView: NSTextView) -> Int {
-        let text = textView.string as NSString
-        let location = textView.selectedRange().location
-        var lineNumber = 1
-        text.enumerateSubstrings(
-            in: NSRange(location: 0, length: min(location, text.length)),
-            options: [.byLines, .substringNotRequired]
-        ) { _, _, _, _ in
-            lineNumber += 1
-        }
-        return lineNumber
-    }
-
     @MainActor
     func contextMenu(for textView: NSTextView, event: NSEvent) -> NSMenu? {
         guard let filePath else { return nil }
