@@ -9,6 +9,7 @@
   "Session to keep however old it is (`sweep` only). Repeat for more": "Sessione da conservare indipendentemente dall'età (solo `sweep`). Ripetere per indicarne altre",
   "Taken back: {paths}": "Modifiche annullate: {paths}",
   "The review covers changes made since this chat was opened.": "La revisione comprende le modifiche fatte da quando questa chat è stata aperta.",
+  "The review may not show every change.": "La revisione potrebbe non mostrare tutte le modifiche.",
   "{name} needs an API key. Press k to add one.": "{name} richiede una chiave API. Premi k per aggiungerne una.",
   "Type a task and press Enter to start.": "Scrivi un’attività e premi Invio.",
   " of the ${cap:.4} cap": " su un limite di ${cap:.4}",

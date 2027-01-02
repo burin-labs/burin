@@ -9,6 +9,7 @@
   "Session to keep however old it is (`sweep` only). Repeat for more": "오래되었더라도 유지할 세션(`sweep` 전용). 더 지정하려면 반복하세요",
   "Taken back: {paths}": "되돌림: {paths}",
   "The review covers changes made since this chat was opened.": "검토에는 이 채팅을 연 이후의 변경 사항이 포함됩니다.",
+  "The review may not show every change.": "검토에 모든 변경 사항이 표시되지 않을 수 있습니다.",
   "{name} needs an API key. Press k to add one.": "{name}에 API 키가 필요합니다. k를 눌러 추가하세요.",
   "Type a task and press Enter to start.": "작업을 입력하고 Enter를 눌러 시작하세요.",
   " of the ${cap:.4} cap": " / 한도 ${cap:.4}",

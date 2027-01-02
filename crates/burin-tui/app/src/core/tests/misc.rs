@@ -279,6 +279,20 @@ fn warning_pipeline_log_renders_redacted_timeline_notice() {
     assert_eq!(notice, "[warn] OPENAI_API_KEY=[redacted]");
 }
 
+#[test]
+fn a_refused_review_call_is_said_in_plain_words() {
+    let mut app = App::new();
+    let log = RenderEvent::PipelineLog {
+        session_id: "s1".into(),
+        level: "warn".into(),
+        message: "REVIEW: the app was not told about a file change: Type error".into(),
+        fields: Some(json!({ "code": "review_incomplete" })),
+    };
+    apply_render_event(&mut app, &log);
+    assert_eq!(latest_notice(&app), "The review may not show every change.");
+    assert!(app.startup_diagnostics.is_empty());
+}
+
 /// A coded pipeline warning carries its code onto the timeline row and into
 /// `/doctor`, which is what lets the renderer fold a run of them and still
 /// point at the full list. The code is read from `fields.code`, so a warning

@@ -281,7 +281,8 @@ let _review_refusal_logged: bool = false
  * text in memory. Only the path crosses here: a host call can be recorded, and
  * a file's text must not be. `written: true` without the call before it names a
  * file that the review cannot take back. Every host serves this call, so a
- * refusal is a fault: the edit goes on, and the turn's log says it once.
+ * refusal is a fault: the edit goes on, and the turn's log says it once. The
+ * code lets the app say so in its own words.
  */
 pub fn host_keep_for_review(harness: Harness, path: string, written: bool) -> nil {
   try {
@@ -290,7 +291,8 @@ pub fn host_keep_for_review(harness: Harness, path: string, written: bool) -> ni
     if !_review_refusal_logged {
       _review_refusal_logged = true
       harness.obs.log_warn(
-        "REVIEW: the app was not told about a file change, so /review can miss changes of this turn: ${to_string(error)}",
+        "REVIEW: the app was not told about a file change: ${to_string(error)}",
+        {code: "review_incomplete"},
       )
     }
   }

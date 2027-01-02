@@ -547,6 +547,13 @@ pub fn apply_render_event(app: &mut App, event: &RenderEvent) -> bool {
                     .and_then(Value::as_str)
                     .filter(|code| !code.is_empty())
                 {
+                    // The technical reason stays in the log.
+                    Some("review_incomplete") => {
+                        app.timeline
+                            .push_notice(burin_tui_util::localization::translate(
+                                "The review may not show every change.",
+                            ))
+                    }
                     Some(code) => {
                         app.record_startup_diagnostics([text.clone()]);
                         app.timeline.push_coded_notice(text, code);
