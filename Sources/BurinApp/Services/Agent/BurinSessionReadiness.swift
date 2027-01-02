@@ -114,19 +114,19 @@ final class BurinSessionReadiness: ObservableObject {
         return evaluated
     }
 
-    /// The pre-turn gate. Returns the message to present instead of starting a
+    /// The pre-turn gate. Returns the failure to present instead of starting a
     /// turn, or nil when the turn may proceed.
     ///
     /// Re-evaluates rather than reading the published report: the user may have
     /// fixed the blocker since project open, and telling them to fix something
     /// they already fixed is its own defect.
-    func blockingMessage(
+    func blockingFailure(
         projectRoot: String? = nil,
         modelSource: HarnLLMEnvironment.ModelSource = .liveProvider,
         resolvedModelRoute: HarnLLMEnvironment.Route? = nil,
         localObservation: OllamaPreflight.ObservedRoute? = nil
-    ) async -> String? {
+    ) async -> HarnTurnFailure? {
         await refresh(projectRoot: projectRoot, modelSource: modelSource, resolvedModelRoute: resolvedModelRoute,
-                      localObservation: localObservation).blockingMessage
+                      localObservation: localObservation).blockingFailure
     }
 }

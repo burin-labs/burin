@@ -271,19 +271,36 @@ final class HarnPromptFailureNoticeTests: XCTestCase {
         }
         XCTAssertEqual(
             failure("total_cost", stop),
-            HarnTurnFailure(message: "Stopped at the $1.00 session limit ($0.98 spent). Raise the limit to continue.", remedy: .spendingLimit)
+            HarnTurnFailure(message: "Stopped at the $1.00 session limit ($0.98 spent). Raise the limit to continue.", remedies: [.spendingLimit])
         )
-        XCTAssertEqual(failure("total_budget_usd", nil), HarnTurnFailure(message: "Stopped at a limit.", remedy: .spendingLimit))
+        XCTAssertEqual(failure("total_budget_usd", nil), HarnTurnFailure(message: "Stopped at a limit.", remedies: [.spendingLimit]))
         XCTAssertEqual(
             failure("max_iterations", HarnAgentEventBudgetExhausted(maxIterations: 25, budgetKind: "max_iterations")),
-            HarnTurnFailure(message: "Stopped after 25 steps. Say continue to give it more.")
+            HarnTurnFailure(message: "Stopped after 25 steps. Say continue to give it more.", remedies: [.otherModel])
         )
         // An earlier stop at another limit lends this one no numbers.
-        XCTAssertEqual(failure("max_iterations", stop), HarnTurnFailure(message: "Stopped at a limit."))
-        XCTAssertEqual(failure("llm_tokens", stop), HarnTurnFailure(message: "Stopped at the token limit for one message."))
+        XCTAssertEqual(failure("max_iterations", stop).message, "Stopped at a limit.")
+        XCTAssertEqual(failure("llm_tokens", stop).message, "Stopped at the token limit for one message.")
         for reason in ["unpriced_call", "llm_tokens", "deadline", "circuit_breaker", "max_verify_attempts"] {
-            XCTAssertNil(failure(reason, stop).remedy, reason)
+            XCTAssertEqual(failure(reason, stop).remedies, reason == "max_verify_attempts" ? [] : [.otherModel], reason)
             XCTAssertFalse(failure(reason, stop).message.contains("steps"), reason)
+        }
+    }
+
+    /// Another model is offered where it can help, and nowhere else.
+    func testWhichStopsOfferAnotherModel() {
+        for kind in HarnAgentTerminalKind.allCases where kind != .policyBudget {
+            let helps = [.policyNoProgress, .policyThrash, .completionUnverified, .providerError].contains(kind)
+            let remedies = HarnPromptFailureNotice.failure(for: outcome(kind, reason: "")).remedies
+            XCTAssertEqual(remedies, helps ? [.otherModel] : [], kind.rawValue)
+        }
+        let noHelp: Set<HarnAgentTerminalClass> = [
+            .resourceBusy, .toolPolicyRejected, .hostBridgeUnimplemented, .agentLoopProtocolFailure, .genericThrow
+        ]
+        for terminalClass in HarnAgentTerminalClass.allCases {
+            let stop = outcome(.providerError, reason: "", terminalClass: terminalClass)
+            let remedies = HarnPromptFailureNotice.failure(for: stop).remedies
+            XCTAssertEqual(remedies.contains(.otherModel), !noHelp.contains(terminalClass), terminalClass.rawValue)
         }
     }
 
@@ -374,11 +391,12 @@ final class HarnPromptFailureNoticeTests: XCTestCase {
             XCTAssertTrue(notice.localizedCaseInsensitiveContains("groq"), notice)
             XCTAssertFalse(notice.contains("HTTP 401"), notice)
             XCTAssertFalse(notice.hasSuffix(")"), "the sentence already names the provider: \(notice)")
-            XCTAssertEqual(failure.remedy, .providerKeys, notice)
+            XCTAssertEqual(failure.remedies, [.providerKeys, .otherModel], notice)
         }
-        XCTAssertNil(
+        XCTAssertEqual(
             HarnPromptFailureNotice.failure(for: outcome(.providerError, reason: "rate_limit", terminalClass: .rateLimited))
-                .remedy,
+                .remedies,
+            [.otherModel],
             "a remedy outside the key settings offers no way there"
         )
         XCTAssertFalse(
