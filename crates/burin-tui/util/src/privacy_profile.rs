@@ -21,6 +21,8 @@ pub enum PrivacyProfileEdit {
     Destination(InferenceReach),
     TrainingDiscounts(bool),
     DiscloseHostedProviders(Vec<String>),
+    /// The change is already saved, by another window or another Burin app.
+    AlreadySaved,
 }
 
 impl PrivacyProfileEdit {
@@ -33,6 +35,7 @@ impl PrivacyProfileEdit {
             Self::DiscloseHostedProviders(_) => {
                 profile.inference_reach = InferenceReach::AnyHosted;
             }
+            Self::AlreadySaved => {}
         }
     }
 }
@@ -86,6 +89,17 @@ impl std::fmt::Display for InvalidPrivacyProfile {
 impl std::error::Error for InvalidPrivacyProfile {}
 
 impl PrivacyProfile {
+    /// Whether this forbids something that `other` allows.
+    pub fn is_tighter_than(&self, other: &Self) -> bool {
+        let reach = |profile: &Self| {
+            InferenceReach::ALL
+                .iter()
+                .position(|reach| *reach == profile.inference_reach)
+        };
+        reach(self) < reach(other)
+            || (other.allow_training_discounts && !self.allow_training_discounts)
+    }
+
     pub fn host_boundary_json(&self) -> String {
         let reach = match self.inference_reach {
             InferenceReach::LocalOnly => "local_only",
