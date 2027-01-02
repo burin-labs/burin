@@ -64,6 +64,33 @@ final class FrontWindowCommandTests: XCTestCase {
         XCTAssertEqual(one.services.documents.all[one.path("one.txt")]?.content, "not saved", "unsaved text was lost")
     }
 
+    /// The folder used to stay that of the project opened last, also when its
+    /// window was behind another or closed.
+    func testALinkOpensOnlyFilesOfTheProjectInFront() throws {
+        /// The app notes its project a moment after the window's chat does.
+        func open(_ name: String) throws -> MountedEditorWindow {
+            let window = try openProject(name)
+            XCTAssertTrue(window.wait(60) { ProjectStateManager.shared.projectRoot == window.directory.path }, "\(name) never opened")
+            return window
+        }
+        func mayOpen(_ window: MountedEditorWindow, _ name: String) -> Bool {
+            AssistiveCommandRouter.resolveProjectScopedPath(window.path(name)) != nil
+        }
+        let one = try open("one")
+        let two = try open("two")
+
+        one.bringToFront()
+        XCTAssertTrue(mayOpen(one, "one.txt"))
+        XCTAssertFalse(mayOpen(two, "two.txt"), "a link reached the project behind")
+
+        two.bringToFront()
+        XCTAssertTrue(mayOpen(two, "two.txt"))
+        two.closeKeepingViews()
+        XCTAssertFalse(mayOpen(two, "two.txt"), "a link reached a project whose window is closed")
+        one.closeKeepingViews()
+        XCTAssertFalse(mayOpen(one, "one.txt"), "a link reached a project with no window open")
+    }
+
     /// Explain and Edit with Assistant ask the editors for their selection.
     func testOnlyTheEditorInFrontAnswersForItsSelection() throws {
         for name in ["one", "two"] {
