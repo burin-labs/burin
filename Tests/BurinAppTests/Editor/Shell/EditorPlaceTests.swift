@@ -128,6 +128,46 @@ final class EditorPlaceTests: XCTestCase {
         XCTAssertTrue(visible.minY <= row.minY + 1 && row.maxY <= visible.maxY + 1, "line \(line) at \(row), \(visible) on screen \(when)")
     }
 
+    /// The same block stays folded while an agent and a person edit above it,
+    /// and opens when its first line changes.
+    func testAFoldOnScreenStaysWithItsBlock() throws {
+        try openWindow()
+        // One block follows directly after another, so that a fold that stays at
+        // its line number hides the wrong one.
+        try fold(line: 903)
+        try scroll(toLine: 890)
+        let editor = try editor(), coordinator = try XCTUnwrap(editor.editorCoordinator)
+        let document = try XCTUnwrap(window.services.documents[window.path("long.swift")])
+        func foldedBlock() throws -> [String] {
+            window.settle(0.5)
+            TestWait.until("the folds found") { coordinator.foldRanges.count == 2_000 + (document.content.hasPrefix("func new") ? 1 : 0) }
+            XCTAssertEqual(coordinator.foldedLines, coordinator.lastAppliedFoldedLines)
+            let text = editor.string as NSString
+            return coordinator.cachedHiddenRanges.map {
+                text.substring(with: text.lineRange(for: NSRange(location: $0.location - 1, length: 0))) + text.substring(with: $0)
+            }
+        }
+        let block = ["func name301() {\n    a()\n"]
+        XCTAssertEqual(try foldedBlock(), block)
+
+        document.change(to: "func new() {\n    a()\n}\n" + document.content, basedOn: document.content)
+        XCTAssertEqual(try foldedBlock(), block, "an agent's block above")
+
+        editor.setSelectedRange(NSRange(location: 0, length: 0))
+        editor.insertText("func newer", replacementRange: NSRange(location: 0, length: 8))
+        editor.setSelectedRange(NSRange(location: (editor.string as NSString).range(of: "func name300").location, length: 0))
+        for _ in 0..<3 { editor.insertText("\n", replacementRange: editor.selectedRange()) }
+        XCTAssertEqual(try foldedBlock(), block, "three lines typed above")
+
+        document.change(to: document.content.replacingOccurrences(of: "func name301()", with: "func renamed()"), basedOn: document.content)
+        XCTAssertEqual(try foldedBlock(), [], "another first line")
+        let body = (editor.string as NSString).range(of: "func renamed() {\n").upperBound
+        let layoutManager = try XCTUnwrap(editor.layoutManager)
+        XCTAssertGreaterThan(
+            layoutManager.lineFragmentRect(forGlyphAt: layoutManager.glyphIndexForCharacter(at: body), effectiveRange: nil).height, 0
+        )
+    }
+
     func testAFoldWhoseFirstLineChangedIsOpen() {
         let text = "a {\n  b {\n    c\n  }\n}\n"
         let place = EditorPlace(text: text, selections: [], top: nil, folds: [
