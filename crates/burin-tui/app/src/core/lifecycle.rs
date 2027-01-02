@@ -116,8 +116,6 @@ pub struct InterruptOutcome {
     /// True iff a prompt parked on its pre-turn checkpoint was withdrawn
     /// locally before it was sent.
     pub parked_prompt_withdrawn: bool,
-    /// Name of a deferred conversation command discarded with a parked prompt.
-    pub discarded_deferred_command: Option<String>,
 }
 
 impl WaitingApproval {
@@ -300,10 +298,7 @@ impl App {
         // A prompt parked on its checkpoint has not reached Harn, so there is
         // nothing to cancel on the wire: withdraw it locally, or its worker
         // would send it after the session was stood down.
-        let checkpoint_cancellation = super::actions::cancel_pending_checkpoint_submission(self);
-        let was_parked = checkpoint_cancellation.is_some();
-        let discarded_deferred_command =
-            checkpoint_cancellation.and_then(|cancelled| cancelled.deferred_command);
+        let was_parked = super::actions::cancel_pending_checkpoint_submission(self);
         // Harn's pending messages go before the cancel, which they survive.
         let withdrew_messages = self.withdraw_pending_deliveries(transport) > 0;
         let was_active = self.is_turn_active();
@@ -333,7 +328,6 @@ impl App {
             turn_was_active: was_active,
             cancel_delivered,
             parked_prompt_withdrawn: was_parked,
-            discarded_deferred_command,
         })
     }
 

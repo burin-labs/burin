@@ -396,28 +396,6 @@ extension ModelRegistryTests {
         XCTAssertEqual(try XCTUnwrap(sharedSelection()).preference, .automatic)
     }
 
-    func testFallbackChangesEffectiveRouteWithoutErasingPreferredChoice() async throws {
-        let registry = ModelRegistry(defaults: defaults, providerRegistry: .bundledCatalogRegistry(), modelSelectionPath: modelSelectionPath)
-        let preferred = try XCTUnwrap(
-            registry.modelsForProvider(.llamacpp)
-                .first { $0.id == "qwen3.6-35b-a3b-ud-q4-k-xl" }
-        )
-        let fallback = try XCTUnwrap(
-            registry.model(id: "devstral-small-2:24b", provider: .ollama)
-        )
-        registry.selectModel(preferred)
-
-        registry.applyFallback(fallback, reason: "llama-server unavailable")
-        XCTAssertEqual(registry.selectedModel, fallback)
-        XCTAssertEqual(registry.selectionFallbackReason, "llama-server unavailable")
-        XCTAssertEqual(registry.selectionOriginLabel, "Fallback")
-        XCTAssertEqual(try XCTUnwrap(sharedSelection()).modelID, preferred.id)
-
-        await registry.beginTurnResolution()
-        XCTAssertEqual(registry.selectedModel, preferred)
-        XCTAssertNil(registry.selectionFallbackReason)
-    }
-
     func testModelsForProvider() {
         let registry = ModelRegistry(defaults: defaults, providerRegistry: .bundledCatalogRegistry(), modelSelectionPath: modelSelectionPath)
 

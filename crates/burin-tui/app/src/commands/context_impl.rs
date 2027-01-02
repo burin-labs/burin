@@ -9,14 +9,13 @@ use burin_tui_permissions::permission_policy::standing_approval_rung;
 use burin_tui_permissions::ActionArgs as PermissionActionArgs;
 use burin_tui_state::{AgentMode, Overlay as UiOverlay};
 use burin_tui_util::{
-    agent_config, harn_driver, harnpack_import, local_agent_attach, session_config,
-    workspace_anchor,
+    agent_config, harn_driver, harnpack_import, session_config, workspace_anchor,
 };
 use serde_json::{Map, Value};
 
 use crate::core::{
-    apply_review_decisions, workspace_anchor_method, BackgroundUpdate, FsApplyMode,
-    PendingCommandResponse, SettingsSection,
+    apply_review_decisions, workspace_anchor_method, FsApplyMode, PendingCommandResponse,
+    SettingsSection,
 };
 
 use super::context_report::run_context_command;
@@ -50,8 +49,12 @@ impl CommandContext for AppCommandContext<'_> {
             && !self.app.turn_waiting_for_checkpoint()
         {
             if let Some(objective) = super::session::session_goal_set_objective(args) {
+                // A stop hands back the queued command, which holds the objective.
+                let transport = self.transport;
                 self.app
-                    .submit_text_as_steer(self.transport, &objective, None, Some(&objective))
+                    .send_as_burin(|app| {
+                        app.submit_text_as_steer(transport, &objective, None, Some(&objective))
+                    })
                     .map_err(|error| error.to_string())?;
             }
         }
@@ -395,6 +398,7 @@ impl CommandContext for AppCommandContext<'_> {
                 burin_tui_util::localization::translate("Nothing to cancel.").to_string(),
             ));
         }
+        self.app.put_back_deferred_conversation_command();
         // Single shared teardown: answer a pending approval, notify harn, and
         // finalize the turn locally + mark any half-rendered tool call cancelled.
         let outcome = self
@@ -406,18 +410,11 @@ impl CommandContext for AppCommandContext<'_> {
                     error = error
                 )
             })?;
-        let mut notice = if outcome.interrupted {
+        Ok(Some(if outcome.interrupted {
             stand_down_prefix(&outcome)
         } else {
             burin_tui_util::localization::translate("Nothing to cancel.").to_string()
-        };
-        if let Some(command) = self.app.discard_deferred_conversation_command() {
-            notice.push_str(&burin_tui_util::localized_format!(
-                " Discarded queued {command}.",
-                command = command
-            ));
-        }
-        Ok(Some(notice))
+        }))
     }
 
     fn quit(&mut self) -> CommandResult {
@@ -681,59 +678,6 @@ impl CommandContext for AppCommandContext<'_> {
                     .replace_pending_prompt(self.transport, target, &text)
             }
             other => self.not_wired(other, ""),
-        }
-    }
-
-    fn attach_action(&mut self, command: &str, args: &[String]) -> CommandResult {
-        match command {
-            "/attach" => {
-                if args.iter().any(|arg| arg == "--help" || arg == "-h") {
-                    return Ok(Some(local_agent_attach::attach_help()));
-                }
-                let options = local_agent_attach::parse_attach_options(args)
-                    .map_err(|error| strip_usage_sentinel(&error.to_string()))?;
-                let target = options
-                    .base_url
-                    .clone()
-                    .unwrap_or_else(|| ".burin/local-agent-server.json".to_string());
-                let action = if options.task.is_some() {
-                    burin_tui_util::localization::translate("Submitting attach task")
-                } else {
-                    burin_tui_util::localization::translate("Inspecting attach server")
-                };
-                let json_output = options.json;
-                let project_root = self.app.project_root.clone();
-                let background = self.app.background_sender();
-                std::thread::Builder::new()
-                    .name("burin-attach".to_string())
-                    .spawn(move || {
-                        let message = match local_agent_attach::run_attach(&options, &project_root)
-                        {
-                            Ok(outcome) => {
-                                local_agent_attach::format_attach_notice(&outcome, json_output)
-                            }
-                            Err(error) => {
-                                burin_tui_util::localized_format!(
-                                    "Attach failed: {}",
-                                    strip_usage_sentinel(&error.to_string())
-                                )
-                            }
-                        };
-                        let _ = background.send(BackgroundUpdate::Notice(message));
-                    })
-                    .map_err(|error| {
-                        burin_tui_util::localized_format!(
-                            "failed to start attach worker: {error}",
-                            error = error
-                        )
-                    })?;
-                Ok(Some(burin_tui_util::localized_format!(
-                    "{action} at {target}. Result will appear when ready.",
-                    action = action,
-                    target = target
-                )))
-            }
-            _ => self.not_wired(command, ""),
         }
     }
 

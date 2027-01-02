@@ -20,11 +20,6 @@
 //! [`crate::control_events`]. That plan fires stops and steers at declared tool
 //! thresholds for tests; this one answers a real signal from a real operator.
 //! They compose at the same await point and neither knows about the other.
-//!
-//! The same signals mean the same thing to `serve`, whose work is a child
-//! process rather than a turn. [`ChildSupervisor`] answers them there by
-//! forwarding the stop to the child and reaping it (bc#6480), so this module
-//! stays the one place a headless operator signal is interpreted.
 
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -39,7 +34,9 @@ use tokio::time::{timeout, Instant};
 
 use burin_tui_session_core::{DeliveryOutcome, PendingDelivery};
 use burin_tui_util::started_programs;
-use burin_tui_util::workspace_trust::{trust_taken_away_notice, TrustWatch, TRUST_POLL};
+use burin_tui_util::workspace_trust::{
+    privacy_tightened_notice, trust_taken_away_notice, TakenAway, TrustWatch, TRUST_POLL,
+};
 
 use crate::control_events::{stamp_delivery, SOURCE_REMOTE};
 use crate::control_socket::{ControlHandle, RemoteControl, RemoteControlKind};
@@ -73,19 +70,10 @@ struct SignalSources {
     sigint: tokio::signal::unix::Signal,
     #[cfg(unix)]
     sigterm: tokio::signal::unix::Signal,
-    /// Only a long-lived child supervisor listens for hangup: a turn that
-    /// loses its terminal dies with it, but a server whose launching shell
-    /// exits must still take its child and its discovery handle down.
-    #[cfg(unix)]
-    sighup: Option<tokio::signal::unix::Signal>,
 }
 
 impl SignalSources {
     fn install() -> Result<Self> {
-        Self::install_with_hangup(false)
-    }
-
-    fn install_with_hangup(hangup: bool) -> Result<Self> {
         #[cfg(unix)]
         {
             use tokio::signal::unix::{signal, SignalKind};
@@ -94,14 +82,10 @@ impl SignalSources {
                     .context("install SIGINT handler for the headless turn")?,
                 sigterm: signal(SignalKind::terminate())
                     .context("install SIGTERM handler for the headless turn")?,
-                sighup: hangup
-                    .then(|| signal(SignalKind::hangup()).context("install SIGHUP handler"))
-                    .transpose()?,
             })
         }
         #[cfg(windows)]
         {
-            let _ = hangup;
             Ok(Self {
                 ctrl_c: tokio::signal::windows::ctrl_c()
                     .context("install Ctrl-C handler for the headless turn")?,
@@ -109,7 +93,6 @@ impl SignalSources {
         }
         #[cfg(not(any(unix, windows)))]
         {
-            let _ = hangup;
             Ok(Self {})
         }
     }
@@ -118,23 +101,9 @@ impl SignalSources {
     async fn next(&mut self) -> &'static str {
         #[cfg(unix)]
         {
-            let Self {
-                sigint,
-                sigterm,
-                sighup,
-            } = self;
-            let hangup = async {
-                match sighup.as_mut() {
-                    Some(sighup) => {
-                        sighup.recv().await;
-                    }
-                    None => std::future::pending::<()>().await,
-                }
-            };
             tokio::select! {
-                _ = sigint.recv() => "SIGINT",
-                _ = sigterm.recv() => "SIGTERM",
-                _ = hangup => "SIGHUP",
+                _ = self.sigint.recv() => "SIGINT",
+                _ = self.sigterm.recv() => "SIGTERM",
             }
         }
         #[cfg(windows)]
@@ -167,12 +136,12 @@ impl OperatorSignals {
     /// same stop its socket would have sent: a worker never outlives the
     /// coordinator that could answer it.
     ///
-    /// `trust`: the folder whose trust this run depends on. Losing it stops the
-    /// run like a signal would.
+    /// `watch`: the folder trust and the privacy limit this run depends on.
+    /// Losing one stops the run like a signal would.
     pub(crate) fn install(
         runtime: &tokio::runtime::Runtime,
         controller_lifeline: bool,
-        trust: Option<TrustWatch>,
+        mut watch: TrustWatch,
     ) -> Result<Self> {
         let mut sources = {
             let _entered = runtime.enter();
@@ -204,20 +173,25 @@ impl OperatorSignals {
                     let _ = lifeline.send(CONTROLLER_EXIT);
                 })?;
         }
-        let trust_watcher = trust.map(|mut trust| {
+        let trust_watcher = {
             started_programs::follow();
             let (sender, token) = (sender.clone(), cancelled.clone());
             runtime.spawn(async move {
                 let mut tick = tokio::time::interval(TRUST_POLL);
                 loop {
                     tick.tick().await;
-                    if !trust.taken_away() {
+                    let Some(lost) = watch.taken_away() else {
                         continue;
-                    }
+                    };
                     token.store(true, Ordering::Release);
+                    if lost == TakenAway::PrivacyLimit {
+                        let _ = sender.send(PRIVACY_TIGHTENED);
+                        eprintln!("{}", privacy_tightened_notice());
+                        return;
+                    }
                     let _ = sender.send(TRUST_TAKEN_AWAY);
                     started_programs::end_all();
-                    let notice = trust_taken_away_notice(trust.project_root().as_ref());
+                    let notice = trust_taken_away_notice(watch.project_root().as_ref());
                     eprintln!("{notice}");
                     // What was about to start when the stop arrived.
                     loop {
@@ -226,7 +200,7 @@ impl OperatorSignals {
                     }
                 }
             })
-        });
+        };
         let token = cancelled.clone();
         let watcher = runtime.spawn(async move {
             loop {
@@ -241,7 +215,7 @@ impl OperatorSignals {
             inbox,
             cancelled,
             watcher,
-            trust_watcher,
+            trust_watcher: Some(trust_watcher),
         })
     }
 
@@ -658,6 +632,8 @@ const REMOTE_STOP: &str = "REMOTE_STOP";
 const CONTROLLER_EXIT: &str = "CONTROLLER_EXIT";
 /// The signal name for a folder that stopped being trusted during the run.
 const TRUST_TAKEN_AWAY: &str = "TRUST_TAKEN_AWAY";
+/// The signal name for a privacy limit that was tightened during the run.
+const PRIVACY_TIGHTENED: &str = "PRIVACY_TIGHTENED";
 
 fn operator_stop_reason(signal: &str) -> &'static str {
     match signal {
@@ -665,6 +641,7 @@ fn operator_stop_reason(signal: &str) -> &'static str {
         REMOTE_STOP => "interrupted_remote_stop",
         CONTROLLER_EXIT => "interrupted_controller_exit",
         TRUST_TAKEN_AWAY => "interrupted_trust_taken_away",
+        PRIVACY_TIGHTENED => "interrupted_privacy_tightened",
         _ => "interrupted_sigint",
     }
 }
@@ -689,212 +666,3 @@ fn remote_receipt(control: &RemoteControl, settled_tool_calls: u64) -> Value {
 /// Sentinel the drain loop uses to distinguish "re-enter the wait after
 /// handling a control" from a real timeout. Never surfaces in a result.
 pub(crate) const REARM_AFTER_CONTROL: &str = "__interrupt_rearm";
-
-/// How long a supervised child gets to wind down after the forwarded SIGTERM
-/// before it is killed outright. `harn serve api` closes its listener well
-/// inside this; the bound exists so a wedged child cannot keep the port past
-/// the operator's stop.
-const CHILD_TERM_GRACE: Duration = Duration::from_secs(5);
-
-/// The signal an operator sent to a process supervising a child (bc#6480).
-///
-/// Which signal matters for the wrapper's own exit code: a supervisor that
-/// sent SIGTERM and gets 143 back knows the stop was honored, not that the
-/// wrapper crashed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum OperatorSignal {
-    Interrupt,
-    Terminate,
-    /// The launching terminal or shell went away.
-    Hangup,
-}
-
-impl OperatorSignal {
-    fn from_name(name: &str) -> Self {
-        match name {
-            "SIGTERM" => Self::Terminate,
-            "SIGHUP" => Self::Hangup,
-            _ => Self::Interrupt,
-        }
-    }
-
-    /// Conventional `128 + signo` exit code for a process that stopped because
-    /// of this signal.
-    pub(crate) fn exit_code(self) -> i32 {
-        match self {
-            Self::Interrupt => crate::exit::SIGINT,
-            Self::Terminate => crate::exit::SIGTERM,
-            Self::Hangup => crate::exit::SIGHUP,
-        }
-    }
-}
-
-/// Watches for operator signals on behalf of a child this process spawned.
-///
-/// The wrapper that spawns `harn serve api` used to rely on sharing a process
-/// group with it: true for a terminal's Ctrl-C, false for `kill <wrapper>`,
-/// which took the wrapper down and left the child on PPID 1 still holding the
-/// port. Installing the handlers here, *before* the spawn, means the wrapper
-/// outlives the signal long enough to forward it; the owner of the `Child`
-/// then drives the escalation from [`ChildSupervisor::step`] so no other
-/// thread ever signals a pid it does not own.
-///
-/// Signals are observed on a dedicated thread with its own runtime because the
-/// serve wrapper is otherwise synchronous, and tokio's signal streams need a
-/// reactor to deliver.
-pub(crate) struct ChildSupervisor {
-    signals: std::sync::mpsc::Receiver<OperatorSignal>,
-    observed: Option<OperatorSignal>,
-    signal_count: u32,
-    term_deadline: Option<Instant>,
-}
-
-/// What the owner of the child should do after one supervision step.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum ChildStep {
-    /// Nothing new; keep waiting.
-    Wait,
-    /// Ask the child to wind down (a first signal arrived).
-    Terminate,
-    /// The child had its grace, or the operator asked twice: kill it.
-    Kill,
-}
-
-impl ChildSupervisor {
-    /// Install SIGINT/SIGTERM/SIGHUP handlers now, so a signal that lands
-    /// between this call and the spawn cannot take the wrapper down alone.
-    pub(crate) fn install() -> Result<Self> {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
-        std::thread::Builder::new()
-            .name("serve-signal-watch".into())
-            .spawn(move || {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .context("build the signal watcher runtime");
-                let runtime = match runtime {
-                    Ok(runtime) => runtime,
-                    Err(error) => {
-                        let _ = ready_tx.send(Err(error));
-                        return;
-                    }
-                };
-                runtime.block_on(async move {
-                    let mut sources = match SignalSources::install_with_hangup(true) {
-                        Ok(sources) => sources,
-                        Err(error) => {
-                            let _ = ready_tx.send(Err(error));
-                            return;
-                        }
-                    };
-                    let _ = ready_tx.send(Ok(()));
-                    loop {
-                        let name = sources.next().await;
-                        if tx.send(OperatorSignal::from_name(name)).is_err() {
-                            return;
-                        }
-                    }
-                });
-            })
-            .context("spawn the signal watcher thread")?;
-        ready_rx
-            .recv()
-            .context("the signal watcher thread ended before installing handlers")??;
-        Ok(Self {
-            signals: rx,
-            observed: None,
-            signal_count: 0,
-            term_deadline: None,
-        })
-    }
-
-    /// The first signal observed, if any. Decides the wrapper's exit code.
-    pub(crate) fn observed(&self) -> Option<OperatorSignal> {
-        self.observed
-    }
-
-    /// Fold in whatever arrived since the last step and say what to do.
-    ///
-    /// First signal: `Terminate`, and a grace clock starts. Grace expired or a
-    /// second signal: `Kill`. Otherwise `Wait`. Idempotent once `Kill` has been
-    /// returned; the owner reaps and stops calling.
-    pub(crate) fn step(&mut self) -> ChildStep {
-        while let Ok(signal) = self.signals.try_recv() {
-            self.signal_count += 1;
-            if self.observed.is_none() {
-                self.observed = Some(signal);
-            }
-        }
-        match (self.observed, self.term_deadline) {
-            (None, _) => ChildStep::Wait,
-            (Some(_), None) => {
-                self.term_deadline = Some(Instant::now() + CHILD_TERM_GRACE);
-                ChildStep::Terminate
-            }
-            (Some(_), Some(deadline)) => {
-                if self.signal_count > 1 || Instant::now() >= deadline {
-                    ChildStep::Kill
-                } else {
-                    ChildStep::Wait
-                }
-            }
-        }
-    }
-
-    #[cfg(test)]
-    fn with_signals(signals: std::sync::mpsc::Receiver<OperatorSignal>) -> Self {
-        Self {
-            signals,
-            observed: None,
-            signal_count: 0,
-            term_deadline: None,
-        }
-    }
-}
-
-#[cfg(test)]
-mod child_supervisor_tests {
-    use super::*;
-
-    #[test]
-    fn no_signal_means_wait_and_no_exit_code() {
-        let (_tx, rx) = std::sync::mpsc::channel();
-        let mut supervisor = ChildSupervisor::with_signals(rx);
-        assert_eq!(supervisor.step(), ChildStep::Wait);
-        assert_eq!(supervisor.observed(), None);
-    }
-
-    #[test]
-    fn the_first_signal_asks_the_child_to_terminate_then_waits_out_the_grace() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let mut supervisor = ChildSupervisor::with_signals(rx);
-        tx.send(OperatorSignal::Terminate).unwrap();
-        assert_eq!(supervisor.step(), ChildStep::Terminate);
-        assert_eq!(supervisor.step(), ChildStep::Wait);
-        assert_eq!(supervisor.observed(), Some(OperatorSignal::Terminate));
-        assert_eq!(supervisor.observed().unwrap().exit_code(), 143);
-    }
-
-    #[test]
-    fn a_second_signal_escalates_to_kill_without_waiting() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let mut supervisor = ChildSupervisor::with_signals(rx);
-        tx.send(OperatorSignal::Interrupt).unwrap();
-        assert_eq!(supervisor.step(), ChildStep::Terminate);
-        tx.send(OperatorSignal::Interrupt).unwrap();
-        assert_eq!(supervisor.step(), ChildStep::Kill);
-        // The first signal still decides the exit code.
-        assert_eq!(supervisor.observed().unwrap().exit_code(), 130);
-    }
-
-    #[test]
-    fn an_expired_grace_escalates_to_kill() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let mut supervisor = ChildSupervisor::with_signals(rx);
-        tx.send(OperatorSignal::Terminate).unwrap();
-        assert_eq!(supervisor.step(), ChildStep::Terminate);
-        supervisor.term_deadline = Some(Instant::now() - Duration::from_millis(1));
-        assert_eq!(supervisor.step(), ChildStep::Kill);
-    }
-}

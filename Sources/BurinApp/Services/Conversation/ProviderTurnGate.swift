@@ -8,7 +8,6 @@ import BurinCore
 /// host, but cannot accidentally start or probe a local model runtime.
 struct ProviderTurnGate {
     struct LiveOperations: Sendable {
-        let prepareLocalModel: @MainActor @Sendable (Date) async -> Void
         let observeOllama: @Sendable (String, String) async -> OllamaPreflight.Observation
         let preflightProvider: @MainActor @Sendable (HarnLLMEnvironment.Route, OllamaPreflight.ObservedRoute?) async -> String?
     }
@@ -17,17 +16,11 @@ struct ProviderTurnGate {
     let live: LiveOperations
 
     @MainActor
-    func prepareLocalModel(startTime: Date) async {
-        guard modelSource.requiresLiveProvider else { return }
-        await live.prepareLocalModel(startTime)
-    }
-
-    @MainActor
     func preflightProvider(
         route: HarnLLMEnvironment.Route,
         environment: [String: String],
-        readiness: @MainActor (OllamaPreflight.ObservedRoute?) async -> String?
-    ) async -> String? {
+        readiness: @MainActor (OllamaPreflight.ObservedRoute?) async -> HarnTurnFailure?
+    ) async -> HarnTurnFailure? {
         let observed: OllamaPreflight.ObservedRoute?
         if modelSource.requiresLiveProvider, route.supply == .local, route.catalogProvider == "ollama" {
             let baseURL = OllamaRuntimeSettings.resolvedBaseURL(environment: environment)
@@ -40,6 +33,6 @@ struct ProviderTurnGate {
         }
         if let blocked = await readiness(observed) { return blocked }
         guard modelSource.requiresLiveProvider else { return nil }
-        return await live.preflightProvider(route, observed)
+        return await live.preflightProvider(route, observed).map { HarnTurnFailure(message: $0, remedies: [.otherModel]) }
     }
 }

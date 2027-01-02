@@ -103,13 +103,6 @@ notify-rust = "4"
 # invalidation token (`project_config_seq`, bc#5379) when a project instruction
 # file changes; the same crate already backs harn-hostlib's `fs_watch` builtins.
 notify = "9"
-# `app`, `host`, and `util` all need the same blocking + rustls client, so the
-# version and feature set live here to keep the three in lockstep. `rustls`
-# (not default-features) keeps the build off the platform OpenSSL. It is the
-# 0.13 successor to 0.12's `rustls-tls`, and now pairs the aws-lc-rs provider
-# with rustls-platform-verifier, so trust anchors come from the OS store
-# instead of the roots webpki-roots used to bundle into the binary.
-reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls"] }
 aes-gcm = "0.11"
 base64 = "0.23"
 getrandom = "0.4"

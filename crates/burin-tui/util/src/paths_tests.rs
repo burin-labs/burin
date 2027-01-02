@@ -241,6 +241,8 @@ fn a_linked_executable_resolves_to_the_directory_of_its_target() {
 /// somewhere else, run inside a burin-code checkout.
 #[test]
 fn a_project_root_checkout_resolves_when_the_binary_is_bare() {
+    let _environment =
+        crate::test_env::EnvGuard::new(&[crate::workspace_authority::WORKSPACE_AUTHORITY_ENV]);
     let elsewhere = tempfile::TempDir::new().unwrap();
     let repo = tempfile::TempDir::new().unwrap();
     let expected = make_repo_pipelines(repo.path());
@@ -504,6 +506,8 @@ fn an_entry_file_inside_a_tree_reports_no_standalone_file() {
 /// is given searches a shorter list and can answer with a different tree.
 #[test]
 fn the_project_root_reaches_the_provenance_search() {
+    let _environment =
+        crate::test_env::EnvGuard::new(&[crate::workspace_authority::WORKSPACE_AUTHORITY_ENV]);
     let repo = tempfile::TempDir::new().unwrap();
     let expected = make_repo_pipelines(repo.path());
     let elsewhere = tempfile::TempDir::new().unwrap();

@@ -22,7 +22,7 @@ final class IDEAgentDelegateTurnOutcomeTests: XCTestCase {
     func testAnUncheckedFinishEndsWithOneCaveatLine() async throws {
         let tree = ConversationTree()
         let delegate = IDEAgentDelegate(tree: tree)
-        delegate.noteUncheckedFinish()
+        delegate.noteFinish(.unchecked)
         delegate.agentDidComplete(summary: nil)
         await drainMainQueue()
         let entry = try XCTUnwrap(tree.activePath().last?.entry)
@@ -76,10 +76,24 @@ final class IDEAgentDelegateTurnOutcomeTests: XCTestCase {
 
     func testASpendingStopKeepsItsWayToTheLimitInTheChat() async throws {
         let tree = ConversationTree()
-        IDEAgentDelegate(tree: tree).agentDidFail(HarnTurnFailure(message: "Stopped at a limit.", remedy: .spendingLimit))
+        IDEAgentDelegate(tree: tree).agentDidFail(HarnTurnFailure(message: "Stopped at a limit.", remedies: [.spendingLimit]))
         await drainMainQueue()
         let entry = try XCTUnwrap(tree.activePath().last?.entry)
-        XCTAssertEqual(entry.notice?.remedy, .spendingLimit)
+        XCTAssertEqual(entry.notice?.remedies, [.spendingLimit])
+    }
+
+    /// The line about failed checks used to vanish once the run had ended.
+    func testFailedChecksStayInTheChatAndOfferAnotherModel() async throws {
+        let tree = ConversationTree()
+        let delegate = IDEAgentDelegate(tree: tree)
+        delegate.noteFinish(.unverified("The checks did not pass."))
+        delegate.agentDidComplete(summary: nil)
+        await drainMainQueue()
+        let entry = try XCTUnwrap(tree.activePath().last?.entry)
+        XCTAssertEqual(entry.text, "The checks did not pass.")
+        XCTAssertTrue(LLMPanelView.panelShows(entry, isProcessing: false, hasPipelineTrace: true, debugMode: false))
+        XCTAssertEqual(entry.notice?.remedies, [.otherModel])
+        XCTAssertNotNil(entry.stoppedModel)
     }
 
     /// A stop adds no transcript line: the reply ends where it stopped.

@@ -221,6 +221,11 @@ final class CompanionSession {
 }
 extension CompanionSession {
     func startBrowsing() {
+        // A search starts over: an attempt still trying to reach a Mac ends.
+        let previous = connection
+        connection = nil
+        handshake = nil
+        previous?.close()
         browser?.cancel()
         let browser = NWBrowser(for: .bonjour(type: CompanionWire.bonjourType, domain: nil), using: CompanionConnection.parameters())
         browser.browseResultsChangedHandler = { [weak self] results, _ in
@@ -635,7 +640,11 @@ extension CompanionSession {
         guard connection === self.connection else { return }
         switch event {
         case .ready:
+            // The Mac answered after all.
+            if case .failed = link { link = .connecting(host.name) }
             if let frame = try? hello.encoded() { connection.send(frame: frame) }
+        case .unreachable:
+            if case .connecting = link { link = .failed(L10n.Pairing.unreachable(host.name)) }
         case .frame(let frame):
             receive(frame: frame, host: host, connection: connection)
         case .closed:

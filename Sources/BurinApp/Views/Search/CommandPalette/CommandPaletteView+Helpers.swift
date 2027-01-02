@@ -95,7 +95,6 @@ struct CommandPaletteTextField: NSViewRepresentable {
         field.focusRingType = .none
         field.placeholderString = placeholder
         field.stringValue = text
-        field.font = NSFont.systemFont(ofSize: NSFont.systemFontSize(for: .regular) + 3)
         field.usesSingleLineMode = true
         field.lineBreakMode = .byTruncatingTail
         field.cell?.sendsActionOnEndEditing = false
@@ -113,6 +112,8 @@ struct CommandPaletteTextField: NSViewRepresentable {
             field.stringValue = text
         }
         field.placeholderString = placeholder
+        let font = NSFont.systemFont(ofSize: BurinZoom.shared.size(BurinFontSize.title))
+        if field.font != font { field.font = font }
     }
 
     final class Coordinator: NSObject, NSTextFieldDelegate {

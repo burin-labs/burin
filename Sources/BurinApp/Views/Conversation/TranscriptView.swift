@@ -3,31 +3,14 @@
 //  BurinApp
 //
 //  Shared transcript scaffolding for Agent mode and the IDE pair-programming
-//  chat panel. Mode-specific rows are injected by view-builder slots; the
-//  transcript timeline, tool-call grouping, trace/progress placement, and
-//  auto-scroll behavior live here.
+//  chat panel. Each pane draws the blocks; the transcript timeline, tool-call
+//  grouping, trace/progress placement, and auto-scroll behavior live here.
 //
 
 import BurinCore
 import SwiftUI
 
-struct TranscriptView<
-    WelcomeContent: View,
-    MessageContent: View,
-    ToolCallGroupContent: View,
-    CompositionContent: View,
-    SupervisionContent: View,
-    HandoffContent: View,
-    SuspensionContent: View,
-    ChannelEmitContent: View,
-    ChannelMatchContent: View,
-    DrainDecisionContent: View,
-    ProjectionContent: View,
-    CompactionContent: View,
-    ReminderContent: View,
-    ProgressContent: View,
-    ActivityContent: View
->: View {
+struct TranscriptView<Content: View>: View {
     @ObservedObject var transcript: TranscriptStore
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @AppStorage(BurinAccessibilityDefaultsKey.reduceMotion) private var reduceMotionOverride = false
@@ -52,21 +35,7 @@ struct TranscriptView<
     let onTurnCompleted: (() -> Void)?
     /// The live text of a reply still arriving, observed by that reply's row.
     let streamingMessage: (UUID) -> StreamingMessage?
-    let welcomeContent: () -> WelcomeContent
-    let messageContent: (ChatEntry) -> MessageContent
-    let toolCallGroupContent: ([String], Bool) -> ToolCallGroupContent
-    let compositionRunContent: (CompositionRunEntry) -> CompositionContent
-    let supervisionEventContent: (SupervisionEventEntry) -> SupervisionContent
-    let handoffEventContent: (HandoffEventEntry) -> HandoffContent
-    let subagentSuspensionContent: (SubagentSuspensionEntry) -> SuspensionContent
-    let channelEmitContent: (ChannelEmitEntry) -> ChannelEmitContent
-    let channelMatchContent: (ChannelMatchEntry) -> ChannelMatchContent
-    let drainDecisionContent: (DrainDecisionEntry) -> DrainDecisionContent
-    let projectionContent: (TranscriptProjectionEntry) -> ProjectionContent
-    let compactionContent: (TranscriptCompactionEntry) -> CompactionContent
-    let reminderContent: (ReminderEntry) -> ReminderContent
-    let progressContent: () -> ProgressContent
-    let activityContent: (PipelineTrace) -> ActivityContent
+    let content: (TranscriptBlock) -> Content
 
     // swiftlint:disable:next function_default_parameter_at_end
     init(
@@ -85,21 +54,7 @@ struct TranscriptView<
         includeEntry: @escaping (ChatEntry) -> Bool = { _ in true },
         onTurnCompleted: (() -> Void)? = nil,
         streamingMessage: @escaping (UUID) -> StreamingMessage? = { _ in nil },
-        @ViewBuilder welcomeContent: @escaping () -> WelcomeContent,
-        @ViewBuilder messageContent: @escaping (ChatEntry) -> MessageContent,
-        @ViewBuilder toolCallGroupContent: @escaping ([String], Bool) -> ToolCallGroupContent,
-        @ViewBuilder compositionRunContent: @escaping (CompositionRunEntry) -> CompositionContent,
-        @ViewBuilder supervisionEventContent: @escaping (SupervisionEventEntry) -> SupervisionContent,
-        @ViewBuilder handoffEventContent: @escaping (HandoffEventEntry) -> HandoffContent,
-        @ViewBuilder subagentSuspensionContent: @escaping (SubagentSuspensionEntry) -> SuspensionContent,
-        @ViewBuilder channelEmitContent: @escaping (ChannelEmitEntry) -> ChannelEmitContent,
-        @ViewBuilder channelMatchContent: @escaping (ChannelMatchEntry) -> ChannelMatchContent,
-        @ViewBuilder drainDecisionContent: @escaping (DrainDecisionEntry) -> DrainDecisionContent,
-        @ViewBuilder projectionContent: @escaping (TranscriptProjectionEntry) -> ProjectionContent,
-        @ViewBuilder compactionContent: @escaping (TranscriptCompactionEntry) -> CompactionContent,
-        @ViewBuilder reminderContent: @escaping (ReminderEntry) -> ReminderContent,
-        @ViewBuilder progressContent: @escaping () -> ProgressContent,
-        @ViewBuilder activityContent: @escaping (PipelineTrace) -> ActivityContent
+        @ViewBuilder content: @escaping (TranscriptBlock) -> Content
     ) {
         self.transcript = transcript
         self.entries = entries
@@ -120,21 +75,7 @@ struct TranscriptView<
         self.includeEntry = includeEntry
         self.onTurnCompleted = onTurnCompleted
         self.streamingMessage = streamingMessage
-        self.welcomeContent = welcomeContent
-        self.messageContent = messageContent
-        self.toolCallGroupContent = toolCallGroupContent
-        self.compositionRunContent = compositionRunContent
-        self.supervisionEventContent = supervisionEventContent
-        self.handoffEventContent = handoffEventContent
-        self.subagentSuspensionContent = subagentSuspensionContent
-        self.channelEmitContent = channelEmitContent
-        self.channelMatchContent = channelMatchContent
-        self.drainDecisionContent = drainDecisionContent
-        self.projectionContent = projectionContent
-        self.compactionContent = compactionContent
-        self.reminderContent = reminderContent
-        self.progressContent = progressContent
-        self.activityContent = activityContent
+        self.content = content
     }
 
     var body: some View {
@@ -143,7 +84,7 @@ struct TranscriptView<
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if showsWelcome && items.isEmpty {
-                        welcomeContent()
+                        content(.welcome)
                     }
 
                     ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
@@ -197,44 +138,15 @@ struct TranscriptView<
 
     @ViewBuilder
     private func itemView(_ item: TranscriptDisplayItem) -> some View {
-        switch item.kind {
-        case .entry(let entry):
-            if let message = streamingMessage(entry.id) {
-                StreamingEntryRow(
-                    message: message,
-                    entry: entry,
-                    onText: screenReaderAgentOutput ? { announceForScreenReader("Agent added transcript output.") } : nil,
-                    content: messageContent
-                )
-            } else {
-                messageContent(entry)
-            }
-        case .toolCallGroup(_, let ids, let forcesDetail):
-            toolCallGroupContent(ids, forcesDetail)
-        case .compositionRun(let run):
-            compositionRunContent(run)
-        case .supervisionEvent(let event):
-            supervisionEventContent(event)
-        case .handoffEvent(let event):
-            handoffEventContent(event)
-        case .subagentSuspension(let entry):
-            subagentSuspensionContent(entry)
-        case .channelEmit(let entry):
-            channelEmitContent(entry)
-        case .channelMatch(let entry):
-            channelMatchContent(entry)
-        case .drainDecision(let entry):
-            drainDecisionContent(entry)
-        case .transcriptProjection(let entry):
-            projectionContent(entry)
-        case .transcriptCompaction(let entry):
-            compactionContent(entry)
-        case .reminder(let reminder):
-            reminderContent(reminder)
-        case .progress:
-            progressContent()
-        case .activity(let trace):
-            activityContent(trace)
+        if case .entry(let entry) = item.kind, let message = streamingMessage(entry.id) {
+            StreamingEntryRow(
+                message: message,
+                entry: entry,
+                onText: screenReaderAgentOutput ? { announceForScreenReader("Agent added transcript output.") } : nil,
+                content: { content(.entry($0)) }
+            )
+        } else {
+            content(item.kind)
         }
     }
 
@@ -280,7 +192,10 @@ struct TranscriptView<
             ))
         }
 
-        if isProcessing {
+        // While a question is open it is the person's turn, and nothing runs.
+        let newest = entries.last { $0.kind == .userMessage || $0.kind == .plannerQuestion }
+        let isAsking = newest?.kind == .plannerQuestion && newest?.toolResult == nil
+        if isProcessing, !isAsking {
             let anchorTime = items.last?.timestamp ?? Date()
             items.append(TranscriptDisplayItem(
                 id: "progress",
@@ -487,6 +402,8 @@ struct TranscriptView<
 
     private func accessibilityRotorLabel(for item: TranscriptDisplayItem) -> String {
         switch item.kind {
+        case .welcome:
+            return ""
         case .entry(let entry):
             return rotorLabel(prefix: entry.accessibilityRoleLabel, detail: entry.text)
         case .toolCallGroup(_, let ids, _):
@@ -574,27 +491,49 @@ private struct StreamingEntryRow<Content: View>: View {
     }
 }
 
-private struct TranscriptDisplayItem: Identifiable {
-    enum Kind {
-        case entry(ChatEntry)
-        case toolCallGroup(groupId: String, ids: [String], forcesDetail: Bool)
-        case compositionRun(CompositionRunEntry)
-        case supervisionEvent(SupervisionEventEntry)
-        case handoffEvent(HandoffEventEntry)
-        case subagentSuspension(SubagentSuspensionEntry)
-        case channelEmit(ChannelEmitEntry)
-        case channelMatch(ChannelMatchEntry)
-        case drainDecision(DrainDecisionEntry)
-        case transcriptProjection(TranscriptProjectionEntry)
-        case transcriptCompaction(TranscriptCompactionEntry)
-        case reminder(ReminderEntry)
-        case progress
-        case activity(PipelineTrace)
-    }
+/// One block of the timeline. The pane that shows the chat draws it.
+enum TranscriptBlock {
+    case welcome
+    case entry(ChatEntry)
+    case toolCallGroup(groupId: String, ids: [String], forcesDetail: Bool)
+    case compositionRun(CompositionRunEntry)
+    case supervisionEvent(SupervisionEventEntry)
+    case handoffEvent(HandoffEventEntry)
+    case subagentSuspension(SubagentSuspensionEntry)
+    case channelEmit(ChannelEmitEntry)
+    case channelMatch(ChannelMatchEntry)
+    case drainDecision(DrainDecisionEntry)
+    case transcriptProjection(TranscriptProjectionEntry)
+    case transcriptCompaction(TranscriptCompactionEntry)
+    case reminder(ReminderEntry)
+    case progress
+    case activity(PipelineTrace)
+}
 
+/// The cards that look the same in every pane.
+struct TranscriptEventCard: View {
+    let block: TranscriptBlock
+
+    var body: some View {
+        switch block {
+        case .compositionRun(let run): CompositionRunView(run: run)
+        case .supervisionEvent(let event): SupervisionEventView(event: event)
+        case .handoffEvent(let event): HandoffEventView(event: event)
+        case .subagentSuspension(let entry): SubagentSuspensionView(entry: entry)
+        case .channelEmit(let entry): ChannelEmitCardView(entry: entry)
+        case .channelMatch(let entry): ChannelMatchCardView(entry: entry)
+        case .drainDecision(let entry): DrainDecisionCardView(entry: entry)
+        case .transcriptProjection(let entry): TranscriptProjectionCardView(entry: entry)
+        case .transcriptCompaction(let entry): TranscriptCompactionCardView(entry: entry)
+        case .welcome, .entry, .toolCallGroup, .reminder, .progress, .activity: EmptyView()
+        }
+    }
+}
+
+private struct TranscriptDisplayItem: Identifiable {
     let id: String
     let timestamp: Date
-    let kind: Kind
+    let kind: TranscriptBlock
 }
 
 private struct TranscriptAccessibilityRotorItem: Identifiable {

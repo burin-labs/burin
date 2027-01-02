@@ -103,7 +103,7 @@ enum CompanionNotebookService {
         }
         let runner = LightweightPipelineRunner(projectRoot: target.projectID, extraEnvironment: route.environment)
         guard let output = try? await runner.run(pipeline: "companion/notebook", input: .dict(input), timeout: 45),
-              let data = output.data(using: .utf8) else { throw LocalAgentServerError.transport("The visual reply is unavailable. Your notebook and task controls are still usable.") }
+              let data = output.data(using: .utf8) else { throw ProjectSessionError.transport("The visual reply is unavailable. Your notebook and task controls are still usable.") }
         let result = try JSONDecoder().decode(Output.self, from: data)
         try result.drawing.validate()
         let sourceHash = try recap?.projectionHash ?? CompanionSubmissionRequest.fingerprint(submission)

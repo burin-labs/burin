@@ -6,6 +6,7 @@
 //  including a deterministic subprocess that rejects launch/configuration.
 //
 
+import AcceptanceSupport
 import XCTest
 import LSPClient
 @testable import BurinApp
@@ -130,14 +131,14 @@ final class DAPAdapterLaunchTests: XCTestCase {
             headers = {}
             while True:
                 line = sys.stdin.buffer.readline()
-                if not line: signal.pause()
+                if not line: os.execv('/bin/sh', ['/bin/sh', '-c', 'while \#(StandInProgram.testIsRunning); do sleep 0.05; done'])
                 if line == b'\r\n': break
                 key, value = line.decode().split(':', 1)
                 headers[key.lower()] = value.strip()
             request = json.loads(sys.stdin.buffer.read(int(headers['content-length'])))
             command = request['command']
             if command == 'launch':
-                program = subprocess.Popen(['/bin/sh', '-c', "trap '' TERM HUP INT; while :; do sleep 0.05; done"],
+                program = subprocess.Popen(['/bin/sh', '-c', "trap '' TERM HUP INT; while \#(StandInProgram.testIsRunning); do sleep 0.05; done"],
                                            start_new_session=True)
                 with open('programs.part', 'w') as file: file.write('%d %d' % (os.getpid(), program.pid))
                 os.rename('programs.part', 'programs')

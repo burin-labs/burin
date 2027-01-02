@@ -20,14 +20,6 @@ extension ConversationManager {
         runtimeState.activeExecutionState = .localStarting
     }
 
-    func reportNaturalTurnWarning(_ end: HarnNaturalTurnEnd, delegate: IDEAgentDelegate) {
-        switch end {
-        case .unchecked: delegate.noteUncheckedFinish()
-        case .unverified(let notice): delegate.agentDidReceiveWarning(notice)
-        case .completed, .notFinished: break
-        }
-    }
-
     static func hasNotebookIntent(_ content: [HarnValue]?) -> Bool {
         content?.contains { block in
             block.asDict?["resource"]?.asDict?["mimeType"]?.asString == "application/vnd.burin.work-intent+json"

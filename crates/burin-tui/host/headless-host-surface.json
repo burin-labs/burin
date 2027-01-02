@@ -108,6 +108,7 @@
     "lsp.definition": "The headless host has no editor-owned LSP session; wrappers degrade explicitly.",
     "lsp.diagnostics": "The headless host has no editor-owned LSP session; wrappers degrade explicitly.",
     "lsp.hover": "The headless host has no editor-owned LSP session; wrappers degrade explicitly.",
+    "permission.shows_card": "Headless shows nobody a card; the caller then asks its own question.",
     "project.compute_content_hash": "Directory enrichment is IDE-owned; headless metadata uses its local store.",
     "project.generate_skills": "Headless reads the deterministic skill catalog but does not generate IDE artifacts.",
     "project.generate_templates": "The headless host has no Swift template discovery service.",

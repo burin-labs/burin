@@ -7,7 +7,9 @@
 
 use burin_tui_engine::AcpClientTransport;
 use burin_tui_state::{MessageRole, StatusNotice};
-use burin_tui_util::workspace_trust::{trust_taken_away_notice, TrustWatch};
+use burin_tui_util::workspace_trust::{
+    privacy_tightened_notice, trust_taken_away_notice, TakenAway, TrustWatch,
+};
 
 // The state, the helper types, and the free functions these methods use
 // all live in the parent module.
@@ -223,40 +225,75 @@ impl App {
     }
 
     /// Look whether another window or another Burin app took the folder's trust
-    /// away, and if so stop the reply as `/trust revoke` does here. Returns
-    /// whether it did.
+    /// away or tightened the privacy limit, and if so stop the reply as
+    /// `/trust revoke` does here. Returns whether there is something to show.
     pub fn check_workspace_trust(&mut self, transport: &dyn AcpClientTransport) -> bool {
         burin_tui_util::started_programs::follow_closely(
             self.turn_in_flight() || self.background_commands.any_running(),
         );
         let watch = match &mut self.trust_watch {
             Some(watch) if watch.project_root() == self.project_root => watch,
-            slot => slot.insert(TrustWatch::new(&self.project_root)),
+            slot => slot.insert(TrustWatch::new(
+                &self.project_root,
+                true,
+                self.engine_privacy.clone(),
+            )),
         };
-        if !watch.taken_away() {
-            return false;
+        match watch.taken_away() {
+            Some(TakenAway::Trust) => {}
+            Some(TakenAway::PrivacyLimit) => {
+                self.follow_saved_privacy(transport);
+                return true;
+            }
+            None => return false,
         }
         if self.turn_in_flight() {
             // The engine also ends with the restart; its commands should not
             // have to wait for that.
             let _ = self.interrupt_in_flight(transport);
-            self.stopped_for_lost_trust = true;
+            self.reply_stopped_for = Some(TakenAway::Trust);
         } else {
             self.announce_workspace_trust_state(true);
         }
         self.follow_workspace_trust(true);
         if !self.restart_harn_requested {
-            self.tell_reply_stopped_for_lost_trust();
+            self.tell_why_reply_was_stopped();
         }
         true
     }
 
-    /// Say why the reply ended, if it ended for lost trust. Held back until the
-    /// engine is back, whose own notices would replace this one.
-    pub fn tell_reply_stopped_for_lost_trust(&mut self) {
-        if std::mem::take(&mut self.stopped_for_lost_trust) {
-            self.set_ui_notice_sticky(Some(trust_taken_away_notice(self.project_root.as_ref())));
+    /// Say why the reply ended, if something was taken away from it. Held back
+    /// until the engine is back, whose own notices would replace this one.
+    pub fn tell_why_reply_was_stopped(&mut self) {
+        let why = match self.reply_stopped_for.take() {
+            Some(TakenAway::Trust) => trust_taken_away_notice(self.project_root.as_ref()),
+            Some(TakenAway::PrivacyLimit) => privacy_tightened_notice().to_string(),
+            None => String::new(),
+        };
+        let notice = why + &std::mem::take(&mut self.discarded_notice);
+        if !notice.is_empty() {
+            self.set_ui_notice_sticky(Some(notice.trim_start().to_string()));
         }
+    }
+
+    /// The engine keeps the privacy limit it started with, so start it again
+    /// under the saved one. That also ends the chat's helpers.
+    pub(super) fn follow_saved_privacy(&mut self, transport: &dyn AcpClientTransport) {
+        if self.turn_in_flight() {
+            self.reply_stopped_for = Some(TakenAway::PrivacyLimit);
+        }
+        // Nothing that waited goes out by itself under the new limit.
+        let (_, discarded) = self.hand_back_unsent();
+        self.discarded_notice.push_str(&discarded);
+        let _ = self.interrupt_in_flight(transport);
+        if burin_tui_util::privacy_profile::load().is_err() {
+            // No engine starts without a limit it can read.
+            self.tell_why_reply_was_stopped();
+            return;
+        }
+        self.pending_privacy_edit =
+            Some(burin_tui_util::privacy_profile::PrivacyProfileEdit::AlreadySaved);
+        self.restart_harn_requested = true;
     }
 
     pub fn project_programs_allowed(&self) -> bool {
@@ -386,6 +423,7 @@ impl App {
         let summary_project = project.clone();
         let summary_title = session_title.clone();
         let model_children = self.model_children.clone();
+        let session_route = self.turn_route.clone();
         let spawn = std::thread::Builder::new()
             .name("burin-notify-summary".to_string())
             .spawn(move || {
@@ -396,6 +434,9 @@ impl App {
                     &summary_title,
                     detail.as_deref(),
                     &config.summary.model,
+                    session_route
+                        .as_ref()
+                        .map(|(provider, model)| (provider.as_str(), model.as_str())),
                     model_children.as_ref().map(|children| {
                         children as &dyn burin_tui_util::harn_driver::ModelPipelineRunner
                     }),

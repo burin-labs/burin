@@ -238,10 +238,7 @@ pipeline test_model_folder_caption_restores_with_shared_freshness_hash(harness: 
           && allowed_path(".github/workflows"),
         "internal generated state is excluded while authored dot-directories remain eligible",
       )
-      const route = resolve_auto_model_route(
-        "auto",
-        {local: {healthy: false}, cloud: [{provider: "openrouter", model: "mock-model"}]},
-      )
+      const route = AutoModelRoute {provider: "openrouter", model: "mock-model"}
       host_project_root_reset_cache()
       host_fs_cache_invalidate_all()
       with_scenario(
@@ -709,11 +706,7 @@ pipeline test_unavailable_model_uses_full_deterministic_background_page(harness:
         harness.fs.write_text(path_join(root, "${name}.txt"), "plain fixture\n")
         inventory = "${inventory}${name}.txt\n"
       }
-      const cloud_route = resolve_auto_model_route(
-        "auto",
-        {local: {healthy: false}, cloud: [{provider: "openrouter", model: "gemini-flash"}]},
-      )
-      assert(cloud_route?.provider == "openrouter", "fixture needs a cloud-only route")
+      const cloud_route = AutoModelRoute {provider: "openrouter", model: "gemini-flash"}
       with_path_blurb_project(
         harness,
         root,
@@ -752,10 +745,7 @@ pipeline test_background_scan_of_only_generated_paths_finishes_without_work(harn
     { root ->
       harness.fs.mkdir(path_join(root, ".git"))
       harness.fs.write_text(path_join(root, ".git/HEAD"), "ref: refs/heads/main\n")
-      const route = resolve_auto_model_route(
-        "auto",
-        {local: {healthy: false}, cloud: [{provider: "openrouter", model: "gemini-flash"}]},
-      )
+      const route = AutoModelRoute {provider: "openrouter", model: "gemini-flash"}
       with_path_blurb_project(
         harness,
         root,
@@ -787,11 +777,7 @@ pipeline test_background_provider_failure_requests_delayed_retry(harness: Harnes
         path_join(root, "Sources/Widget.swift"),
         "import Foundation\nstruct Widget { func render() -> String { \"widget\" } }\n",
       )
-      const route = resolve_auto_model_route(
-        "auto",
-        {local: {healthy: false}, cloud: [{provider: "openrouter", model: "mock-model"}]},
-      )
-      assert(route?.provider == "openrouter", "fixture needs a model route")
+      const route = AutoModelRoute {provider: "openrouter", model: "mock-model"}
       host_project_root_reset_cache()
       host_fs_cache_invalidate_all()
       with_scenario(
@@ -868,10 +854,7 @@ pipeline test_background_reconciles_parent_and_child_across_pages(harness: Harne
       assert(initialized.exit_code == 0, "git fixture must initialize: ${initialized.stderr}")
       harness.fs.mkdir(path_join(root, "folder"))
       harness.fs.write_text(path_join(root, "folder/child.txt"), "plain fixture content\n")
-      const route = resolve_auto_model_route(
-        "auto",
-        {local: {healthy: false}, cloud: [{provider: "openrouter", model: "mock-model"}]},
-      )
+      const route = AutoModelRoute {provider: "openrouter", model: "mock-model"}
       host_project_root_reset_cache()
       host_fs_cache_invalidate_all()
       with_scenario(
@@ -1170,10 +1153,7 @@ pipeline test_exhausted_cloud_budget_still_records_served_local_caption(harness:
   const root = path_join(harness.fs.cwd(), "../../../../..")
   const local_route = resolve_auto_model_route(
     "auto",
-    {
-      local: {healthy: true, provider: "ollama", model: "devstral-small-2:24b", is_local: true},
-      cloud: [{provider: "openrouter", model: "gemini-flash"}],
-    },
+    {local: {healthy: true, provider: "ollama", model: "devstral-small-2:24b", is_local: true}},
   )
   assert(
     local_route?.provider == "ollama" && local_route?.is_local == true,
@@ -1215,11 +1195,7 @@ pipeline test_exhausted_cloud_budget_still_records_served_local_caption(harness:
       )
     },
   )
-  const cloud_route = resolve_auto_model_route(
-    "auto",
-    {local: {healthy: false}, cloud: [{provider: "openrouter", model: "gemini-flash"}]},
-  )
-  assert(cloud_route?.provider == "openrouter", "negative control resolves to cloud")
+  const cloud_route = AutoModelRoute {provider: "openrouter", model: "gemini-flash"}
   with_scenario(
     harness,
     {

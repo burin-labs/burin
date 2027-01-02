@@ -7,6 +7,8 @@ public struct TurnStopNotice: Sendable {
     public let showRoute: Bool
     /// The sentence sends the person to the provider key settings.
     public let opensKeySettings: Bool
+    /// The sentence tells the person to choose a model.
+    public let offersModels: Bool
 }
 
 public enum TurnStopNotices {
@@ -114,7 +116,8 @@ public enum TurnStopNotices {
             transcript: message ?? text(template.transcript),
             status: message ?? text(template.status),
             showRoute: template.showRoute,
-            opensKeySettings: message == nil && template.transcript.contains("{keyLocation}")
+            opensKeySettings: message == nil && template.transcript.contains("{keyLocation}"),
+            offersModels: template.transcript.contains("{modelAction}")
         )
     }
 }

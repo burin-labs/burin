@@ -31,10 +31,6 @@ test-backend = ["dep:ratatui"]
 # cannot serialize against the other crates' tests in the same binary, which is
 # the whole point.
 test-support = []
-# Pull the HTTP client used by the local Agents API attach surface. Off by
-# default so the harn-free fast-lane crates that depend on `util` do not compile
-# reqwest unless they explicitly need `/attach` behavior.
-local-agent-attach = ["dep:reqwest"]
 # "Report a problem": build and save support reports locally. Enabled by the
 # interactive TUI; the id generator stays off leaf consumers.
 support-report = ["dep:uuid"]
@@ -92,7 +88,6 @@ toml = "1.1"
 url = "2"
 unicode-segmentation = "1"
 unicode-width = "0.2.2"
-reqwest = { workspace = true, optional = true }
 uuid = { version = "1", features = ["v4"], optional = true }
 
 [build-dependencies]
@@ -119,7 +114,6 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage
 # the gated modules' tests (#9543). `tests/feature_test_coverage.rs` fails
 # when a new `[features]` entry is missing here.
 burin-tui-util = { path = ".", features = [
-    "local-agent-attach",
     "notifications",
     "support-report",
     "test-backend",
