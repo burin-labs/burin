@@ -1240,36 +1240,6 @@
     },
     {
       "file": "crates/burin-tui/headless/src/subcommands/engine/pipeline_input.rs",
-      "item": "smart_escalation_overlay_honors_eval_surface_env_alias",
-      "call": "set_var(\"BURIN_EVAL_SMART_MODEL\")",
-      "occurrences": 1
-    },
-    {
-      "file": "crates/burin-tui/headless/src/subcommands/engine/pipeline_input.rs",
-      "item": "smart_escalation_overlay_honors_eval_surface_env_alias",
-      "call": "set_var(\"BURIN_EVAL_SMART_PROVIDER\")",
-      "occurrences": 1
-    },
-    {
-      "file": "crates/burin-tui/headless/src/subcommands/engine/pipeline_input.rs",
-      "item": "smart_escalation_overlay_injects_nothing_without_explicit_override",
-      "call": "set_var(\"BURIN_SMART_ESCALATION\")",
-      "occurrences": 1
-    },
-    {
-      "file": "crates/burin-tui/headless/src/subcommands/engine/pipeline_input.rs",
-      "item": "smart_escalation_overlay_passes_override_without_host_side_arming",
-      "call": "set_var(\"BURIN_SMART_MODEL\")",
-      "occurrences": 1
-    },
-    {
-      "file": "crates/burin-tui/headless/src/subcommands/engine/pipeline_input.rs",
-      "item": "smart_escalation_overlay_passes_override_without_host_side_arming",
-      "call": "set_var(\"BURIN_SMART_TOOL_FORMAT\")",
-      "occurrences": 1
-    },
-    {
-      "file": "crates/burin-tui/headless/src/subcommands/engine/pipeline_input.rs",
       "item": "verify_command_flag_supersedes_the_legacy_env_var",
       "call": "set_var(\"BURIN_VERIFY_COMMAND\")",
       "occurrences": 1

@@ -84,7 +84,6 @@ private struct HarnContextDigestRecord: Decodable {
 
 public final class ContextDigestGenerator {
     private let projectRoot: String
-    private let digestsDir: String
     private let synthesizer: any ContextDigestSynthesizing
 
     public init(
@@ -93,10 +92,6 @@ public final class ContextDigestGenerator {
     ) {
         self.projectRoot = projectRoot
         self.synthesizer = synthesizer
-        self.digestsDir = (try? BurinGitignoreManager.ensureProjectBurinSubdirectory(
-            projectRoot: projectRoot,
-            relativePath: "context-digests"
-        )) ?? (projectRoot as NSString).appendingPathComponent(".burin/context-digests")
     }
 
     /// Ask Harn to synthesize digest records, then atomically reconcile the
@@ -127,7 +122,7 @@ public final class ContextDigestGenerator {
         case .unavailable:
             return []
         case .digests(let digests):
-            ContextDigestFileSyncer(projectRoot: projectRoot, digestsDir: digestsDir)
+            ContextDigestFileSyncer(projectRoot: projectRoot)
                 .sync(digests, metadataStore: metadataStore, generatedAt: factsReadAt)
             return digests
         }

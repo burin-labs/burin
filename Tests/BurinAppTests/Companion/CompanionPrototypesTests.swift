@@ -89,6 +89,34 @@ final class CompanionPrototypesTests: XCTestCase {
         XCTAssertEqual(reports, [PrototypeList(projectID: empty.path, prototypes: [])])
     }
 
+    /// A linked folder belongs to somebody else: nothing is made in it, and
+    /// devices get none of its pages.
+    func testALinkedFolderIsNeitherFilledNorSent() async throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("prototypes-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: base) }
+        for (linked, page) in [(".burin", "prototypes/page.html"), (PrototypeRequest.directory, "page.html")] {
+            let root = base.appendingPathComponent(UUID().uuidString), other = base.appendingPathComponent(UUID().uuidString)
+            let link = root.appendingPathComponent(linked), file = other.appendingPathComponent(page)
+            for folder in [link, file].map({ $0.deletingLastPathComponent() }) + [other] {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            }
+            try "<title>Not ours</title>".write(to: file, atomically: true, encoding: .utf8)
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: other)
+            let before = try FileManager.default.subpathsOfDirectory(atPath: other.path).sorted()
+
+            let prototypes = CompanionPrototypes()
+            prototypes.makeWatcher = { _ in
+                XCTFail("\(linked) is a link, so its files are not watched")
+                return FileSystemWatcher(events: ManualFileSystemEvents())
+            }
+            prototypes.watch(projectRoot: root.path)
+
+            let (list, pages) = await prototypes.snapshot()
+            XCTAssertTrue(list.prototypes.isEmpty && pages.isEmpty, linked)
+            XCTAssertEqual(try FileManager.default.subpathsOfDirectory(atPath: other.path).sorted(), before, linked)
+        }
+    }
+
     /// Waits, bounded, for the scan the watcher started to report.
     private func waitUntil(_ condition: () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(10)

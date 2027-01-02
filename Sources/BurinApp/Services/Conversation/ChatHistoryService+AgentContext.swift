@@ -19,13 +19,6 @@ extension ChatHistoryService {
         let burinDir = (projectRoot as NSString).appendingPathComponent(".burin")
         let memoryPath = (burinDir as NSString).appendingPathComponent("agent-context.md")
 
-        do {
-            try BurinGitignoreManager.ensureProjectBurinDirectory(projectRoot: projectRoot)
-        } catch {
-            chatHistoryLogger.error("Failed to create agent context directory \(burinDir, privacy: .private(mask: .hash)): \(error.localizedDescription)")
-            return
-        }
-
         let dateFormatter = DateFormatter()
         dateFormatter.dateFormat = "yyyy-MM-dd HH:mm"
         let timestamp = dateFormatter.string(from: Date())
@@ -42,10 +35,10 @@ extension ChatHistoryService {
         do {
             if let existing = readOptionalTextFile(atPath: memoryPath) {
                 let updated = existing + "\n" + section
-                try updated.write(toFile: memoryPath, atomically: true, encoding: .utf8)
+                try ProjectHousekeeping.write(Data(updated.utf8), to: ".burin/agent-context.md", in: projectRoot)
             } else {
                 let initial = "# Agent Context\n\nAuto-generated notes from agent sessions.\n" + section
-                try initial.write(toFile: memoryPath, atomically: true, encoding: .utf8)
+                try ProjectHousekeeping.write(Data(initial.utf8), to: ".burin/agent-context.md", in: projectRoot)
             }
         } catch {
             chatHistoryLogger.error("Failed to save agent context note \(memoryPath, privacy: .private(mask: .hash)): \(error.localizedDescription)")

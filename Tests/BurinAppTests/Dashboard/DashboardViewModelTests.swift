@@ -1,5 +1,6 @@
 import XCTest
 @testable import BurinApp
+import BurinServices
 import CanvasCore
 import CollaborationEngine
 @testable import BurinCore

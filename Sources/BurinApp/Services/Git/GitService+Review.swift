@@ -354,17 +354,7 @@ extension GitService {
     // MARK: - Process plumbing
 
     static func locateGhExecutable() -> String? {
-        let fm = FileManager.default
-        let candidates = [
-            "/opt/homebrew/bin/gh",
-            "/usr/local/bin/gh",
-            "/usr/bin/gh",
-            (NSHomeDirectory() as NSString).appendingPathComponent(".local/bin/gh")
-        ]
-        for path in candidates where fm.isExecutableFile(atPath: path) {
-            return path
-        }
-        return nil
+        ExecutableResolver.resolve("gh")
     }
 
     private nonisolated static func mayChange(_ directory: String, openedFolder: String?) async -> Bool {

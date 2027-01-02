@@ -129,9 +129,6 @@ pub enum AgentEventInfo {
         /// labeler summarized calls that already ran.
         source: String,
     },
-    /// `typed_checkpoint` carrying `schema: burin.escalation_receipt.v1`.
-    /// The full receipt remains available for meter/UI ingestion.
-    EscalationReceipt { receipt: Value },
     /// `typed_checkpoint` carrying `schema: burin.skill_state.v1`.
     /// The full checkpoint remains available for UI/persistence ingestion.
     SkillState { checkpoint: Value },
@@ -443,9 +440,6 @@ pub fn decode_agent_event(params: &Value) -> Option<AgentEventInfo> {
                 .or_else(|| params.get("typedCheckpoint"))
                 .unwrap_or(params);
             match receipt.get("schema").and_then(Value::as_str) {
-                Some("burin.escalation_receipt.v1") => Some(AgentEventInfo::EscalationReceipt {
-                    receipt: receipt.clone(),
-                }),
                 Some("burin.skill_state.v1") => Some(AgentEventInfo::SkillState {
                     checkpoint: receipt.clone(),
                 }),

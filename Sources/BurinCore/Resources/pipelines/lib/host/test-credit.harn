@@ -175,7 +175,7 @@ pub fn test_credit_refusal(
     }
   }
   const only_text = printers.any(
-    { index -> TEXT_PRINTERS.contains(part_words(parts[index].command)[0] ?? "") },
+    { index -> TEXT_PRINTERS.contains(part_words(parts[index]?.command ?? "")[0] ?? "") },
   )
   const refusal: TestCreditRefusal = if parts.any({ part -> part.separator == "&" }) {
     "background"
@@ -189,7 +189,10 @@ pub fn test_credit_refusal(
     return refusal
   }
   const deciding = len(tests) > 0 ? tests : printers
-  return deciding.all({ index -> exit_status_covers(command, parts, index) }) ? refusal : "exit_status"
+  if deciding.all({ index -> exit_status_covers(command, parts, index) }) {
+    return refusal
+  }
+  return "exit_status"
 }
 
 /** What to do about a summary that does not count, for the agent and the person. */

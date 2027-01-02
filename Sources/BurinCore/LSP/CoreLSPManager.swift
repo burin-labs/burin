@@ -79,6 +79,14 @@ public final class CoreLSPManager: @unchecked Sendable {
         ))
     }
 
+    /// Its servers end with it, so none outlives a turn, however that ends.
+    /// One that is still starting keeps the manager until it has started.
+    deinit {
+        for running in servers.withLock({ Array($0.values) }) {
+            Task { await running.client.stop() }
+        }
+    }
+
     // MARK: - Server Lifecycle
 
     /// Returns true if we have a running server for the given extension.
@@ -231,6 +239,8 @@ public final class CoreLSPManager: @unchecked Sendable {
         await ensureServer(forExtension: ext, sourcePath: path)
         guard let client = client(forExtension: ext, sourcePath: path) else { return nil }
         let progress = await client.progressCounts
+        let unsaved = Set(documentSnapshots.withLock { $0.keys.map(LSPFileURI.uri(forPath:)) })
+        await client.sendChangesOnDisk(except: unsaved)
         guard await openDocumentForFeature(client, path: path, ext: ext) else { return nil }
         if waitForColdWorkspace && !wasRunning {
             guard await client.waitForInitialWorkspaceLoad(
@@ -320,12 +330,7 @@ public final class CoreLSPManager: @unchecked Sendable {
     }
 
     public func diagnostics(path: String) async {
-        let ext = fileExtension(path)
-        await ensureServer(forExtension: ext, sourcePath: path)
-        guard let client = client(forExtension: ext, sourcePath: path) else { return }
-        let uri = LSPFileURI.uri(forPath: path)
-        guard let content = try? String(contentsOfFile: path, encoding: .utf8) else { return }
-        try? await client.openDocument(uri: uri, content: content)
+        _ = await clientWithOpenDocument(path: path)
     }
 
     public func diagnosticsForFile(path: String) -> [LSPDiagnostic] {

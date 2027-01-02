@@ -20,55 +20,42 @@ final class EditorKeyboardTests: XCTestCase {
 
     // MARK: - The keyboard goes to the file
 
-    func testTypingGoesToAFileChosenInThePalette() throws {
+    func testTypingGoesToAFileChosenInThePaletteOpenOrNot() throws {
         try openWindow()
-        NotificationCenter.default.post(name: .commandPalette, object: nil)
-        TestWait.until("the palette's field") { self.field()?.currentEditor() != nil }
-        let editor = try XCTUnwrap(field()?.currentEditor() as? NSTextView)
-        editor.insertText("other", replacementRange: editor.selectedRange())
-        TestWait.until("the file in the list") {
-            !AccessibilityProbe.elements(L10n.CommandPaletteExt.openFile("other.go"), in: self.window.hosting).isEmpty
-        }
-        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
-        try expectTypingGoesTo("other.go")
+        for isOpen in [false, true] {
+            XCTAssertEqual(editorShowing("other.go") != nil, isOpen)
+            NotificationCenter.default.post(name: .commandPalette, object: nil)
+            TestWait.until("the palette's field") { self.field()?.currentEditor() != nil }
+            let editor = try XCTUnwrap(field()?.currentEditor() as? NSTextView)
+            editor.insertText("other", replacementRange: editor.selectedRange())
+            TestWait.until("the file in the list") {
+                !AccessibilityProbe.elements(L10n.CommandPaletteExt.openFile("other.go"), in: self.window.hosting).isEmpty
+            }
+            editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+            try expectTypingGoesTo("other.go")
 
-        // The palette has gone by now and must not take the keyboard with it.
-        window.settle(0.5)
-        XCTAssertTrue(hasKeyboard(editorShowing("other.go")))
+            // The palette must not take the keyboard with it when it goes.
+            TestWait.until("the palette gone") { self.field() == nil }
+            window.settle(0.1)
+            XCTAssertTrue(hasKeyboard(editorShowing("other.go")), "already open: \(isOpen)")
+        }
     }
 
-    func testTypingGoesToTheFileThePaletteFoundAlreadyOpen() throws {
-        try openWindow()
-        NotificationCenter.default.post(name: .commandPalette, object: nil)
-        TestWait.until("the palette's field") { self.field()?.currentEditor() != nil }
-        let editor = try XCTUnwrap(field()?.currentEditor() as? NSTextView)
-        editor.insertText("main", replacementRange: editor.selectedRange())
-        TestWait.until("the file in the list") {
-            !AccessibilityProbe.elements(L10n.CommandPaletteExt.openFile("main.go"), in: self.window.hosting).isEmpty
-        }
-        editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
-        try expectTypingGoesTo("main.go")
-    }
-
-    func testTypingGoesToTheTabAShortcutChose() throws {
+    func testTypingGoesToTheTabThatWasChosen() throws {
         try openWindow(showing: ["main.go", "other.go"])
         NotificationCenter.default.post(name: .nextTab, object: nil)
         try expectTypingGoesTo("main.go")
         NotificationCenter.default.post(name: .previousTab, object: nil)
         try expectTypingGoesTo("other.go")
-    }
 
-    func testTypingGoesToTheTabThatWasClicked() throws {
-        try openWindow(showing: ["main.go", "other.go"])
-        try click("main.go")
-        try expectTypingGoesTo("main.go")
-    }
-
-    func testATabSwitchesWhenPressedNotWhenLetGo() throws {
-        try openWindow(showing: ["main.go", "other.go"])
+        // A tab switches when pressed, not when let go.
         try send([.leftMouseDown], toTab: "main.go")
         XCTAssertEqual(window.services.selection.path, window.path("main.go"))
         try send([.leftMouseUp], toTab: "main.go")
+        try expectTypingGoesTo("main.go")
+
+        NotificationCenter.default.post(name: .closeTab, object: nil)
+        try expectTypingGoesTo("other.go")
     }
 
     func testATabStillSwitchesAfterItWasDraggedAndDroppedNowhere() throws {
@@ -78,13 +65,13 @@ final class EditorKeyboardTests: XCTestCase {
         XCTAssertEqual(window.services.selection.path, window.path("main.go"))
         window.settle(0.5)
         window.services.selection.path = window.path("other.go")
-        window.settle(0.5)
+        TestWait.until("the other file") { self.editorShowing("other.go") != nil }
 
         try click("main.go")
         XCTAssertEqual(window.services.selection.path, window.path("main.go"), "the tab ignored the click")
     }
 
-    func testADoubleClickKeepsAPreviewTab() throws {
+    func testAFileChosenInTheSidebarTakesTypingAndADoubleClickKeepsItsTab() throws {
         try openWindow()
         try chooseInSidebar("other.go")
         try chooseInSidebar("third.go")
@@ -99,128 +86,110 @@ final class EditorKeyboardTests: XCTestCase {
         try send([.leftMouseDown, .leftMouseUp], toTab: "third.go", clicks: 2, apart: 0.5)
         try chooseInSidebar("other.go")
         XCTAssertNotNil(frameOfTab("third.go"), "the double click did not keep the tab")
-    }
-
-    func testTypingGoesToTheTabLeftWhenOneCloses() throws {
-        try openWindow(showing: ["main.go", "other.go"])
-        NotificationCenter.default.post(name: .closeTab, object: nil)
-        try expectTypingGoesTo("main.go")
-    }
-
-    func testTypingGoesToAFileChosenInTheSidebar() throws {
-        try openWindow()
-        try chooseInSidebar("other.go")
         try expectTypingGoesTo("other.go")
     }
 
-    func testTypingGoesToTheSymbolChosenInTheOutline() throws {
+    func testTypingGoesToAChosenSymbolAndToWhereTheCaretWas() throws {
         try openWindow()
         TestWait.until("the outline") { !self.elements("Jump to symbol beta").isEmpty }
         _ = elements("Jump to symbol beta").first?.accessibilityPerformPress()
         try expectTypingGoesTo("main.go", at: ("func alpha() {}\n\n\n" as NSString).length)
-    }
 
-    func testTypingGoesToADefinitionInAnotherFile() throws {
-        try openWindow()
+        // A definition in a file that isn't open.
         editorShowing("main.go")?.editorCoordinator?.editorActionHandler?(.openFile(path: window.path("other.go"), line: 3))
         TestWait.until("the definition's line") { self.editorShowing("other.go")?.selectedRange().location == 15 }
         try expectTypingGoesTo("other.go", at: 15)
+
+        NotificationCenter.default.post(name: .nextTab, object: nil)
+        TestWait.until("the first file") { self.editorShowing("main.go") != nil }
+        for (place, isLeftFromTheChat) in [(9, false), (4, true)] {
+            try leaveMainFile {
+                $0.setSelectedRange(NSRange(location: place, length: 0))
+                if isLeftFromTheChat { _ = self.emptyField() }
+            }
+            NotificationCenter.default.post(name: .nextTab, object: nil)
+            try expectTypingGoesTo("main.go", at: place)
+        }
     }
 
-    func testANewFileTakesTypingAndAClickAnywhere() throws {
+    func testAShortFileFillsThePaneAndANewOneTakesAClickAnywhere() throws {
         try openWindow()
+        let short = try XCTUnwrap(editorShowing("main.go"))
+        let shortPane = try XCTUnwrap(short.enclosingScrollView)
+        for height in [500, 900] as [CGFloat] {
+            let old = shortPane.contentView.bounds.height
+            window.hosting.frame.size.height = height
+            TestWait.until("the new height") {
+                self.window.hosting.layoutSubtreeIfNeeded()
+                return shortPane.contentView.bounds.height != old
+            }
+            window.settle(0.1)
+            let visible = shortPane.contentView.bounds.height
+            XCTAssertEqual(shortPane.documentView?.frame.height ?? 0, visible, accuracy: 0.5, "in a window \(height) high")
+            XCTAssertEqual(short.frame.height, visible, accuracy: 0.5, "in a window \(height) high")
+        }
+
         _ = elements(L10n.TabBar.createNewFile).first?.accessibilityPerformPress()
         TestWait.until("the new file") { self.window.services.selection.path != self.window.path("main.go") }
         let name = URL(fileURLWithPath: try XCTUnwrap(window.services.selection.path)).lastPathComponent
         TestWait.until("its editor") { self.editorShowing(name) != nil }
-        window.settle(1)
+        try expectTypingGoesTo(name)
         let editor = try XCTUnwrap(editorShowing(name))
         let pane = try XCTUnwrap(editor.enclosingScrollView)
         let middle = pane.convert(CGPoint(x: pane.bounds.midX, y: pane.bounds.midY), to: nil)
         let hit = window.hosting.window?.contentView?.superview?.hitTest(middle)
         XCTAssertTrue(hit === editor, "a click in the middle goes to \(String(describing: hit)), the text is \(editor.frame)")
-        try expectTypingGoesTo(name)
-    }
-
-    func testAShortFileCannotBeScrolled() throws {
-        try openWindow()
-        let editor = try XCTUnwrap(editorShowing("main.go"))
-        let pane = try XCTUnwrap(editor.enclosingScrollView)
-        for height in [800, 500, 900] as [CGFloat] {
-            window.hosting.frame.size.height = height
-            window.settle(0.5)
-            let visible = pane.contentView.bounds.height
-            XCTAssertEqual(pane.documentView?.frame.height ?? 0, visible, accuracy: 0.5, "in a window \(height) high")
-            XCTAssertEqual(editor.frame.height, visible, accuracy: 0.5, "in a window \(height) high")
-        }
-    }
-
-    func testAFileComesBackWithItsCaret() throws {
-        try openWindow(showing: ["other.go", "main.go"])
-        try leaveMainFile { $0.setSelectedRange(NSRange(location: 9, length: 0)) }
-        NotificationCenter.default.post(name: .nextTab, object: nil)
-        try expectTypingGoesTo("main.go", at: 9)
-    }
-
-    func testAFileLeftFromTheChatComesBackWithItsCaret() throws {
-        try openWindow(showing: ["other.go", "main.go"])
-        try leaveMainFile {
-            $0.setSelectedRange(NSRange(location: 9, length: 0))
-            _ = self.emptyField()
-        }
-        NotificationCenter.default.post(name: .nextTab, object: nil)
-        try expectTypingGoesTo("main.go", at: 9)
     }
 
     // MARK: - The keyboard stays
 
-    func testAFileAnAgentOpensLeavesTheKeyboardAlone() throws {
-        try openWindow()
-        let chat = emptyField()
-        NotificationCenter.default.post(name: .openFileInEditor, object: nil, userInfo: ["filePath": window.path("other.go")])
-        TestWait.until("the file") { self.editorShowing("other.go") != nil }
-        window.settle(0.3)
-        XCTAssertNotNil(chat.currentEditor(), "the agent's file took the keyboard")
-    }
-
-    func testAFileOpenedByALinkTakesTypingUnlessAMessageIsHalfWritten() throws {
+    func testAMessageBeingWrittenKeepsTheKeyboard() throws {
         try openWindow()
         let (root, oldProvider) = (window.path(""), AssistiveCommandRouter.projectRootProvider)
         AssistiveCommandRouter.projectRootProvider = { root }
         defer { AssistiveCommandRouter.projectRootProvider = oldProvider }
         let chat = emptyField()
+        func expectChatKeepsIt(while name: String, _ message: String, line: UInt = #line) {
+            TestWait.until(name, line: line) { self.editorShowing(name) != nil }
+            window.settle(0.3)
+            XCTAssertNotNil(chat.currentEditor(), message, line: line)
+        }
+
+        // An agent's file never takes it, even from an empty field.
+        NotificationCenter.default.post(name: .openFileInEditor, object: nil, userInfo: ["filePath": window.path("other.go")])
+        expectChatKeepsIt(while: "other.go", "the agent's file took the keyboard")
+
         chat.currentEditor()?.insertText("half a message")
-        let link = try XCTUnwrap(URL(string: "burin://assistive/open-file?path=other.go"))
-        XCTAssertTrue(AssistiveCommandRouter.route(link))
-        TestWait.until("the file") { self.editorShowing("other.go") != nil }
-        window.settle(0.3)
-        XCTAssertNotNil(chat.currentEditor(), "the link cut off a message")
-
-        chat.stringValue = ""
-        let back = try XCTUnwrap(URL(string: "burin://assistive/open-file?path=main.go"))
-        XCTAssertTrue(AssistiveCommandRouter.route(back))
-        try expectTypingGoesTo("main.go")
-    }
-
-    func testAFieldWithTextInItKeepsTheKeyboard() throws {
-        try openWindow(showing: ["main.go", "other.go"])
-        let chat = emptyField()
-        chat.currentEditor()?.insertText("half a message")
+        XCTAssertTrue(AssistiveCommandRouter.route(try XCTUnwrap(URL(string: "burin://assistive/open-file?path=third.go"))))
+        expectChatKeepsIt(while: "third.go", "the link cut off a message")
         NotificationCenter.default.post(name: .nextTab, object: nil)
-        TestWait.until("the file") { self.editorShowing("main.go") != nil }
-        window.settle(0.3)
-        XCTAssertNotNil(chat.currentEditor(), "typing was cut off in the middle of a message")
+        expectChatKeepsIt(while: "main.go", "switching tabs cut off a message")
 
-        // An empty one does not.
+        // Without a message, a link and a tab do take it.
         chat.stringValue = ""
-        NotificationCenter.default.post(name: .nextTab, object: nil)
+        XCTAssertTrue(AssistiveCommandRouter.route(try XCTUnwrap(URL(string: "burin://assistive/open-file?path=other.go"))))
         try expectTypingGoesTo("other.go")
+        window.hosting.window?.makeFirstResponder(chat)
+        XCTAssertNotNil(chat.currentEditor())
+        NotificationCenter.default.post(name: .nextTab, object: nil)
+        try expectTypingGoesTo("third.go")
     }
 
     // MARK: - What floats beside the text
 
-    func testTheCompletionListGoesWithItsFile() throws {
+    func testWhatFloatsBesideTheTextGoesWithItsPlaceAndItsFile() throws {
         try openWindow(showing: ["other.go", "main.go"])
+        try autoreleasepool {
+            let coordinator = try showCompletions()
+            XCTAssertEqual(completionLists.count, 1)
+            editorShowing("main.go")?.setSelectedRange(NSRange(location: 0, length: 0))
+            XCTAssertFalse(coordinator.autocompletePopup.isVisible, "the caret is elsewhere")
+
+            _ = try showCompletions()
+            XCTAssertNotNil(emptyField().currentEditor())
+            XCTAssertFalse(coordinator.autocompletePopup.isVisible, "the keyboard is elsewhere")
+        }
+
         try leaveMainFile { _ in
             _ = try self.showCompletions()
             XCTAssertEqual(self.completionLists.count, 1)
@@ -229,11 +198,10 @@ final class EditorKeyboardTests: XCTestCase {
         TestWait.until("the new file's caret in the status bar", lastSeen: "\(window.services.caret.position)") {
             self.window.services.caret.position == .init(line: 1, column: 1)
         }
-    }
 
-    /// The pointer opens it, wherever the keyboard is.
-    func testADocumentationBoxGoesWithItsFile() throws {
-        try openWindow(showing: ["other.go", "main.go"])
+        // The pointer opens the documentation box, wherever the keyboard is.
+        NotificationCenter.default.post(name: .nextTab, object: nil)
+        TestWait.until("the first file") { self.editorShowing("main.go") != nil }
         try leaveMainFile { _ in
             _ = self.emptyField()
             HoverTooltipWindow.show(markdown: "Says what alpha does.", at: .zero, in: try XCTUnwrap(self.window.hosting.window))
@@ -241,18 +209,6 @@ final class EditorKeyboardTests: XCTestCase {
         }
         XCTAssertNil(HoverTooltipWindow.current, "the old file's box is over the new one")
         HoverTooltipWindow.dismiss()
-    }
-
-    func testTheCompletionListGoesWithItsPlace() throws {
-        try openWindow()
-        var coordinator = try showCompletions()
-        editorShowing("main.go")?.setSelectedRange(NSRange(location: 0, length: 0))
-        XCTAssertFalse(coordinator.autocompletePopup.isVisible, "the caret is elsewhere")
-
-        coordinator = try showCompletions()
-        let chat = emptyField()
-        XCTAssertNotNil(chat.currentEditor())
-        XCTAssertFalse(coordinator.autocompletePopup.isVisible, "the keyboard is elsewhere")
     }
 
     func testALateAnswerOpensNoList() throws {
@@ -384,6 +340,8 @@ final class EditorKeyboardTests: XCTestCase {
         let document = try XCTUnwrap(window.services.documents[window.path(name)], line: line)
         XCTAssertEqual((document.content as NSString).substring(with: NSRange(location: place, length: 1)), "x", line: line)
         document.discardEdits()
+        TestWait.until("the text as it was", line: line) { editor.string == document.content }
+        editor.setSelectedRange(NSRange(location: place, length: 0))
     }
 
     /// Stands in for the chat: a field of the same window, with the keyboard.

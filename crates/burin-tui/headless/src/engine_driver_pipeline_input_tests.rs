@@ -51,22 +51,12 @@ fn declared_provider_uses_effective_pipeline_input() {
     let guard = EnvGuard::new(&["BURIN_HEADLESS_PIPELINE_INPUT_JSON"]);
     guard.set(
         "BURIN_HEADLESS_PIPELINE_INPUT_JSON",
-        r#"{"smart_model":"gpt-5.4-mini","smart_provider":"openai"}"#,
+        r#"{"review_verifier_model":"gpt-5.4-mini","review_verifier_provider":"openai"}"#,
     );
-    let providers = declared_model_call_providers(
-        &Map::from_iter([
-            (
-                "review_verifier_model".to_string(),
-                json!("claude-sonnet-4-6"),
-            ),
-            ("review_verifier_provider".to_string(), json!("anthropic")),
-        ]),
-        project_root,
-    )
-    .unwrap();
-    assert_eq!(providers, vec!["anthropic", "openai"]);
+    let providers = declared_model_call_providers(&Map::new(), project_root).unwrap();
+    assert_eq!(providers, vec!["openai"]);
     assert!(declared_model_call_providers(
-        &Map::from_iter([("smart_model".to_string(), json!("")),]),
+        &Map::from_iter([("review_verifier_model".to_string(), json!(""))]),
         project_root
     )
     .unwrap()
@@ -123,38 +113,6 @@ fn bare_review_verifier_alias_declares_its_catalog_provider() {
     assert!(
         unknown.is_err(),
         "an unknown bare reviewer must fail before authority preparation"
-    );
-}
-
-/// An explicit smart-escalation target is a model call the run may make, so
-/// its provider is authorized before the prompt like a reviewer pin. Falsifier:
-/// drop the smart pair from the declaration and neither provider is listed.
-#[test]
-fn an_explicit_smart_target_declares_its_provider() {
-    let _lock = PIPELINE_INPUT_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let guard = EnvGuard::new(&["BURIN_HEADLESS_PIPELINE_INPUT_JSON"]);
-    guard.set("BURIN_HEADLESS_PIPELINE_INPUT_JSON", "{}");
-    let project_root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../..");
-    let pinned = declared_model_call_providers(
-        &Map::from_iter([
-            ("smart_model".to_string(), json!("claude-sonnet-4-6")),
-            ("smart_provider".to_string(), json!("anthropic")),
-        ]),
-        project_root,
-    )
-    .unwrap();
-    assert_eq!(pinned, vec!["anthropic"]);
-    let bare = declared_model_call_providers(
-        &Map::from_iter([("smart_model".to_string(), json!("gpt-5.6-luna"))]),
-        project_root,
-    )
-    .unwrap();
-    assert_eq!(
-        bare,
-        vec!["openai"],
-        "a bare smart model resolves through the catalog"
     );
 }
 

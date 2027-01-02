@@ -296,7 +296,7 @@ function resolveExplicitProviderRoute(catalog, resolved, explicitProvider, reque
       `but --provider ${finalProvider} would dispatch ${finalProvider}:${resolved.modelId},`,
       "which is not declared in the bundled provider catalog.",
       "Use a provider-native model alias/id such as or-sonnet46 for OpenRouter,",
-      "or unset BURIN_EVAL_SMART_PROVIDER so the alias provider is used.",
+      "or leave out --provider so the alias provider is used.",
     ].join(" "),
     2,
   )

@@ -166,6 +166,21 @@ final class FrontWindowCommandTests: XCTestCase {
         XCTAssertEqual(texts.last, "other", "the other half was changed too")
     }
 
+    /// While the palette or a menu has the keyboard, it always used to be the left one.
+    func testAnAnswerAppearsInTheHalfOfASplitEditorThatWasUsedLast() throws {
+        let window = try openProject("one")
+        window.open("one.txt")
+        NotificationCenter.default.post(name: .splitEditorRight, object: nil)
+        TestWait.until("both halves") { window.textViews.count == 2 }
+        let host = try XCTUnwrap(window.hosting.window)
+        for (name, half) in zip(["right", "left"], window.textViews.reversed()) {
+            XCTAssertTrue(host.makeFirstResponder(half))
+            TestWait.until("the \(name) half in use") { half.editorCoordinator?.isFocusedPane == true }
+            host.makeFirstResponder(nil)
+            XCTAssertTrue(HoverTooltipWindow.editor(in: host) === half, "not the \(name) half")
+        }
+    }
+
     // MARK: -
 
     private func openProject(_ name: String) throws -> MountedEditorWindow {

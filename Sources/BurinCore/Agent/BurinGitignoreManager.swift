@@ -76,12 +76,7 @@ public struct BurinGitignoreManager {
     /// is only written when absent or when Burin's own generated body changed.
     @discardableResult
     public static func ensureProjectBurinDirectory(projectRoot: String) throws -> String {
-        if let link = ProjectHousekeeping.link(on: ".burin", in: projectRoot) { throw link }
-        let burinDir = projectBurinDirectory(projectRoot: projectRoot)
-        try FileManager.default.createDirectory(atPath: burinDir, withIntermediateDirectories: true)
-        restrictToOwner(path: burinDir)
-        writeMarkerIfOwned(burinDirectory: burinDir)
-        return burinDir
+        try ProjectHousekeeping.makeFolder(".burin", in: projectRoot)
     }
 
     /// Create `<projectRoot>/.burin/<relativePath>` and make the owning
@@ -97,37 +92,7 @@ public struct BurinGitignoreManager {
         projectRoot: String,
         relativePath: String
     ) throws -> String {
-        if let link = ProjectHousekeeping.link(on: ".burin/" + relativePath, in: projectRoot) { throw link }
-        let burinDir = try ensureProjectBurinDirectory(projectRoot: projectRoot)
-        guard !relativePath.isEmpty else { return burinDir }
-        let target = (burinDir as NSString).appendingPathComponent(relativePath)
-        try FileManager.default.createDirectory(atPath: target, withIntermediateDirectories: true)
-        var walked = burinDir
-        for component in (relativePath as NSString).pathComponents where !component.isEmpty {
-            walked = (walked as NSString).appendingPathComponent(component)
-            restrictToOwner(path: walked)
-        }
-        return target
-    }
-
-    /// Restrict a project-local `.burin/` directory to its owner (#5747).
-    ///
-    /// `.burin/` holds a session's whole working record — conversation
-    /// snapshots, event transcripts, feedback, prompt history, usage. In a
-    /// coding agent those carry every tool call and tool *output*, which is to
-    /// say file contents and command output from the user's machine. Created
-    /// with the default umask they land at `0755`, readable by any other local
-    /// account on the host.
-    ///
-    /// Directory mode is the load-bearing control: a writer that never heard of
-    /// this rule still lands inside a private directory, so the invariant does
-    /// not depend on every future write site remembering. Best-effort by
-    /// design — a filesystem that cannot express the mode must not turn a
-    /// working session into a failed one, and Windows has no umask analogue to
-    /// correct. The Rust TUI owns the same invariant in
-    /// `crates/burin-tui/util/src/private_state.rs`.
-    private static func restrictToOwner(path: String) {
-        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: path)
+        try ProjectHousekeeping.makeFolder(".burin/" + relativePath, in: projectRoot)
     }
 
     /// Configure ignore behavior for `.burin/`.
@@ -146,19 +111,23 @@ public struct BurinGitignoreManager {
     /// the caller asked for a directory, and failing to annotate it must never
     /// break the product — a caller that cannot write into the directory it
     /// just created will fail loudly on its own write.
-    private static func writeMarkerIfOwned(burinDirectory: String) {
+    static func writeMarkerIfOwned(in folder: ProjectFolder) {
         // No catalog means no marker. A bare `*` built from an empty catalog
         // would ignore the shared context this whole mechanism protects.
         guard let desired = burinGitignoreContents else { return }
-        let path = (burinDirectory as NSString).appendingPathComponent(".gitignore")
-        guard let existing = try? String(contentsOfFile: path, encoding: .utf8) else {
-            try? desired.write(toFile: path, atomically: true, encoding: .utf8)
-            return
-        }
-        guard existing != desired else { return }
-        // A hand-written ignore file is the user's decision; leave it.
-        guard existing.hasPrefix(BurinArtifactCatalog.markerHeader) else { return }
-        try? desired.write(toFile: path, atomically: true, encoding: .utf8)
+        let name = ".gitignore"
+        do {
+            if let entry = try folder.entry(name) {
+                // A hand-written ignore file is the user's decision, and so is a
+                // link, even to a file that is missing.
+                guard entry.kind == .file,
+                      let existing = String(data: try folder.read(name), encoding: .utf8),
+                      existing != desired, existing.hasPrefix(BurinArtifactCatalog.markerHeader) else { return }
+            }
+            _ = try folder.write(
+                Data(desired.utf8), name: name, path: ".burin/.gitignore", replacingReadOnly: false, keepingOtherNames: false
+            )
+        } catch {}
     }
 
     /// Does Git already exclude `.burin/` through an outside rule?

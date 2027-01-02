@@ -122,14 +122,14 @@ final class FeatureFlagsTests: XCTestCase {
           }
         }
         """#)
-        // Overlay flips agent.a off (wins over cache) and adds a named variant.
-        try writeOverlay(#"{ "agent.a": false, "agent.c": "experimental" }"#)
+        // Overlay flips agent.a off (wins over cache) and still names a flag that is gone.
+        try writeOverlay(#"{ "agent.a": false, "agent.stop_policy": "escalate_single" }"#)
         let flags = makeFlags()
         flags.refreshFromDisk()
         let variants = flags.effectiveVariants()
         XCTAssertEqual(variants["agent.a"], "off")
         XCTAssertEqual(variants["agent.b"], "low")
-        XCTAssertEqual(variants["agent.c"], "experimental")
+        XCTAssertEqual(variants["agent.stop_policy"], "escalate_single")
         // A flag present in neither file is absent (harn resolves it to fallback).
         XCTAssertNil(variants["agent.missing"])
     }
