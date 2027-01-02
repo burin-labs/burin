@@ -14,6 +14,8 @@ private let conversationMessagingLogger = Logger(subsystem: "com.burin.code", ca
 extension ConversationManager {
     var canSubmitComposerMessage: Bool {
         guard !admittingTurn else { return false }
+        // The draft stays in the field until such a question is answered.
+        if let question = pendingPlannerQuestion?.request, !question.yesOptions.isEmpty { return false }
         if activeLocalAgentSession?.activeTaskID != nil,
            !(isProcessing && runtimeState.activeExecutionState == .local) {
             return false

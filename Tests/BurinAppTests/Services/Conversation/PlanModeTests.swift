@@ -1,5 +1,6 @@
 import XCTest
 import SwiftUI
+import AcceptanceSupport
 import BurinCore
 @testable import BurinApp
 
@@ -170,7 +171,7 @@ final class PlanModeTests: XCTestCase {
         let manager = ConversationManager()
 
         let pendingAnswer = Task { @MainActor in
-            await manager.requestPlannerQuestion("Which store should enforce the limit?", type: "planner:abc")
+            await manager.requestPlannerQuestion(AgentQuestionRequest(question: "Which store should enforce the limit?", type: "planner:abc"))
         }
         await Task.yield()
 
@@ -187,12 +188,43 @@ final class PlanModeTests: XCTestCase {
         XCTAssertEqual(manager.entries.last?.toolResult, "Redis")
     }
 
+    /// A question that says which options mean yes takes those options only:
+    /// its card offers no other way to answer, and other text does not count.
+    func testAQuestionThatNamesItsYesTakesOnlyItsOptions() async throws {
+        let manager = ConversationManager()
+        for yes in [["Allow"], []] {
+            let reply = Task { @MainActor in
+                await manager.requestPlannerQuestion(AgentQuestionRequest(
+                    question: "Use it?", options: ["Allow", "Not now"], yesOptions: yes
+                ))
+            }
+            await TestWait.until("the question") { manager.pendingPlannerQuestion != nil }
+            let entry = try XCTUnwrap(manager.entries.last)
+            let card = NSHostingView(rootView: PlannerQuestionBubbleView(entry: entry, isPending: true, onSubmit: { _ in }, onSkip: {}))
+            card.frame = CGRect(x: 0, y: 0, width: 360, height: 260)
+            let window = NSWindow(contentRect: card.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = card
+            defer { window.close() }
+            AccessibilityProbe.enable()
+            card.layoutSubtreeIfNeeded()
+            XCTAssertFalse(AccessibilityProbe.elements("Not now", in: card).isEmpty)
+            XCTAssertEqual(AccessibilityProbe.elements("Skip / use default", in: card).isEmpty, !yes.isEmpty)
+
+            manager.submitPlannerAnswer(entryID: entry.id, answer: "yes please")
+            XCTAssertEqual(manager.pendingPlannerQuestion == nil, yes.isEmpty)
+            manager.submitPlannerAnswer(entryID: entry.id, answer: "Not now")
+            let answer = await reply.value
+            XCTAssertEqual(answer, yes.isEmpty ? "yes please" : "Not now")
+        }
+    }
+
     func testPlannerQuestionAnswerPlanApproveFlow() async throws {
         let manager = ConversationManager()
         manager.chatMode = .plan
 
         let pendingAnswer = Task { @MainActor in
-            await manager.requestPlannerQuestion("Which backing store?", type: "planner:rate-limit")
+            await manager.requestPlannerQuestion(AgentQuestionRequest(question: "Which backing store?", type: "planner:rate-limit"))
         }
         await Task.yield()
         let questionID = try XCTUnwrap(manager.pendingPlannerQuestion?.id)
