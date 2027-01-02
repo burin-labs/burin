@@ -79,13 +79,18 @@ final class MountedEditorWindow {
 
     func path(_ name: String) -> String { directory.appendingPathComponent(name).path }
 
-    /// Opens a file of this window's project, or of the other one's.
-    func open(_ name: String, of other: MountedEditorWindow? = nil) {
-        let file = (other ?? self).path(name)
+    /// The window can take commands once it appears and the editor subscribes.
+    func waitForOpenFile() {
         TestWait.until("the window to take Open File") {
             hosting.layoutSubtreeIfNeeded()
             return services.window === window && services.commandViews[.openFileInEditor] != nil
         }
+    }
+
+    /// Opens a file of this window's project, or of the other one's.
+    func open(_ name: String, of other: MountedEditorWindow? = nil) {
+        let file = (other ?? self).path(name)
+        waitForOpenFile()
         bringToFront()
         NotificationCenter.default.post(
             name: .openFileInEditor, object: nil, userInfo: ["filePath": file, Notification.isFromPerson: true]

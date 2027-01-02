@@ -44,7 +44,7 @@ final class ProjectSwitchTests: XCTestCase {
             WorkspaceStateManager.shared.saveImmediately(state: state, for: Workspace(primaryPath: path(project)))
         }
         window = try MountedEditorWindow(opensProject: false, services: gatedServices(), fileSystem: fileSystem)
-        window.settle(0.5)
+        window.waitForOpenFile()
     }
 
     private func gatedServices() -> EditorServices {
@@ -72,7 +72,9 @@ final class ProjectSwitchTests: XCTestCase {
         open("first")
         choose("first", "c.txt")
         open("second")
-        letASaveFinish()
+        TestWait.until("the first project's new tab on disk") {
+            savedTabs(inFileOf: "first").contains(path("first", "c.txt"))
+        }
         XCTAssertTrue(Set(savedTabs(inFileOf: "first")).isSuperset(of: savedTabs("first")))
 
         finishBoth()
@@ -82,8 +84,7 @@ final class ProjectSwitchTests: XCTestCase {
         try openWindow()
         open("first")
         TestWait.until("the first project's tabs") { isOpen("first", "a.txt") && isOpen("first", "b.txt") }
-        window.settle(0.5)
-        XCTAssertFalse(saysItIsOpening())
+        TestWait.until("the opening page to close") { !saysItIsOpening() }
         XCTAssertTrue(gate.holds(path("first")))
     }
 
@@ -137,7 +138,7 @@ final class ProjectSwitchTests: XCTestCase {
         search.letGo(path("first"))
         window.settle(0.5)
         TestWait.until("the second project's tabs") { isOpen("second", "b.txt") }
-        letASaveFinish()
+        WorkspaceStateManager.shared.finishSaving()
         XCTAssertEqual(window.services.selection.path, path("second", "b.txt"))
         XCTAssertEqual(savedTabs(inFileOf: "second"), savedTabs("second"))
     }
@@ -210,7 +211,7 @@ final class ProjectSwitchTests: XCTestCase {
         try openWindow()
         let other = try MountedEditorWindow(opensProject: false, services: gatedServices())
         otherWindow = other
-        other.settle(0.5)
+        other.waitForOpenFile()
         for window in [window!, other] { window.fileSystem.openFolder(at: path("first")) }
         TestWait.until("the project opening") { gate.holds(path("first")) }
         addCommand(to: "first", in: window)
@@ -244,7 +245,7 @@ final class ProjectSwitchTests: XCTestCase {
         TestWait.until("the first project's tabs") { isOpen("first", "b.txt") }
         let other = try MountedEditorWindow(opensProject: false, services: gatedServices())
         otherWindow = other
-        other.settle(0.5)
+        other.waitForOpenFile()
         other.fileSystem.openFolder(at: path(project))
         TestWait.until("the other window's tabs") { other.services.documents[path(project, "b.txt")] != nil }
         return other
@@ -334,14 +335,11 @@ final class ProjectSwitchTests: XCTestCase {
         return AccessibilityProbe.texts(in: hosting, inside: frame).contains(L10n.ProjectLanding.opening)
     }
 
-    /// Tabs are saved one second after they change.
-    private func letASaveFinish() { window.settle(2) }
-
     private func finishBoth() {
         gate.letGo(path("first"))
         gate.letGo(path("second"))
         TestWait.until("the second project's tabs") { isOpen("second", "a.txt") && isOpen("second", "b.txt") }
-        letASaveFinish()
+        WorkspaceStateManager.shared.finishSaving()
         for project in ["first", "second"] {
             XCTAssertTrue(Set(savedTabs(inFileOf: project)).isSuperset(of: savedTabs(project)), "\(project) lost tabs")
         }
