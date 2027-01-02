@@ -47,7 +47,7 @@ final class TaskLinkTests: XCTestCase {
             let task = RunBurinAgentTaskIntent()
             task.prompt = "Explain this"
             task.projectPath = nil
-            _ = try await task.perform()
+            do { _ = try await task.perform() } catch { XCTFail("the task was refused: \(error)") }
         }
         XCTAssertTrue(window.wait { wasSent }, "the task was not sent")
     }
