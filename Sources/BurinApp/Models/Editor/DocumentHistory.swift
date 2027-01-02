@@ -17,11 +17,23 @@ final class DocumentHistory {
     /// Gives the document back an older text, or a newer one when redoing.
     var restore: ((_ edit: (String) -> String) -> Void)?
 
+    /// An edit at several carets. The texts show only the one stretch around all of them.
+    struct SeveralCarets {
+        enum Edit { case typed, deleted, other }
+        var edit: Edit
+        var before: [NSRange]
+        var after: [NSRange]
+    }
+
+    /// Those of the change being made, also while it is an undo or a redo.
+    var carets: SeveralCarets?
+
     /// What replaced what, in UTF-8 offsets. Typing extends the last one.
     private final class Step {
         var start: Int
         var old: [UInt8]
         var new: [UInt8]
+        var carets: SeveralCarets?
 
         init(start: Int, old: [UInt8], new: [UInt8]) {
             (self.start, self.old, self.new) = (start, old, new)
@@ -50,7 +62,12 @@ final class DocumentHistory {
 
     /// `editor` is the one the change was typed in, if it was typed.
     func record(from old: String, to new: String, by editor: AnyObject?) {
-        guard let change = Self.change(from: old, to: new) else { return }
+        guard let change = Self.change(from: old, to: new) else {
+            // Typing a closing bracket that is there already only moves the carets.
+            if let carets, typing?.step.carets?.after == carets.before { typing?.step.carets?.after = carets.after }
+            return
+        }
+        change.carets = carets
         let isRestoring = undoManager.isUndoing || undoManager.isRedoing
         let typist = isRestoring || undoManager.groupingLevel > 0 ? nil : editor.map(ObjectIdentifier.init)
         if let typing, typing.editor == typist, extend(typing.step, from: typing.before, with: change, to: new) { return }
@@ -59,21 +76,29 @@ final class DocumentHistory {
         undoManager.beginUndoGrouping()
         undoManager.registerUndo(withTarget: self) { history in
             history.typing = nil
+            history.carets = change.carets.map { .init(edit: .other, before: $0.after, after: $0.before) }
             history.restore? { change.undone(in: $0) }
+            history.carets = nil
         }
         undoManager.endUndoGrouping()
     }
 
     /// Letters typed one after another are one step, and so are letters deleted
     /// one after another: together they are still one insertion or one deletion,
-    /// as long as both. A new line starts a new step.
+    /// as long as both. At several carets, they are as long as no caret was moved
+    /// in between. A new line starts a new step.
     private func extend(_ step: Step, from before: String, with change: Step, to new: String) -> Bool {
-        let isTyped = change.old.isEmpty && !step.new.isEmpty && !change.new.contains(0x0A)
-        let isDeleted = change.new.isEmpty && step.new.isEmpty
+        var isTyped = change.old.isEmpty && !step.new.isEmpty && !change.new.contains(0x0A)
+        var isDeleted = change.new.isEmpty && step.new.isEmpty
+        if let last = step.carets, let next = change.carets, last.after == next.before {
+            isTyped = next.edit == .typed && last.edit != .deleted
+            isDeleted = next.edit == .deleted && last.edit == .deleted
+        } else if step.carets != nil || change.carets != nil { return false }
         guard isTyped || isDeleted, let both = Self.change(from: before, to: new),
-              both.old.count == step.old.count + change.old.count,
-              both.new.count == step.new.count + change.new.count else { return false }
+              change.carets != nil || both.old.count == step.old.count + change.old.count
+                && both.new.count == step.new.count + change.new.count else { return false }
         (step.start, step.old, step.new) = (both.start, both.old, both.new)
+        if let after = change.carets?.after { step.carets?.after = after }
         return true
     }
 
