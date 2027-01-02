@@ -9,7 +9,9 @@ import BurinCore
 import Foundation
 
 public struct Workspace: Codable, Equatable, Identifiable, Sendable {
-    public let id: UUID
+    /// What belongs to a project is filed under this, such as its tabs. It
+    /// follows the folder, also when another folder takes its place.
+    public var id: UUID { UUID(stableFor: "burin.workspace:\(primary.path)") }
     public var primary: WorkspaceRoot
     public var additionalRoots: [MountedRoot]
     public var worktrees: [Worktree]
@@ -17,14 +19,12 @@ public struct Workspace: Codable, Equatable, Identifiable, Sendable {
     public var activeFileId: UUID?
 
     public init(
-        id: UUID? = nil,
         primary: WorkspaceRoot,
         additionalRoots: [MountedRoot] = [],
         worktrees: [Worktree] = [],
         openFiles: [OpenFile] = [],
         activeFileId: UUID? = nil
     ) {
-        self.id = id ?? Self.stableID(forPrimaryPath: primary.path)
         self.primary = primary
         self.additionalRoots = additionalRoots
         self.worktrees = worktrees
@@ -33,7 +33,6 @@ public struct Workspace: Codable, Equatable, Identifiable, Sendable {
     }
 
     public init(
-        id: UUID? = nil,
         primaryPath: String,
         additionalRoots: [MountedRoot] = [],
         worktrees: [Worktree] = [],
@@ -41,7 +40,6 @@ public struct Workspace: Codable, Equatable, Identifiable, Sendable {
         activeFileId: UUID? = nil
     ) {
         self.init(
-            id: id,
             primary: WorkspaceRoot(path: primaryPath),
             additionalRoots: additionalRoots,
             worktrees: worktrees,
@@ -73,10 +71,6 @@ public struct Workspace: Codable, Equatable, Identifiable, Sendable {
                 .map(\.path)
         )
         .filter { $0 != primary.path }
-    }
-
-    public static func stableID(forPrimaryPath path: String) -> UUID {
-        UUID(stableFor: "burin.workspace:\((path as NSString).standardizingPath)")
     }
 
     private static func uniquePaths(_ paths: [String]) -> [String] {
@@ -176,7 +170,8 @@ enum WorkspaceReanchorChange: Equatable {
     case missingWorkspace
     case invalidPath
     case alreadyPrimary
-    /// The user kept the project that is open.
+    /// The project that is open stays: the user kept it, or was told why the
+    /// other folder could not be opened.
     case cancelled
     case reanchored
 
