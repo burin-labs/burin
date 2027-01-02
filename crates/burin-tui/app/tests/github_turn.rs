@@ -19,6 +19,7 @@ use burin_tui_engine::{
 };
 use burin_tui_host::{BurinHostResponder, HostConfig, PermissionPolicy};
 use burin_tui_input::KeyMap;
+use burin_tui_state::TimelineKind;
 use burin_tui_util::test_env::EnvGuard;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde_json::{json, Value};
@@ -205,8 +206,13 @@ async fn turn(answer: char) -> Turn {
     .await;
     let messages: Vec<String> = app
         .timeline
-        .messages()
-        .map(|message| message.text.to_string())
+        .items()
+        .iter()
+        .filter_map(|item| match &item.kind {
+            TimelineKind::Message(message) => Some(message.text.to_string()),
+            TimelineKind::Notice(notice) => Some(notice.text.to_string()),
+            _ => None,
+        })
         .collect();
     assert!(
         matches!(settled, Ok(Ok(()))),
