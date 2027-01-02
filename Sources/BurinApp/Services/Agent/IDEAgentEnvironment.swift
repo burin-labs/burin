@@ -26,7 +26,6 @@ final class IDEAgentEnvironment: @preconcurrency AgentEnvironment {
         var projectRoot: String
         var workspace: Workspace?
         var toolExecutor: CoreToolExecutor?
-        var provider: LLMProviderInfo?
         var agentMode: AgentMode = .agent
         var hasProjectOpen = true
         var webToolsEnabled = false
@@ -50,10 +49,6 @@ final class IDEAgentEnvironment: @preconcurrency AgentEnvironment {
     var toolExecutor: CoreToolExecutor? {
         get { state.withLock { $0.toolExecutor } }
         set { state.withLock { $0.toolExecutor = newValue } }
-    }
-    var provider: LLMProviderInfo? {
-        get { state.withLock { $0.provider } }
-        set { state.withLock { $0.provider = newValue } }
     }
     var agentMode: AgentMode {
         get { state.withLock { $0.agentMode } }
@@ -143,12 +138,11 @@ final class IDEAgentEnvironment: @preconcurrency AgentEnvironment {
         set { state.withLock { $0.maintenanceCoordinator = newValue } }
     }
 
-    init(projectRoot: String, workspace: Workspace? = nil, toolExecutor: CoreToolExecutor?, provider: LLMProviderInfo?) {
+    init(projectRoot: String, workspace: Workspace? = nil, toolExecutor: CoreToolExecutor?) {
         self.state = MutexBox(initialState: State(
             projectRoot: projectRoot,
             workspace: workspace,
-            toolExecutor: toolExecutor,
-            provider: provider
+            toolExecutor: toolExecutor
         ))
     }
 
@@ -171,8 +165,7 @@ final class IDEAgentEnvironment: @preconcurrency AgentEnvironment {
         self.init(
             projectRoot: projectRoot,
             workspace: workspace,
-            toolExecutor: manager.toolExecutor,
-            provider: manager.provider
+            toolExecutor: manager.toolExecutor
         )
         self.manager = manager
         self.hasProjectOpen = manager.hasProjectOpen

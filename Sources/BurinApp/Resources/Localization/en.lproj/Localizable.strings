@@ -4,6 +4,10 @@
 "Burin stopped this reply because the folder is no longer trusted." = "Burin stopped this reply because the folder is no longer trusted.";
 "The model returned no code for %@. Nothing was changed." = "The model returned no code for %@. Nothing was changed.";
 "Burin could not edit %@. Nothing was changed." = "Burin could not edit %@. Nothing was changed.";
+"The model gave no answer. Nothing was reviewed." = "The model gave no answer. Nothing was reviewed.";
+"Burin could not review these changes." = "Burin could not review these changes.";
+"Burin reviews up to %lld characters at a time. Not reviewed, or only in part: %@" = "Burin reviews up to %1$lld characters at a time. Not reviewed, or only in part: %2$@";
+"Burin stopped this review because the folder is no longer trusted." = "Burin stopped this review because the folder is no longer trusted.";
 "Burin stopped this edit because the folder is no longer trusted." = "Burin stopped this edit because the folder is no longer trusted.";
 "The code in %@ changed while Burin was working. Nothing was replaced." = "The code in %@ changed while Burin was working. Nothing was replaced.";
 "A server it started in the background may still be running." = "A server it started in the background may still be running.";

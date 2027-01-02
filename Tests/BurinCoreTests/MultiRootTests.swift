@@ -226,7 +226,6 @@ final class MultiRootTests: XCTestCase {
 // MARK: - Mock for testing AgentEnvironment defaults
 
 private final class MultiRootMockEnvironment: AgentEnvironment {
-    let provider: LLMProviderInfo? = nil
     let projectRoot: String
     let hasProjectOpen: Bool = true
     let webToolsEnabled: Bool = false

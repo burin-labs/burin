@@ -52,36 +52,23 @@ class PairReviewService: ObservableObject {
         }
 
         reviewProgress = "Computing diff..."
-        var diff = await gitService.reviewDiff("HEAD", at: root)
+        let review = DiffReview(await gitService.reviewDiff("HEAD", at: root))
 
-        if diff.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if review.diff.isEmpty {
             isReviewing = false
             NotificationManager.shared.addNotification(.info("No working-tree changes to review"))
             return
         }
 
-        if diff.count > 50_000 {
-            diff = truncateDiffAtFileBoundary(diff, maxLength: 50_000)
-        }
-
         reviewProgress = "Reviewing changes..."
 
-        let runner = LightweightPipelineRunner(
-            projectRoot: root,
-            extraEnvironment: await HarnLLMEnvironment.build()
-        )
-        let response = try? await runner.run(
-            pipeline: "oneshot/pair-review",
-            input: .dict(["diff": .string(diff)])
-        )
-
-        guard !Task.isCancelled, let response else {
-            isReviewing = false
-            return
-        }
-
-        reviewResult = response.isEmpty ? "No feedback — changes look good." : response
+        let response = await review.ask("oneshot/pair-review", in: root)
+        // A stopped review says nothing more, and a new one may already run.
+        guard !Task.isCancelled else { return }
         isReviewing = false
+        guard let response else { return }
+
+        reviewResult = [review.note, response].filter { !$0.isEmpty }.joined(separator: "\n\n")
         showReviewPanel = true
     }
 
