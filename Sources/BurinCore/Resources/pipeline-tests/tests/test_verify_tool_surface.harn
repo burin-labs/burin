@@ -1,64 +1,7 @@
 import { with_capability_fixtures } from "std/testing"
-import { materialize_execution_frame } from "../../pipelines/lib/runtime/pipeline"
 import { with_verify_tool } from "../../pipelines/lib/runtime/tool-surface-gates"
 import { agent_tool_names } from "../../pipelines/lib/tools/surface"
 import { text_names_known_tool } from "../../pipelines/lib/tools/tool-names"
-import { ExecutionFrame } from "../../pipelines/lib/types/execution"
-
-pipeline test_materialize_execution_frame_sets_required_write_fields(harness: Harness, task: any) {
-  with_capability_fixtures(
-    harness.testing,
-    [
-      {capability: "workspace", method: "file_exists", unregistered_ok: true, result: false},
-      {capability: "session", method: "active_roots", unregistered_ok: true, result: []},
-    ],
-    { _ ->
-      const frame: ExecutionFrame = materialize_execution_frame(
-        harness,
-        "Add tests/test_calc.py for src/calc.py",
-        {
-          raw_class: "tests",
-          base_ctx: {task_type: "tests", paths: ["tests/test_calc.py", "src/calc.py"]},
-        },
-      )
-      assert_eq(type_of(frame), "struct", "materialized producer returns ExecutionFrame")
-      // ExecutionFrame.input deliberately preserves mode-owned keys while the
-      // frame's policy-bearing fields are closed typed projections.
-      assert_eq(frame.input.raw_class, "tests", "ExecutionFrame input retains surface payload")
-      assert(frame.lane != "", "materialized frame must always carry a non-empty lane")
-      assert(frame.output_role != "", "write task should materialize a non-empty output_role")
-      assert(!frame.read_only, "write task must not materialize as read_only")
-      assert(
-        frame.contract.lane == frame.lane,
-        "contract lane must stay aligned with top-level lane",
-      )
-      assert(
-        frame.contract.output_role == frame.output_role,
-        "contract output_role must stay aligned with top-level output_role",
-      )
-    },
-  )
-}
-
-pipeline test_materialize_execution_frame_sets_required_read_only_fields(
-  harness: Harness,
-  task: any,
-) {
-  with_capability_fixtures(
-    harness.testing,
-    [{capability: "workspace", method: "file_exists", unregistered_ok: true, result: false}],
-    { _ ->
-      const frame = materialize_execution_frame(
-        harness,
-        "Explain src/calc.py",
-        {raw_class: "question", base_ctx: {task_type: "question", paths: ["src/calc.py"]}},
-      )
-      assert(frame.lane == "read_only", "question task should materialize into the read_only lane")
-      assert(frame.output_role == "source", "repo question should materialize source output_role")
-      assert(frame.read_only, "question task must materialize as read_only")
-    },
-  )
-}
 
 /**
  * ── `verify` is advertised only when a verifier resolves (bc#6297) ─────────

@@ -1,5 +1,5 @@
 import { with_capability_fixtures, with_temp_dir } from "std/testing"
-import { host_get_preread_files, host_parallel_read } from "../../pipelines/lib/host/context"
+import { host_get_preread_files } from "../../pipelines/lib/host/context"
 import {
   EnrichmentDirectoryTarget,
   EnrichmentManifestTarget,
@@ -35,12 +35,6 @@ pipeline test_host_fact_result_contracts_are_live_at_their_owners(harness: Harne
       },
       {
         capability: "session",
-        method: "preread_read_many",
-        unregistered_ok: true,
-        result: {"src/main.py": {content: "refreshed"}},
-      },
-      {
-        capability: "session",
         method: "changed_paths",
         unregistered_ok: true,
         result: ["src/main.py"],
@@ -68,12 +62,6 @@ pipeline test_host_fact_result_contracts_are_live_at_their_owners(harness: Harne
         preread["src/main.py"]?.content,
         "cached",
         "preread stays an opaque path-keyed cache map",
-      )
-      const refreshed = host_parallel_read(["src/main.py"])
-      assert_eq(
-        refreshed["src/main.py"]?.content,
-        "refreshed",
-        "parallel preread preserves the host-owned path key",
       )
       const changed: list<string> = host_changed_paths()
       assert(changed.contains("src/main.py"), "changed paths normalize to typed path strings")

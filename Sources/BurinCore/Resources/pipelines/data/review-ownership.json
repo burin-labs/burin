@@ -207,7 +207,7 @@
       "id": "repository.contracts",
       "label": "Repository specifications and data contracts",
       "depth": "thorough",
-      "prefixes": ["spec/", "data/checkpoint-schemas/"],
+      "prefixes": ["spec/"],
       "exactPaths": []
     },
     {

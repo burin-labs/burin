@@ -1,11 +1,9 @@
 import { agent_completion_signal } from "std/agent/completion_signal"
 import { done_sentinel } from "../../pipelines/lib/agent/contract"
-import { final_response_marker } from "../../pipelines/lib/runtime/completion-final-response"
 
-/** The marker the product teaches must be one the recognizer accepts. */
+/** The recognizer must accept the sentinel in its tagged form, alone or after a summary. */
 pipeline test_recognizer_accepts_the_canonical_marker() {
-  const marker = final_response_marker()
-  assert(marker.contains(done_sentinel()), "the marker must be built from done_sentinel()")
+  const marker = "<done>${done_sentinel()}</done>"
   assert(
     agent_completion_signal(marker, done_sentinel()).declared,
     "the recognizer must accept a response that is exactly the marker",

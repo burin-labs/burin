@@ -234,77 +234,6 @@ pub fn symbol_source_lookup_hint(harness: Harness, path: string) -> string {
   return "`look({ file: \"${path}\", query: <actual symbol name from the current outline>, intent: \"full_text\" })` for one symbol's exact source"
 }
 
-/**
- * Render a grounded file context block with exact text, numbered excerpts,
- * and outline metadata when available.
- */
-pub fn render_grounded_file_context(
-  harness: Harness,
-  path: string,
-  content: string,
-  title: string = "Current file",
-) -> string {
-  guard content else {
-    return ""
-  }
-  const file_lines = content.split("\n")
-  const line_count = len(file_lines)
-  const byte_count = len(content)
-  const nc = no_compact_tag(harness.env)
-  let lines = ["## ${title}: ${path} (${line_count} lines, ${byte_count} bytes)"]
-  if line_count <= 200 && byte_count <= 12000 {
-    lines = lines
-      + ["## Exact current file text ${nc}".trim(), "```", content, "```"]
-    if line_count <= 120 {
-      lines = lines
-        + [
-          "## Current file with 1-based line numbers ${nc}".trim(),
-          "```",
-          render_numbered_lines(file_lines, 1),
-          "```",
-        ]
-    } else {
-      lines = lines
-        + ["Numbered excerpts: use ${symbol_source_lookup_hint(harness, path)}."]
-    }
-  } else if line_count <= 100 {
-    // Short but wide (e.g. minified JS / a JSON fixture / generated data): too
-    // many bytes to inline raw, but few enough lines to number the whole file.
-    // Avoid the head+tail split entirely so we never compute a negative tail
-    // start or a duplicated/negative "omitted" block.
-    lines = lines
-      + [
-        "## Current file with 1-based line numbers ${nc}".trim(),
-        "```",
-        render_numbered_lines(file_lines, 1),
-        "```",
-      ]
-  } else {
-    // Too large to inline. Show head+tail so the model has real code context,
-    // and tell it how to read the full file for precise edits. `line_count > 100`
-    // here, so the tail window and omitted count are always positive.
-    const head_lines = file_lines[0:60]
-    const tail_start = max(1, line_count - 40 + 1)
-    const tail_lines = file_lines[line_count - 40:line_count]
-    const omitted = max(0, line_count - 60 - 40)
-    lines = lines
-      + [
-        "## Current file preview (first 60 + last 40 of ${line_count} lines)",
-        "```",
-        render_numbered_lines(head_lines, 1),
-        "\n... (${omitted} lines omitted) ...\n",
-        render_numbered_lines(tail_lines, tail_start),
-        "```",
-        "Full file: use `look({ file: \"${path}\" })` for an outline, or use ${symbol_source_lookup_hint(harness, path)}.",
-      ]
-  }
-  const outline = render_outline_snapshot(harness, path)
-  if outline {
-    lines = lines + [outline]
-  }
-  return join(lines, "\n")
-}
-
 fn render_structural_file_view_snapshot(
   env: HarnessEnv,
   path: string,
@@ -371,8 +300,7 @@ pub fn edited_symbol_range(harness: Harness, path: string, symbol_name: string) 
  *
  * This reads the file that was already written and adds no turn or LLM call.
  * When structural compaction is enabled, it also refreshes the bounded
- * working-set view for this path. It reuses the SAME size discipline as
- * `render_grounded_file_context` — the window itself is always bounded by the
+ * working-set view for this path. The window itself is always bounded by the
  * range + context (plus a single elided header segment), so a large file never
  * gets re-inlined wholesale.
  */
