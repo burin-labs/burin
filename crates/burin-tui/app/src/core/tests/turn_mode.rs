@@ -192,10 +192,14 @@ fn a_message_held_before_its_turn_keeps_the_mode_it_was_sent_in() {
         .append_message(burin_tui_state::MessageRole::User, "parked".to_string());
     chat.app.pending_checkpoint_submission = Some(PendingCheckpointSubmission {
         text: "parked".into(),
-        blocks: vec![json!({"type": "text", "text": "parked"})],
+        blocks: vec![json!({"type": "text", "text": "parked"})].into(),
         echoed_message_id,
         mode: AgentMode::Ask,
         ticket: 1,
+        save: crate::core::PromptSave::No,
+        checkpoint_started: false,
+        session_id: chat.app.session_id.clone(),
+        retry_of: None,
     });
     deliver_pending_checkpoint_submission(
         &mut chat.app,

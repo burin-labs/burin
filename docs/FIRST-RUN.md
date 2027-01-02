@@ -93,6 +93,9 @@ Then:
 Start in a repo with a clean git status so you can `git diff` / `git checkout` to
 inspect or undo what the agent did.
 
+If Burin saved your message but stopped before answering, reopen the chat and
+type `/retry` when it appears. Burin uses the saved text and attachments once.
+
 ## Rough edges
 
 - **Large binary.** The release profile strips by default. On Linux x86_64 the

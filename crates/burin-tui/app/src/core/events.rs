@@ -1347,7 +1347,7 @@ pub(super) fn conversation_persistence_failure_notice(
 ///
 /// When idle, only withdraw queued work. With an active prompt but no session
 /// id, finalize locally; there is no remote session to notify.
-pub(super) fn cancel_turn(app: &mut App, transport: &dyn AcpClientTransport) -> Result<()> {
+pub(crate) fn cancel_turn(app: &mut App, transport: &dyn AcpClientTransport) -> Result<()> {
     super::monitor::pause(app);
     // Withdraw future work even when there is no active turn left to cancel.
     //
@@ -1356,11 +1356,12 @@ pub(super) fn cancel_turn(app: &mut App, transport: &dyn AcpClientTransport) -> 
     // the composer and say so. The checkpoint worker finishes on its own; its
     // callback carries a ticket no parked prompt holds, so it releases nothing,
     // not even a prompt the user submitted after this Esc.
+    let taking_back = super::actions::take_back_parked_prompt(app, transport);
     let (parked, discarded) = app.hand_back_unsent();
     // Before the cancel: a message Harn still holds when the cancel lands
     // would survive it and open the next turn.
     app.withdraw_pending_deliveries(transport);
-    if parked {
+    if parked || taking_back {
         let notice =
             burin_tui_util::localization::translate("Message cancelled before it was sent.");
         app.set_notice(format!("{notice}{discarded}"));

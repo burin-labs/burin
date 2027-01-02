@@ -1030,6 +1030,7 @@ where
         app.set_ui_notice_sticky(Some(format!("Could not execute approved plan: {error}")));
         request = request.combine(RenderRequest::Immediate);
     }
+    app.request_prompt_take_back(transport);
     if let Err(error) = app.request_queued_mcp_auth(transport) {
         app.set_ui_notice_sticky(Some(error));
         request = request.combine(RenderRequest::Immediate);

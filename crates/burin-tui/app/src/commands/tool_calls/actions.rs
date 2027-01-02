@@ -369,6 +369,11 @@ pub(in crate::commands) fn run(
             };
             Ok(Some(burin_tui_util::localized_format!("Requested {mode} restore of {tool_name} ({tool_call_id}) for {scope}. Harn will report {completion} when it completes.", completion = completion, mode = mode, scope = scope, tool_call_id = tool_call_id, tool_name = tool_name)))
         }
+        "/retry" => {
+            crate::core::retry_unanswered_prompt(context.app, context.transport)
+                .map_err(|error| error.to_string())?;
+            Ok(None)
+        }
         "/rewind" => {
             // One rewind flow: the same message picker Esc Esc opens.
             if !args.is_empty() {

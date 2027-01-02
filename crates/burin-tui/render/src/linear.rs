@@ -405,8 +405,16 @@ pub fn render_linear(
     cache: &TranscriptCache,
     spinner_frame: usize,
     now: Instant,
+    unanswered: bool,
 ) {
-    let text = linear_text(timeline, runtime, config, spinner_frame, now);
+    let mut text = linear_text(timeline, runtime, config, spinner_frame, now);
+    if unanswered {
+        // Spoken before the closing "Prompt:" line, like everything above it.
+        let mut label = Vec::new();
+        push_notice(&mut label, crate::transcript::unanswered_label(), config);
+        let before_prompt = text.lines.len().saturating_sub(1);
+        text.lines.splice(before_prompt..before_prompt, label);
+    }
     let max_scroll = max_scroll_for_text(&text, area.width, area.height);
     cache.record_viewport_max_scroll(max_scroll);
     let scroll = scroll.min(max_scroll);
@@ -708,6 +716,7 @@ mod tests {
                 &TranscriptCache::new(),
                 0,
                 now(),
+                false,
             );
         })
         .unwrap();

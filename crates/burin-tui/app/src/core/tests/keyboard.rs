@@ -423,6 +423,8 @@ fn bracketed_paste_coalesces_and_submits_full_payload() {
 
     apply_action(&mut app, &transport, Action::Submit).expect("submit");
     settle_pending_checkpoint_submission(&mut app, &transport).expect("checkpoint settles");
+    let saved = req_rx.try_recv().expect("save request");
+    assert_eq!(saved["method"], json!("session/save_prompt"));
     let frame = req_rx.try_recv().expect("prompt request");
     assert_eq!(frame["method"], json!("session/prompt"));
     let prompt = frame["params"]["prompt"].as_array().expect("prompt blocks");
@@ -1346,6 +1348,8 @@ fn attached_image_submits_as_acp_image_block() {
     apply_action(&mut app, &transport, Action::Submit).expect("submit");
     settle_pending_checkpoint_submission(&mut app, &transport).expect("checkpoint settles");
 
+    let saved = req_rx.try_recv().expect("save request");
+    assert_eq!(saved["method"], json!("session/save_prompt"));
     let frame = req_rx.try_recv().expect("prompt request");
     assert_eq!(frame["method"], json!("session/prompt"));
     let prompt = frame["params"]["prompt"].as_array().expect("prompt blocks");

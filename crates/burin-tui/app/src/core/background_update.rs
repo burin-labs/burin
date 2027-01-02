@@ -17,6 +17,12 @@ pub enum BackgroundUpdate {
     Notice(String),
     /// `/doctor` gave the engine long enough to answer `request_id`.
     DoctorEngineOverdue { request_id: u64 },
+    /// Harn had long enough to store the message of `ticket`. Its checkpoint
+    /// starts without the answer, and its turn asks for the same save again.
+    PromptSaveOverdue { ticket: u64 },
+    /// Harn had long enough to take the message of `ticket` back out of the
+    /// history.
+    PromptTakeBackOverdue { ticket: u64 },
     /// A connected-service setup process finished successfully. Apply the
     /// durable enablement choice and refresh the host's next-turn projection on
     /// the UI thread; the background worker never mutates application state.
@@ -56,7 +62,7 @@ pub struct PendingCheckpointSubmission {
     /// The ACP content blocks built from the composer's chips and images. They
     /// go back to the composer if the checkpoint fails or the user cancels, so
     /// a failure never eats their prompt.
-    pub blocks: Vec<serde_json::Value>,
+    pub blocks: std::sync::Arc<[serde_json::Value]>,
     /// The transcript bubble echoed on Enter, retracted if the turn never
     /// starts.
     pub echoed_message_id: String,
@@ -64,6 +70,31 @@ pub struct PendingCheckpointSubmission {
     pub mode: burin_tui_state::AgentMode,
     /// Which checkpoint worker this submission waits on. Unique per submit.
     pub ticket: u64,
+    /// Whether the message is in the history already.
+    pub save: PromptSave,
+    /// Whether the checkpoint worker was started. It starts once: when Harn
+    /// answers the save, or when that took too long.
+    pub checkpoint_started: bool,
+    /// The conversation it was sent in. Another one may be shown by the time
+    /// Harn answers.
+    pub session_id: Option<String>,
+    /// Set when `/retry` sends a stored message again: the id it is stored
+    /// under. Harn has its content, attachments included.
+    pub retry_of: Option<String>,
+}
+
+/// How far saving a submitted message has come. Harn stores it before the
+/// checkpoint starts, so closing Burin in between does not lose it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptSave {
+    /// Not stored. Its turn brings it.
+    No,
+    /// Harn has been asked and has not answered.
+    Asked,
+    /// Harn confirmed the message is stored under its ID.
+    Stored,
+    /// Asked Harn to remove the stored message.
+    Removing,
 }
 
 /// What the checkpoint worker found.

@@ -398,6 +398,12 @@ impl CommandContext for AppCommandContext<'_> {
                 burin_tui_util::localization::translate("Nothing to cancel.").to_string(),
             ));
         }
+        if self.app.pending_checkpoint_submission.is_some() && self.app.approval.is_none() {
+            // Nothing has started, so this is Esc: the message is taken back.
+            return crate::core::cancel_turn(self.app, self.transport)
+                .map(|()| None)
+                .map_err(|error| error.to_string());
+        }
         self.app.put_back_deferred_conversation_command();
         // Single shared teardown: answer a pending approval, notify harn, and
         // finalize the turn locally + mark any half-rendered tool call cancelled.

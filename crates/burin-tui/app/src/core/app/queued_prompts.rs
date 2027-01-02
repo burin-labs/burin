@@ -101,7 +101,10 @@ impl App {
     /// Whether a message has to wait because the saved privacy limit is not the
     /// one the engine started with. Asked before every message, so none depends
     /// on [`App::check_workspace_trust`] having looked yet.
-    pub(super) fn privacy_holds_message(&mut self, transport: &dyn AcpClientTransport) -> bool {
+    pub(in crate::core) fn privacy_holds_message(
+        &mut self,
+        transport: &dyn AcpClientTransport,
+    ) -> bool {
         let Some(started) = &self.engine_privacy else {
             return false;
         };

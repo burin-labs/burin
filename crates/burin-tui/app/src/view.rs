@@ -40,7 +40,7 @@ use ratatui::Frame;
 
 use burin_tui_render::{
     approval, render_linear, render_transcript, Composer, RenderConfig, TranscriptCache,
-    TurnActivity,
+    TranscriptTail, TurnActivity,
 };
 use burin_tui_state::{
     ActiveSkillSnapshot, AgentStatus, NoticeKind, Overlay, RunningHeader, RuntimeStore,
@@ -184,6 +184,8 @@ pub struct ViewModel<'a> {
     /// draw (interior-mutable). Avoids re-parsing every visible bubble on every
     /// frame — see [`TranscriptCache`].
     pub transcript_cache: &'a TranscriptCache,
+    /// The conversation ends with a message nothing has answered.
+    pub unanswered: bool,
 }
 
 /// Composer placeholder text, mirroring the TS prompt-input placeholder.
@@ -248,7 +250,9 @@ pub fn draw(frame: &mut Frame, model: &ViewModel, config: &RenderConfig) -> Opti
         model.visible_turns,
         model.transcript_cache,
         config,
-        turn_activity(model.runtime.status(), running.as_ref()),
+        turn_activity(model.runtime.status(), running.as_ref())
+            .map(TranscriptTail::Activity)
+            .or(model.unanswered.then_some(TranscriptTail::Unanswered)),
         model.spinner_frame,
     );
     if let Some(menu) = model.composer_menu {
@@ -351,6 +355,7 @@ fn draw_linear(frame: &mut Frame, model: &ViewModel, config: &RenderConfig) -> O
         // tick is irrelevant — pass 0.
         0,
         model.now,
+        model.unanswered,
     );
     draw_follow_up_chips(frame, follow_up_area, model, config);
     draw_pending_steering(frame, steering_area, model, config);

@@ -107,6 +107,8 @@ fn enter_during_a_privacy_edit_sends_once_the_new_runtime_is_ready() {
     assert!(super::super::actions::submit_held_prompt(&mut app, &transport).unwrap());
     super::super::actions::settle_pending_checkpoint_submission(&mut app, &transport)
         .expect("checkpoint settles");
+    let saved = requests.try_recv().expect("the held message is stored");
+    assert_eq!(saved["method"], json!("session/save_prompt"));
     let prompt = requests.try_recv().expect("the held message is sent");
     assert_eq!(prompt["method"], json!("session/prompt"));
     assert!(app.composer.text().is_empty());
@@ -195,10 +197,14 @@ fn privacy_edit_hands_back_queued_and_parked_work_before_late_checkpoint_result(
     });
     app.pending_checkpoint_submission = Some(crate::core::PendingCheckpointSubmission {
         text: "parked before consent changed".into(),
-        blocks: vec![json!({"type":"text", "text":"parked before consent changed"})],
+        blocks: vec![json!({"type":"text", "text":"parked before consent changed"})].into(),
         echoed_message_id: "parked-message".into(),
         mode: Default::default(),
         ticket: 41,
+        save: crate::core::PromptSave::No,
+        checkpoint_started: false,
+        session_id: Some("privacy-session".into()),
+        retry_of: None,
     });
     app.open_overlay(Overlay::Settings);
     apply_action(&mut app, &transport, Action::SettingsAdjust(1)).unwrap();
