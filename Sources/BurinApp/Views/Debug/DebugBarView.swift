@@ -69,7 +69,7 @@ struct DebugBarView: View {
             }
             controlButton(systemName: "stop.fill",
                           help: L10n.withShortcut(L10n.Debug.stop, for: .debugStop),
-                          enabled: debugManager.isDebugging,
+                          enabled: debugManager.isDebugging || debugManager.isUnresponsive,
                           tint: BurinColors.danger) {
                 Task { await debugManager.stopSession() }
             }
@@ -175,7 +175,13 @@ struct DebugBarView: View {
                     .fill(debugManager.isPaused ? BurinColors.warning : BurinColors.success)
                     .frame(width: 7, height: 7)
             }
-            if debugManager.isDebugging && !debugManager.isPaused && !debugManager.lastHostCallActivity.isEmpty {
+            if debugManager.isUnresponsive {
+                Text(DebugManager.unresponsiveMessage)
+                    .foregroundStyle(BurinColors.warning)
+                    .font(.burin(BurinFontSize.body))
+                    .lineLimit(1)
+                    .help(DebugManager.unresponsiveMessage)
+            } else if debugManager.isDebugging && !debugManager.isPaused && !debugManager.lastHostCallActivity.isEmpty {
                 // Show active host_call operation with a pulsing indicator
                 HStack(spacing: 4) {
                     ProgressView()

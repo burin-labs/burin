@@ -37,31 +37,58 @@ extension DebugManager {
             displayName: ProjectStateManager.shared.effectiveDisplayName(forPath: filePath)
         )
         guard eligibility.isAllowed else { return }
-        guard let client = client else { return }
-        let bps = breakpoints[filePath] ?? []
-        let enabledBps = bps.filter(\.enabled)
-        let lines = enabledBps.map(\.line)
-        let conditions = enabledBps.map { $0.condition }
+        guard let client else { return }
+        let enabled = (breakpoints[filePath] ?? []).filter(\.enabled)
+        let specs = enabled.map {
+            DebugAdapterClient.DAPBreakpointSpec(
+                line: $0.line, condition: $0.condition, hitCondition: $0.hitCondition, logMessage: $0.logMessage
+            )
+        }
 
         do {
-            let verified = try await client.setBreakpoints(
+            let replies = try await client.setBreakpoints(
                 source: DAPSource(
                     name: URL(fileURLWithPath: filePath).lastPathComponent,
                     path: filePath
                 ),
-                lines: lines,
-                conditions: conditions
+                breakpoints: specs
             )
-            for (i, bp) in verified.enumerated()
-                where i < breakpoints[filePath]?.count ?? 0 {
-                breakpoints[filePath]?[i].verified = bp.verified
+            guard self.client === client, var points = breakpoints[filePath] else { return }
+            // The replies are in request order. Disabled points never went out.
+            for (point, reply) in zip(enabled, replies) {
+                guard let index = points.firstIndex(where: { $0.id == point.id && $0.enabled }) else { continue }
+                points[index].apply(reply)
             }
+            breakpoints[filePath] = points
         } catch {
+            guard self.client === client else { return }
             appendOutput(category: "console", text: "Failed to sync breakpoints: \(error)")
         }
     }
 
     // MARK: - Event handlers
+
+    func handleBreakpoint(_ event: DAPBreakpointEvent) {
+        let reply = event.breakpoint
+        guard event.reason == "changed" || event.reason == "removed" else { return }
+        for (path, points) in breakpoints {
+            if let source = reply.source?.path, source != path { continue }
+            guard let index = points.firstIndex(where: { point in
+                guard point.enabled else { return false }
+                if let id = reply.id { return point.adapterID == id }
+                return reply.source?.path == path && point.line == reply.line
+            }) else { continue }
+            var updated = points
+            if event.reason == "removed" {
+                updated[index].verified = false
+                updated[index].adapterID = nil
+            } else {
+                updated[index].apply(reply)
+            }
+            breakpoints[path] = updated
+            return
+        }
+    }
 
     func handleStopped(_ event: DAPStoppedEvent) {
         threadEventDates[event.threadId] = Date()

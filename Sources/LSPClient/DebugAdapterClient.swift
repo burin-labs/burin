@@ -52,6 +52,7 @@ public struct DAPSource: Sendable {
 
 public struct DAPBreakpoint: Sendable {
     public let id: Int?
+    public let source: DAPSource?
     public let verified: Bool
     public let line: Int?
     public let message: String?
@@ -248,6 +249,7 @@ public actor DebugAdapterClient {
     /// adapter unresponsive" with an offer to terminate.
     var unresponsiveHandler: (@Sendable () -> Void)?
     var heartbeatTask: Task<Void, Never>?
+    private let heartbeatInterval: Duration
     /// Handles server-initiated requests (DAP reverse requests). Called
     /// for every incoming `type: "request"` frame; the handler returns a
     /// `ServerRequestResult` which is encoded as a DAP response and sent
@@ -255,7 +257,8 @@ public actor DebugAdapterClient {
     var serverRequestHandler:
         (@Sendable (_ command: String, _ arguments: SendableJSON?) async -> ServerRequestResult)?
 
-    public init() {
+    public init(heartbeatInterval: Duration = .seconds(15)) {
+        self.heartbeatInterval = heartbeatInterval
         SubprocessIOProtection.ignoreBrokenPipeSignal()
     }
 
@@ -328,16 +331,20 @@ public actor DebugAdapterClient {
 
     private func startHeartbeat() {
         heartbeatTask?.cancel()
-        heartbeatTask = Task { [weak self] in
+        heartbeatTask = Task { [weak self, heartbeatInterval] in
             var consecutiveFailures = 0
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 15_000_000_000)
+                do { try await Task.sleep(for: heartbeatInterval) } catch { return }
                 guard let self else { return }
                 guard await self.isRunning else { return }
                 do {
                     try await self.sendHeartbeatPing()
                     consecutiveFailures = 0
+                } catch DAPError.serverError {
+                    // Other adapters can reject Harn's ping. A rejection is a reply.
+                    consecutiveFailures = 0
                 } catch {
+                    guard !Task.isCancelled else { return }
                     consecutiveFailures += 1
                     if consecutiveFailures >= 2 {
                         await self.fireUnresponsive()
@@ -481,10 +488,7 @@ public actor DebugAdapterClient {
         guard let body = response["body"] as? [String: Any],
               let bps = body["breakpoints"] as? [[String: Any]] else { return [] }
 
-        return bps.map { bp in
-            DAPBreakpoint(id: bp["id"] as? Int, verified: bp["verified"] as? Bool ?? false,
-                          line: bp["line"] as? Int, message: bp["message"] as? String)
-        }
+        return bps.map(parseBreakpoint)
     }
 
     /// Legacy adapter: existing callers that only track line+condition
@@ -515,14 +519,7 @@ public actor DebugAdapterClient {
         )
         guard let body = response["body"] as? [String: Any],
               let bps = body["breakpoints"] as? [[String: Any]] else { return [] }
-        return bps.map { bp in
-            DAPBreakpoint(
-                id: bp["id"] as? Int,
-                verified: bp["verified"] as? Bool ?? false,
-                line: bp["line"] as? Int,
-                message: bp["message"] as? String
-            )
-        }
+        return bps.map(parseBreakpoint)
     }
 
     public func continueExecution(threadId: Int) async throws {

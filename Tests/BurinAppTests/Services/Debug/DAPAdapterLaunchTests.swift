@@ -7,6 +7,7 @@
 //
 
 import AcceptanceSupport
+import SwiftUI
 import XCTest
 import LSPClient
 @testable import BurinApp
@@ -26,6 +27,124 @@ final class DAPAdapterLaunchTests: XCTestCase {
     override func tearDown() async throws {
         WorkspaceTrustStore.shared.forget(projectRoot: folder)
         try? FileManager.default.removeItem(atPath: folder)
+    }
+
+    private let eventAdapter = #"""
+    import json, signal, sys
+    if sys.argv[1] == 'hung':
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        signal.alarm(30)
+    seq = 0
+    def send(message):
+        global seq
+        seq += 1
+        payload = json.dumps(dict(message, seq=seq)).encode()
+        sys.stdout.buffer.write(('Content-Length: %d\r\n\r\n' % len(payload)).encode() + payload)
+        sys.stdout.buffer.flush()
+    while True:
+        headers = {}
+        while True:
+            line = sys.stdin.buffer.readline()
+            if not line: sys.exit(0)
+            if line == b'\r\n': break
+            key, value = line.decode().split(':', 1)
+            headers[key.lower()] = value.strip()
+        request = json.loads(sys.stdin.buffer.read(int(headers['content-length'])))
+        command = request['command']
+        body = {}
+        if command == 'setBreakpoints':
+            body['breakpoints'] = [{'id': 41, 'verified': False, 'line': 3}]
+        if command == 'harnPing':
+            with open('pings', 'a') as file: file.write('ping\n')
+            if sys.argv[1] == 'hung': continue
+        send({'type': 'response', 'request_seq': request['seq'], 'command': command,
+              'success': command != 'harnPing', 'body': body})
+        if command == 'initialize': send({'type': 'event', 'event': 'initialized'})
+        if command == 'configurationDone':
+            send({'type': 'event', 'event': 'breakpoint', 'body': {
+                'reason': 'changed', 'breakpoint': {'id': 41, 'verified': True, 'line': 7}}})
+            send({'type': 'event', 'event': 'output', 'body': {'output': 'breakpoint sent'}})
+        if command == 'disconnect': break
+    """#
+
+    private func launch(_ manager: DebugManager, behavior: String) async {
+        let config = DebugAdapterConfig(adapterPath: "/usr/bin/python3", adapterArgs: ["-u", "-c", eventAdapter, behavior], type: "test")
+        let args = DebugLaunchConfig(program: "test", args: [], cwd: folder, env: [:], stopOnEntry: false, type: "test")
+        await manager.startSession(
+            config: config, projectRoot: folder, launchArgs: args,
+            client: DebugAdapterClient(heartbeatInterval: .milliseconds(250))
+        )
+    }
+
+    func testTheAdapterMovesTheBreakpointItVerifiedLater() async throws {
+        let manager = DebugManager()
+        let path = folder + "/file.harn"
+        let disabled = DebugManager.DebugBreakpoint(line: 2, enabled: false)
+        let enabled = DebugManager.DebugBreakpoint(line: 3, condition: "x > 0")
+        manager.breakpoints[path] = [disabled, enabled]
+        await launch(manager, behavior: "responding")
+        await TestWait.until("the adapter's event", limit: 5) { manager.outputLog.contains { $0.text == "breakpoint sent" } }
+        await TestWait.until("the verified breakpoint on line 7", limit: 2) {
+            manager.breakpoints[path]?.last?.line == 7 && manager.breakpoints[path]?.last?.verified == true
+        }
+        await manager.stopSession()
+        let points = try XCTUnwrap(manager.breakpoints[path])
+        XCTAssertEqual(points.map(\.id), [disabled.id, enabled.id])
+        XCTAssertFalse(points[0].verified)
+        XCTAssertEqual(points[1].condition, "x > 0")
+    }
+
+    func testTwoUnansweredPingsOfferToEndTheSession() async throws {
+        let manager = DebugManager()
+        await launch(manager, behavior: "hung")
+        let client = try XCTUnwrap(manager.client)
+        let pid = await client.processIdentifier
+        let adapter = try XCTUnwrap(pid)
+        await TestWait.until("the adapter's launch", limit: 5) { manager.outputLog.contains { $0.text == "breakpoint sent" } }
+        let pings = URL(fileURLWithPath: folder).appendingPathComponent("pings")
+        await TestWait.until("the second ping", limit: 12) {
+            (try? String(contentsOf: pings, encoding: .utf8)) == "ping\nping\n"
+        }
+        await TestWait.until("a way to end the session", limit: 7) {
+            manager.statusMessage.contains("stopped responding")
+        }
+        XCTAssertTrue(manager.isDebugging)
+        XCTAssertTrue(manager.isUnresponsive)
+        XCTAssertEqual(manager.outputLog.filter { $0.text == DebugManager.unresponsiveMessage }.count, 1)
+        AccessibilityProbe.enable(for: self)
+        let bar = DebugBarView(
+            debugManager: manager, showSessionPane: .constant(false), isSessionPaneVisible: false,
+            onPlay: {}, onRerun: {}, canPlay: true
+        )
+        let view = NSHostingView(rootView: bar)
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: 1280, height: 32),
+            styleMask: [.borderless], backing: .buffered, defer: false
+        )
+        window.contentView = view
+        defer { window.contentView = nil }
+        view.layoutSubtreeIfNeeded()
+        XCTAssertFalse(AccessibilityProbe.elements(DebugManager.unresponsiveMessage, asValue: true, in: view).isEmpty)
+        let label = L10n.withShortcut(L10n.Debug.stop, for: .debugStop)
+        let stop = try XCTUnwrap(AccessibilityProbe.elements(label, in: view).first)
+        XCTAssertTrue(stop.accessibilityPerformPress())
+        await TestWait.until("the debugger process to end", limit: 3) {
+            !manager.isDebugging && kill(adapter, 0) != 0
+        }
+        XCTAssertFalse(manager.isDebugging)
+        XCTAssertFalse(manager.isUnresponsive)
+        XCTAssertTrue(manager.statusMessage.isEmpty)
+    }
+
+    func testAnAdapterThatRejectsHarnPingIsStillResponding() async throws {
+        let manager = DebugManager()
+        await launch(manager, behavior: "responding")
+        let pings = URL(fileURLWithPath: folder).appendingPathComponent("pings")
+        await TestWait.until("the third ping after two rejected ones", limit: 4) {
+            (try? String(contentsOf: pings, encoding: .utf8))?.split(separator: "\n").count ?? 0 >= 3
+        }
+        XCTAssertFalse(manager.isUnresponsive)
+        await manager.stopSession()
     }
 
     func testInvalidSavedPrivacyRefusesBeforeReplacingTheActiveDebugSession() async throws {
