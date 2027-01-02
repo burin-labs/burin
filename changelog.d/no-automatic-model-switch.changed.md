@@ -1,0 +1,1 @@
+- Burin no longer changes the model by itself when a run is stuck, so `--smart-model`, `--smart-provider` and `--smart-tool-format` are gone. A headless run now names the limit it stopped at and the check that still fails, and it exits with an error when a check fails after files were changed.

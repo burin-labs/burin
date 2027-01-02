@@ -90,8 +90,13 @@ public final class AgentOutputStyleStore {
         let trimmedBody = body.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedBody.isEmpty else { throw AgentOutputStyleStoreError.emptyStyle }
         let path = try pathForID(id, scope: scope, workspaceRoot: workspaceRoot)
-        try fileManager.createDirectory(at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try trimmedBody.write(to: path, atomically: true, encoding: .utf8)
+        switch scope {
+        case .project:
+            try ProjectHousekeeping.write(
+                Data(trimmedBody.utf8), to: "\(Self.folder)/\(id).md", in: normalizedURL(for: workspaceRoot).path
+            )
+        case .user: try ProjectHousekeeping.writeOwn(Data(trimmedBody.utf8), to: path.path)
+        }
         return AgentOutputStyleRecord(
             id: id,
             scope: scope,
@@ -103,8 +108,11 @@ public final class AgentOutputStyleStore {
 
     public func delete(id: String, scope: AgentOutputStyleScope, workspaceRoot: String) throws {
         let path = try pathForID(id, scope: scope, workspaceRoot: workspaceRoot)
-        if fileManager.fileExists(atPath: path.path) {
-            try fileManager.removeItem(at: path)
+        switch scope {
+        case .project:
+            try ProjectHousekeeping.removeFile("\(Self.folder)/\(id).md", in: normalizedURL(for: workspaceRoot).path)
+        case .user:
+            try ProjectHousekeeping.removeFile(path.lastPathComponent, in: path.deletingLastPathComponent().path)
         }
     }
 
@@ -120,13 +128,10 @@ public final class AgentOutputStyleStore {
 
     public func setActiveStyle(id: String, scope: AgentOutputStyleScope, workspaceRoot: String) throws {
         _ = try pathForID(id, scope: scope, workspaceRoot: workspaceRoot)
-        let roots = try styleRoots(workspaceRoot: workspaceRoot)
-        guard let projectRoot = roots[.project] else { throw AgentOutputStyleStoreError.emptyWorkspaceRoot }
-        try fileManager.createDirectory(at: projectRoot, withIntermediateDirectories: true)
-        try "\(scope.rawValue):\(id)\n".write(
-            to: projectRoot.appendingPathComponent(activeFileName),
-            atomically: true,
-            encoding: .utf8
+        try ProjectHousekeeping.write(
+            Data("\(scope.rawValue):\(id)\n".utf8),
+            to: "\(Self.folder)/\(activeFileName)",
+            in: normalizedURL(for: workspaceRoot).path
         )
     }
 
@@ -223,6 +228,8 @@ public final class AgentOutputStyleStore {
         }
         return path
     }
+
+    private static let folder = ".burin/output-styles"
 
     private func displayName(from body: String, fallback: String) -> String {
         for line in body.components(separatedBy: "\n") {

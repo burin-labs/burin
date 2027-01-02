@@ -88,6 +88,4 @@ public extension HarnProviderDataControls {
 }
 
 public extension HarnRateLimits {
-    var inputTPM: Int? { inputTpm }
-    var outputTPM: Int? { outputTpm }
 }

@@ -8,7 +8,7 @@ import { SchemaContract, schema_contract, schema_contract_check } from "std/sche
 import { validation_issue, validation_rule } from "std/schema"
 import { as_dict, as_list } from "../types/coerce"
 import { ProcessSandboxRefusal, SandboxNetworkGrants } from "../types/process-sandbox"
-import { host_folder_is_trusted } from "./folder-trust"
+import { host_folder_trusted } from "./folder-trust"
 import {
   GIT_READ_ONLY_VARIABLE,
   host_process_environment_policy,
@@ -226,8 +226,10 @@ fn process_sandbox_network(raw: dict) -> SandboxNetworkGrants? {
   if type_of(network) != "dict" || as_dict(network)?.status != "policy" {
     return nil
   }
+  const tcp_loopback = as_dict(network)?.tcp_loopback
   return {
     direct_network: as_dict(network)?.direct_network == true,
+    tcp_loopback: type_of(tcp_loopback) == "bool" ? tcp_loopback : nil,
     managed_proxy: as_dict(network)?.managed_proxy == true,
   }
 }
@@ -426,7 +428,7 @@ fn host_process_lift_git_limits(harness: ProcessHostContext, params: dict) -> di
   if inherited_settings == "" {
     return params
   }
-  return if host_folder_is_trusted(harness.env, host_process_default_cwd(harness)) {
+  return if host_folder_trusted(host_process_default_cwd(harness)) {
     without_git_read_only_limits(params, inherited_settings)
   } else {
     params

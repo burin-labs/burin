@@ -212,8 +212,7 @@ public final class ProviderRegistry: @unchecked Sendable {
         /// (`tool_support.text`); the fallback when `native` is unreliable.
         public let toolSupportsText: Bool
         /// Empirical tool-channel reliability verdict from `tool_support.parity`
-        /// (e.g. `native_unreliable`, #2952). Read by smart-escalation ranking
-        /// to avoid trusting `native` for unreliable tool-callers (#2962).
+        /// (e.g. `native_unreliable`, #2952).
         public let toolFormatReliability: String?
         /// Exact effort values accepted by the owning provider/model contract.
         public let reasoningEffortLevels: [String]
@@ -224,28 +223,8 @@ public final class ProviderRegistry: @unchecked Sendable {
             runtimeContextWindow ?? contextWindow
         }
 
-        public var observedOutputTokensPerSec: Double? {
-            performance?.outputTokensPerSec
-        }
-
         public var isDeprecated: Bool {
             deprecationStatus == "deprecated"
-        }
-
-        /// True when this model advertises a usable (non-deprecated)
-        /// fast-mode tier.
-        public var supportsFastMode: Bool { fastMode?.isAvailable ?? false }
-
-        /// Top public benchmark score (across whichever benchmark keys
-        /// are populated) — useful for sort-by-quality model pickers.
-        /// Returns nil for catalog rows with no benchmarks.
-        public var topBenchmarkScore: Double? {
-            benchmarks.values.max()
-        }
-
-        /// True when this row claims a specific workload strength.
-        public func claimsStrength(_ tag: String) -> Bool {
-            strengths.contains(tag)
         }
     }
 
@@ -464,50 +443,6 @@ public final class ProviderRegistry: @unchecked Sendable {
     /// `qc_defaults` for legacy catalogs without variants.
     public func defaultModel() async throws -> ResolvedModel? {
         try await defaultModel(for: .catalog)
-    }
-
-    /// Best Anthropic frontier model for automatic escalation: prefers
-    /// Opus > Sonnet > Haiku, and within a family prefers the highest
-    /// generation (e.g. 4.7 > 4.6 > 4). Returns a canonical model ID or
-    /// nil if the catalog has no Anthropic entries.
-    ///
-    /// Replaces the hardcoded Anthropic fallback the (now Harn-owned)
-    /// smart-escalation selector used to carry.
-    public func bestAnthropicFrontierModel() -> String? {
-        let anthropic = withStorage { storage in
-            storage.models.filter { $0.provider.lowercased() == "anthropic" }
-        }
-        guard !anthropic.isEmpty else { return nil }
-        // Score by (family rank, generation, model id for stable tiebreak).
-        struct AnthropicRank: Comparable {
-            let familyRank: Int
-            let generation: Double
-            let id: String
-            static func < (lhs: AnthropicRank, rhs: AnthropicRank) -> Bool {
-                if lhs.familyRank != rhs.familyRank { return lhs.familyRank < rhs.familyRank }
-                if lhs.generation != rhs.generation { return lhs.generation < rhs.generation }
-                return lhs.id < rhs.id
-            }
-        }
-        let scored = anthropic.map { entry -> AnthropicRank in
-            let id = entry.id
-            let familyRank: Int
-            if id.contains("opus") {
-                familyRank = 3
-            } else if id.contains("sonnet") {
-                familyRank = 2
-            } else if id.contains("haiku") {
-                familyRank = 1
-            } else {
-                familyRank = 0
-            }
-            return AnthropicRank(
-                familyRank: familyRank,
-                generation: Self.claudeGeneration(in: id) ?? 0.0,
-                id: id
-            )
-        }
-        return scored.max()?.id
     }
 
     /// Extract the numeric generation (e.g. 4.7) from a Claude model ID

@@ -10,6 +10,18 @@ let _trusted_root: {v: string}? = nil
 let _started_read_only: {v: bool}? = nil
 
 /**
+ * Whether the person trusts this folder, as the host answers now. Scripts that
+ * a run starts with ask here, because Harn refuses them a host call of their own.
+ */
+pub fn host_folder_trusted(root: string) -> bool {
+  return try {
+    host_call("session.workspace_trusted", {root: root}) == true
+  } catch {
+    false
+  }
+}
+
+/**
  * Whether `root` may instruct Burin. A host marks a runtime that started
  * without trust, and answers live for trust given since.
  */
@@ -23,15 +35,11 @@ pub fn host_folder_is_trusted(env: HarnessEnv, root: string) -> bool {
   if _trusted_root?.v == root {
     return true
   }
-  const answer = try {
-    host_call("session.workspace_trusted", {root: root}) ?? false
-  } catch {
-    false
-  }
-  if answer == true {
+  const trusted = host_folder_trusted(root)
+  if trusted {
     _trusted_root = {v: root}
   }
-  return answer == true
+  return trusted
 }
 
 /** Forget what this module remembers. A test can also state how the host started. */

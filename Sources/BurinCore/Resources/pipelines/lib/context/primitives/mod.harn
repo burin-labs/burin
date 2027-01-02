@@ -6,6 +6,5 @@
  * individual shard files; the shard layout is an implementation detail
  * that may change without touching consumers.
  */
-pub import "base-context"
 pub import "oracle-context"
 pub import "path-evidence"

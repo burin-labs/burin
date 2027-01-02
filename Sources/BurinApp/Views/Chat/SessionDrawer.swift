@@ -7,6 +7,7 @@ import SwiftUI
 
 struct SessionDrawer: View {
     @ObservedObject var chatHistory: ChatHistoryService
+    let shownChat: UUID?
 
     let onSelect: (UUID) -> Void
     let onNew: () -> Void
@@ -94,7 +95,7 @@ struct SessionDrawer: View {
     }
 
     private func sessionRow(_ conversation: SavedConversation) -> some View {
-        let isActive = chatHistory.activeConversationId == conversation.id
+        let isActive = shownChat == conversation.id
         let isHovered = hoveredRowId == conversation.id
         let isEditing = editingRowId == conversation.id
         return VStack(alignment: .leading, spacing: BurinSpacing.sm) {

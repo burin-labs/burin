@@ -101,7 +101,7 @@ enum BreakpointSupportPolicy {
     }
 
     private static func suppressionReason(displayName: String) -> String {
-        "Breakpoints aren't available in \(displayName) files because this file type is not executable."
+        String(localized: "Breakpoints aren't available in \(displayName) files because this file type is not executable.")
     }
 
     private static func loadBundledSourceExtensions() -> Set<String> {

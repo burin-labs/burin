@@ -87,10 +87,10 @@ extension EditorView {
             saveWorkspaceState()
             publishAutomationSnapshot()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .splitEditorRight)) { _ in
+        .onWindowCommand(.splitEditorRight, when: selectedFilePath != nil) { _ in
             splitState.split(direction: .horizontal)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .splitEditorDown)) { _ in
+        .onWindowCommand(.splitEditorDown, when: selectedFilePath != nil) { _ in
             splitState.split(direction: .vertical)
         }
     }
@@ -185,20 +185,6 @@ extension EditorView {
 
     private var bodyWithSavePresentation: some View {
         bodyWithSetupPresentation
-        .sheet(isPresented: $showFirstSavePrompt) {
-            FirstSavePromptView(
-                fileName: $firstSaveFileName,
-                onCancel: {
-                    cancelTabClosures()
-                    showFirstSavePrompt = false
-                    firstSaveDraftPath = nil
-                    firstSaveShouldCloseAfter = false
-                },
-                onSubmit: {
-                    Task { await completeFirstSavePrompt() }
-                }
-            )
-        }
         .sheet(isPresented: $showGitCommit) {
             GitCommitView(gitService: gitService)
         }
@@ -307,7 +293,7 @@ extension EditorView {
             if recoverableFiles.isEmpty { showRecoveryPrompt = false }
         }
         .modifier(DiffReviewSheetModifier(reviewState: conversation.reviewState))
-        .onReceive(NotificationCenter.default.publisher(for: .openAgentReview)) { _ in
+        .onWindowCommand(.openAgentReview) { _ in
             conversation.reviewState.showDiffReview = true
         }
     }

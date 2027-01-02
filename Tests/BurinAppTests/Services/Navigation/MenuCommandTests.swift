@@ -1,3 +1,4 @@
+import AcceptanceSupport
 import AppKit
 import BurinCore
 import SwiftUI
@@ -35,9 +36,82 @@ final class MenuCommandTests: XCTestCase {
         XCTAssertEqual(key("Stop", in: debug), "F5 shift")
         XCTAssertEqual(key("Toggle Breakpoint", in: debug), "F9")
 
-        let bound = (edit + go + debug).filter { !$0.key.isEmpty }.map { "\($0.key)\($0.modifiers.rawValue)" }
-        XCTAssertGreaterThan(bound.count, 20)
+        let file = try items(FileMenuItems())
+        XCTAssertEqual(file.first?.title, L10n.Menu.newWindow)
+        XCTAssertEqual(key("New File", in: file), "n command")
+
+        let bound = try allItems().filter { !$0.key.isEmpty }.map { "\($0.key)\($0.modifiers.rawValue)" }
+        XCTAssertGreaterThan(bound.count, 50)
         XCTAssertEqual(Set(bound).count, bound.count, "two items share a key")
+    }
+
+    /// A command that no view takes would stay dim for good.
+    func testItemsAreDimOnlyWhileTheirCommandCanDoNothing() throws {
+        let window = try MountedEditorWindow(files: ["a.swift": "let a = 1\n"])
+        defer { window.close() }
+        try waitUntil(.gitCommit, isEnabled: true)
+        try waitUntil(.saveFile, isEnabled: false)
+        try waitUntil(.findInFile, isEnabled: false)
+
+        window.open("a.swift")
+        NotificationCenter.default.post(name: .focusAIChat, object: nil)
+        // Nothing takes Plan Mode, and the others wait for the debugger.
+        let waiting: Set = [
+            L10n.Menu.planMode, L10n.Menu.noRecentProjects, L10n.Debug.restart,
+            "Continue", "Pause", "Step Over", "Step Into", "Step Out", "Stop"
+        ]
+        func dim() -> [String] {
+            ((try? allItems()) ?? []).filter { !$0.isEnabled && !waiting.contains($0.title) }.map(\.title)
+        }
+        TestWait.until("every other item usable", lastSeen: "dim: \(dim())") { dim().isEmpty }
+        let missing = PaletteAction.allActions.filter { !MenuCommand.isTaken($0.notification) }.map(\.id)
+        XCTAssertEqual(missing, ["quickSteer"], "the palette leaves these out; only agent mode can steer")
+
+        // Each half of a split editor can be searched, and one is enough.
+        let split = window.services.splitState
+        NotificationCenter.default.post(name: .splitEditorRight, object: nil)
+        TestWait.until("both halves") { window.textViews.count == 2 }
+        split.closePane(split.focusedPane)
+        TestWait.until("one half") { window.textViews.count == 1 }
+        window.settle(0.2)
+        try waitUntil(.findInFile, isEnabled: true)
+
+        NotificationCenter.default.post(name: .closeTab, object: nil)
+        try waitUntil(.saveFile, isEnabled: false)
+        try waitUntil(.findInFile, isEnabled: false)
+        try waitUntil(.gitCommit, isEnabled: true)
+    }
+
+    func testRunConfigurationsNeedAProject() throws {
+        let window = try MountedEditorWindow(opensProject: false)
+        defer { window.close() }
+        TestWait.until("the window takes commands") { MenuCommand.isTaken(.toggleSidebar) }
+        XCTAssertFalse(MenuCommand.isTaken(.runSelectedConfiguration))
+        XCTAssertFalse(MenuCommand.isTaken(.editRunConfigurations), "it would open an empty sheet")
+
+        window.fileSystem.openFolder(at: window.directory.path)
+        TestWait.until("both usable with a project") {
+            MenuCommand.isTaken(.runSelectedConfiguration) && MenuCommand.isTaken(.editRunConfigurations)
+        }
+    }
+
+    func testCommandsOfTheEditorAreDimInAgentMode() throws {
+        let setting = SettingsRegistry.agentModeEnabled.key
+        let before = UserDefaults.standard.object(forKey: setting)
+        defer { UserDefaults.standard.set(before, forKey: setting) }
+        let window = try MountedEditorWindow(files: ["a.swift": "let a = 1\n"])
+        defer { window.close() }
+        window.settle(1)
+        window.open("a.swift")
+        try waitUntil(.saveFile, isEnabled: true)
+
+        UserDefaults.standard.set(true, forKey: setting)
+        NotificationCenter.default.post(name: .toggleAgentMode, object: nil)
+        try waitUntil(.saveFile, isEnabled: false)
+        try waitUntil(.gitCommit, isEnabled: false)
+        try waitUntil(.openFolder, isEnabled: true)
+        // It also closes Settings and other windows.
+        try waitUntil(.closeTab, isEnabled: true)
     }
 
     func testStepItemsWaitForAPausedSession() throws {
@@ -107,7 +181,44 @@ final class MenuCommandTests: XCTestCase {
         XCTAssertFalse(window.didClose)
     }
 
+    /// The app's checkbox would bring a second checkmark, in place of the
+    /// entry's own icon.
+    func testAChosenToggleKeepsItsIconBesideTheSystemMark() throws {
+        guard #available(macOS 14.4, *) else { throw XCTSkip("NSHostingMenu needs macOS 14.4") }
+        let burinMenu = menu(toggleStyle: .burinCheckbox), systemMenu = menu(toggleStyle: .automatic)
+        let burin = burinMenu.items, system = systemMenu.items
+        XCTAssertEqual(burin.map(\.state), [.on, .off])
+        XCTAssertFalse(system.contains { $0.image == nil }, "macOS gives no icons here: \(system.map(\.image))")
+        XCTAssertEqual(
+            burin.map { $0.image?.tiffRepresentation }, system.map { $0.image?.tiffRepresentation },
+            "\(burin.map(\.image)) instead of \(system.map(\.image))"
+        )
+    }
+
+    @available(macOS 14.4, *)
+    private func menu(toggleStyle: some ToggleStyle) -> NSMenu {
+        let menu = NSHostingMenu(rootView: ForEach([true, false], id: \.self) { isOn in
+            Toggle(isOn: .constant(isOn)) { Label("Follow", systemImage: "scope") }
+        }.toggleStyle(toggleStyle))
+        menu.delegate?.menuNeedsUpdate?(menu)
+        menu.update()
+        return menu
+    }
+
     // MARK: - Reading menus
+
+    private func allItems() throws -> [Item] {
+        try items(FileMenuItems()) + items(EditMenuItems()) + items(GoMenuItems()) + items(ViewMenuItems())
+            + items(SourceControlMenuItems()) + items(AIMenuItems()) + items(RunMenuItems()) + items(DebugMenuItems())
+    }
+
+    private func waitUntil(_ command: Notification.Name, isEnabled: Bool) throws {
+        let title = try XCTUnwrap(CommandLabel.menuLabel(command))
+        XCTAssertTrue(try allItems().contains { $0.title == title }, "no item \(title)")
+        TestWait.until("\(title) \(isEnabled ? "usable" : "dim")") {
+            (try? allItems())?.first { $0.title == title }?.isEnabled == isEnabled
+        }
+    }
 
     private func items(_ content: some View) throws -> [Item] {
         guard #available(macOS 14.4, *) else { throw XCTSkip("NSHostingMenu needs macOS 14.4") }

@@ -176,9 +176,6 @@ class LSPManager: ObservableObject {
                 trackedLSPPids[serverId, default: []].insert(pid)
             }
             lspLog.info("[LSP] \(serverName) started successfully")
-            NotificationManager.shared.addNotification(
-                .success("LSP server started: \(serverName)")
-            )
             return true
         } catch {
             await client.stop()
@@ -725,7 +722,9 @@ extension LSPManager {
         let uri = "file://\(path)"
         await sendWaitingText(of: path)
         do {
-            return try await client.documentSymbolsHierarchical(uri: uri)
+            let symbols = try await client.documentSymbolsHierarchical(uri: uri)
+            guard ["ts", "tsx", "mts", "cts"].contains(ext), let text = openDocuments[path]?.content else { return symbols }
+            return symbols.namingTypeAliases(in: text)
         } catch {
             lspLog.error("[LSP] Hierarchical document symbols request failed for \(path, privacy: .private(mask: .hash)): \(error.localizedDescription)")
             return []

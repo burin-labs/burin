@@ -200,15 +200,7 @@ extension DebugManager {
                 currentFile = path
                 currentLine = topFrame.line
 
-                NotificationCenter.default.post(
-                    name: .debugNavigateToLine,
-                    object: nil,
-                    userInfo: [
-                        "filePath": path,
-                        "line": topFrame.line,
-                        "column": topFrame.column
-                    ]
-                )
+                show(topFrame, in: path)
             }
 
             await refreshScopes(frameId: topFrame.id)
@@ -217,21 +209,24 @@ extension DebugManager {
         }
     }
 
+    /// Shows where the program is, in the window it was started from. Once that
+    /// window is closed there is nowhere to show it.
+    private func show(_ frame: DAPStackFrame, in path: String) {
+        guard let window else { return }
+        NotificationCenter.default.post(
+            name: .debugNavigateToLine,
+            object: window,
+            userInfo: ["filePath": path, "line": frame.line, "column": frame.column]
+        )
+    }
+
     func selectFrame(_ frame: DAPStackFrame) async {
         selectedFrameId = frame.id
         if let source = frame.source, let path = source.path {
             currentFile = path
             currentLine = frame.line
 
-            NotificationCenter.default.post(
-                name: .debugNavigateToLine,
-                object: nil,
-                userInfo: [
-                    "filePath": path,
-                    "line": frame.line,
-                    "column": frame.column
-                ]
-            )
+            show(frame, in: path)
         }
         await refreshScopes(frameId: frame.id)
         await refreshWatches()

@@ -68,8 +68,6 @@ pub type ProjectIntakeStatus = {
   context_digest_drift_records: list<ContextDigestDriftRecord>,
   ready: bool,
   maintenance_pending_count: int,
-  maintenance_failed_count: int,
-  maintenance_permanently_failed_count: int,
   maintenance_running_lane: string,
   maintenance_documentation_drift_count: int,
 }
@@ -118,8 +116,6 @@ pub fn empty_project_intake_status() -> ProjectIntakeStatus {
     context_digest_drift_records: [],
     ready: false,
     maintenance_pending_count: 0,
-    maintenance_failed_count: 0,
-    maintenance_permanently_failed_count: 0,
     maintenance_running_lane: "",
     maintenance_documentation_drift_count: 0,
   }

@@ -1,0 +1,193 @@
+// lib/runtime/change-consent.harn
+//
+// A request that neither asks for file changes nor rules them out is asked
+// about once, before the first change, where a person can answer. Agreeing with
+// the agent's last reply ("go ahead") is an answer too, and is read by rule
+// from that reply: the words alone do not say what they agree to, so the
+// task-intent classifier cannot tell.
+const CHANGE_FILES: string = "Change files"
+
+const ONLY_ANSWER: string = "Only answer"
+
+const ALWAYS_IN_THIS_CHAT: string = "Always change files in this chat"
+
+/** Words that tell the agent to do what it just described. */
+const GO_AHEAD: list<string> = [
+  "go ahead",
+  "go for it",
+  "do it",
+  "do that",
+  "please do",
+  "proceed",
+  "make the change",
+  "make the changes",
+  "and change the files",
+  "change the files",
+  "mach das",
+  "mach es",
+  "leg los",
+  "nur zu",
+  "setz es um",
+  "adelante",
+  "hazlo",
+  "procede",
+  "vas-y",
+  "allez-y",
+  "fais-le",
+  "faites-le",
+  "procedi",
+  "fallo",
+  "vai avanti",
+  "vai em frente",
+  "pode fazer",
+  "進めて",
+  "進めてください",
+  "やってください",
+  "진행해",
+  "진행해줘",
+  "진행해주세요",
+  "그렇게 해줘",
+  "开始吧",
+  "就这么做",
+  "动手吧",
+  "сделай это",
+  "приступай",
+]
+
+/** Words that agree, and so mean something only after a question. */
+const AGREE: list<string> = [
+  "yes",
+  "yeah",
+  "yep",
+  "sure",
+  "ok",
+  "okay",
+  "sounds good",
+  "looks good",
+  "agreed",
+  "ja",
+  "klar",
+  "gerne",
+  "einverstanden",
+  "in ordnung",
+  "sí",
+  "si",
+  "claro",
+  "vale",
+  "de acuerdo",
+  "oui",
+  "daccord",
+  "bien sûr",
+  "sì",
+  "certo",
+  "va bene",
+  "sim",
+  "はい",
+  "お願いします",
+  "네",
+  "예",
+  "좋아요",
+  "好",
+  "好的",
+  "可以",
+  "是的",
+  "да",
+  "хорошо",
+]
+
+const POLITE: list<string> = ["please", "bitte", "por favor", "per favore", "пожалуйста"]
+
+fn spaced(text: string) -> string {
+  const plain = regex_replace("['’]", "", text.lower())
+  return trim(regex_replace("[\\s.,!;:…。、！，]+", " ", plain)) + " "
+}
+
+/**
+ * Whether `message` only agrees with `reply`, the agent's last words to the
+ * person. A longer message is a request of its own; an agreement missing from
+ * the lists above costs the person one question.
+ */
+pub fn agrees_with_reply(message: string, reply: string) -> bool {
+  if trim(reply) == "" {
+    return false
+  }
+  const phrases = GO_AHEAD + AGREE + POLITE
+  let rest = spaced(message)
+  let goes_ahead = false
+  let agrees = false
+  while trim(rest) != "" {
+    let phrase = ""
+    for candidate in phrases {
+      if len(candidate) > len(phrase) && rest.starts_with(candidate + " ") {
+        phrase = candidate
+      }
+    }
+    guard phrase != "" else {
+      return false
+    }
+    goes_ahead = goes_ahead || GO_AHEAD.contains(phrase)
+    agrees = agrees || AGREE.contains(phrase)
+    rest = rest.substring(len(phrase) + 1)
+  }
+  if goes_ahead {
+    return true
+  }
+  const closing = trim(reply).split("\n\n").last() ?? ""
+  return agrees && (closing.contains("?") || closing.contains("？"))
+}
+
+fn request_key(session_id: string) -> string {
+  return "burin.change_consent.request.${session_id}"
+}
+
+fn chat_key(session_id: string) -> string {
+  return "burin.change_consent.chat.${session_id}"
+}
+
+/** The text the agent last said to the person in this session. */
+fn last_reply(agent: HarnessAgent, session_id: string) -> string {
+  let reply = ""
+  for message in agent.snapshot(session_id)?.messages ?? [] {
+    const text = if type_of(message?.content) == "string" {
+      message.content
+    } else {
+      ""
+    }
+    if message?.role == "assistant" && trim(text) != "" {
+      reply = text
+    }
+  }
+  return reply
+}
+
+/** Open a request: what the person agreed to for the one before it is over. */
+pub fn begin_change_consent_turn(harness: Harness, session_id: string, message: string) -> nil {
+  const agreed = agrees_with_reply(message, last_reply(harness.agent, session_id))
+  harness.runtime.store_set(request_key(session_id), agreed ? "yes" : "")
+}
+
+/** Whether files may change for an unclear request, asking the person if they have not said. */
+pub fn person_allows_changes(harness: Harness, session_id: string) -> bool {
+  if harness.runtime.store_get(chat_key(session_id)) == "always" {
+    return true
+  }
+  const known = harness.runtime.store_get(request_key(session_id)) ?? ""
+  if known != "" {
+    return known == "yes"
+  }
+  const answer = harness.interaction.ask(
+    {
+      question: harness.fs.render_prompt("prompts/change-consent/question.harn.prompt", {}).trim(),
+      type: "approval",
+      options: [CHANGE_FILES, ONLY_ANSWER, ALWAYS_IN_THIS_CHAT],
+      multiple: false,
+    },
+  )
+  // Only the two choices that say yes do. Skipping, closing or any other text is no answer.
+  const allowed = answer == CHANGE_FILES || answer == ALWAYS_IN_THIS_CHAT
+  if answer == ALWAYS_IN_THIS_CHAT {
+    harness.runtime.store_set(chat_key(session_id), "always")
+  }
+  harness.runtime.store_set(request_key(session_id), allowed ? "yes" : "no")
+  return allowed
+}

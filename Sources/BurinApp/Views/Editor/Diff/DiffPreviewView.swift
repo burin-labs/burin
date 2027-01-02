@@ -8,6 +8,7 @@
 //  lives in DiffPreviewView+Subviews.swift.
 //
 
+import BurinCore
 import Foundation
 import SwiftUI
 
@@ -211,6 +212,8 @@ struct PendingEdit: Identifiable, Equatable {
     let oldContent: String
     let newContent: String
     let toolName: String
+    /// Whose edit it is, and so how accepting or rejecting it may write.
+    let writer: ProjectFile.Writer
     var status: PendingEditStatus = .pending
     /// Per-hunk acceptance status for inline diff review
     var hunkStatuses: [PendingHunkStatus] = []
@@ -231,12 +234,14 @@ struct PendingEdit: Identifiable, Equatable {
         oldContent: String,
         newContent: String,
         toolName: String,
+        writer: ProjectFile.Writer,
         existedBefore: Bool = true
     ) {
         self.filePath = filePath
         self.oldContent = oldContent
         self.newContent = newContent
         self.toolName = toolName
+        self.writer = writer
         self.existedBefore = existedBefore
     }
 

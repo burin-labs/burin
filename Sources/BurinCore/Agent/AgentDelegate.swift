@@ -142,6 +142,10 @@ public protocol AgentDelegate: AnyObject, Sendable {
     /// Host: prompts on stdin. IDE: shows a modal input.
     func agentDidAskQuestion(_ question: AgentQuestionRequest) async -> String?
 
+    /// Whether a person can answer `agentDidAskQuestion` now. The pipeline asks
+    /// only then; elsewhere an unclear request goes ahead without a question.
+    func agentCanAskQuestion() async -> Bool
+
     /// Rich permission request emitted by Harn's approval-policy evaluator.
     /// Hosts should render `policyDecision` metadata when present and may
     /// return rewritten args for approval edits.
@@ -270,6 +274,7 @@ public extension AgentDelegate {
     func agentDidStartExploration(_ query: String, kind: String) {}
     func agentDidFinishExploration(_ query: String, snippetCount: Int) {}
     func agentDidAskQuestion(_ question: AgentQuestionRequest) async -> String? { nil }
+    func agentCanAskQuestion() async -> Bool { false }
     func agentShouldExecuteTool(_ request: PermissionApprovalRequest) async -> AgentToolApprovalDecision {
         AgentToolApprovalDecision(approved: true)
     }

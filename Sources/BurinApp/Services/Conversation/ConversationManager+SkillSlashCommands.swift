@@ -60,17 +60,14 @@ extension ConversationManager {
                 appendSystemConversationMessage(Self.skillUsage)
                 return
             }
-            Task { @MainActor [weak self] in
-                guard let self else { return }
+            answer(from: { [self] in
                 do {
                     try await loadSkill(named: target)
-                    appendSystemConversationMessage(
-                        "Loaded skill `\(target)`. It will apply on future turns in this conversation."
-                    )
+                    return "Loaded skill `\(target)`. It will apply on future turns in this conversation."
                 } catch {
-                    appendSystemConversationMessage("skill load failed: \(error.localizedDescription)")
+                    return "skill load failed: \(error.localizedDescription)"
                 }
-            }
+            }, show: appendSystemConversationMessage)
         case "run", "create":
             appendSystemConversationMessage(
                 """
@@ -103,30 +100,21 @@ extension ConversationManager {
             let projectRoot = projectRoot
             let skillsEnabled = projectSkillsEnabled
             let skillEntries = skillCatalogEntries(for: projectRoot, includeBody: false)
-            Task { [weak self] in
-                let response = await Self.runSkillsExplainPipeline(
+            answer(from: {
+                await Self.runSkillsExplainPipeline(
                     projectRoot: projectRoot,
                     skillsEnabled: skillsEnabled,
                     skillEntries: skillEntries,
                     taskText: taskText
                 )
-                await MainActor.run {
-                    self?.appendSystemConversationMessage(response)
-                }
-            }
+            }, show: appendSystemConversationMessage)
         case "dogfood", "audit", "test":
             do {
                 let request = try Self.skillsDogfoodRequest(from: tokens)
                 let projectRoot = projectRoot
-                Task { [weak self] in
-                    let response = await Self.runSkillsDogfoodPipeline(
-                        projectRoot: projectRoot,
-                        request: request
-                    )
-                    await MainActor.run {
-                        self?.appendSystemConversationMessage(response)
-                    }
-                }
+                answer(from: {
+                    await Self.runSkillsDogfoodPipeline(projectRoot: projectRoot, request: request)
+                }, show: appendSystemConversationMessage)
             } catch {
                 appendSystemConversationMessage(error.localizedDescription)
             }

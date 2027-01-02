@@ -189,16 +189,6 @@ extension HarnHostServer {
         if let executorProvider = config.executorProvider, !executorProvider.isEmpty {
             payload["executor_provider"] = .string(executorProvider)
         }
-        if let smartModelId = config.smartModelId, !smartModelId.isEmpty {
-            payload["smart_model"] = .string(smartModelId)
-            payload["smart_reasoning_policy"] = .string("auto")
-            if let smartToolFormat = ProviderRegistry.shared.resolve(modelID: smartModelId)?.toolFormat {
-                payload["smart_tool_format"] = .string(smartToolFormat)
-            }
-        }
-        if let smartProvider = config.smartProvider, !smartProvider.isEmpty {
-            payload["smart_provider"] = .string(smartProvider)
-        }
         if let verifyCommand = config.verifyCommand, !verifyCommand.isEmpty {
             payload["verify_command"] = .string(verifyCommand)
         }
@@ -238,6 +228,13 @@ extension HarnHostServer {
         object["user_language"] = context.config
             .flatMap { ConversationLanguage.resolved(from: $0.conversationLanguage).pipelineInputValue }?
             .toACPValue()
+        return .object(object)
+    }
+
+    /// Say whether a person can answer a question here, whatever the payload says.
+    private func withQuestionSurface(_ payload: ACPValue) async -> ACPValue {
+        guard var object = payload.objectValue else { return payload }
+        object["question_ui_available"] = await .bool(delegate.agentCanAskQuestion())
         return .object(object)
     }
 
@@ -450,7 +447,6 @@ extension HarnHostServer {
             },
             "search": { params in self.handleWorkspaceSearch(params: params) },
             "validate_structured": { params in self.handleWorkspaceValidateStructured(params: params) },
-            "append_jsonl": { params in self.handleWorkspaceAppendJSONL(params: params) },
             "invalidate_caches": { params in self.handleWorkspaceInvalidateCaches(params: params) },
             "service_status": { _ in self.handleWorkspaceServiceStatus() },
             "service_stop": { _ in await self.handleWorkspaceServiceStop() },
@@ -720,7 +716,8 @@ extension HarnHostServer {
                     op: "pipeline_input",
                     params: params
                 ) ?? self.defaultRuntimePipelineInput()
-                let delivered = await self.withHostOwnedConnectedServices(self.withHostOwnedUserLanguage(payload))
+                let hosted = await self.withQuestionSurface(self.withHostOwnedUserLanguage(payload))
+                let delivered = await self.withHostOwnedConnectedServices(hosted)
                 self.recordPipelineInput(delivered)
                 return delivered
             },

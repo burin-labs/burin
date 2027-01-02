@@ -1,6 +1,7 @@
 import { LEARNED_GOTCHA_CARDS_FLAG_KEY, treatment_enabled } from "../host/feature-flags"
 import { host_project_root } from "../host/workspace"
 import { language_for_path, language_profile_for_id } from "../lang/runtime"
+import { listen_once } from "../runtime/session-listener"
 import {
   agent_event_raw_output_text,
   tool_result_carries_post_edit_diagnostics,
@@ -168,14 +169,17 @@ pub fn install_learned_card_feedback(harness: Harness, session_id: string) -> ni
   if !treatment_enabled(harness, LEARNED_GOTCHA_CARDS_FLAG_KEY) {
     return nil
   }
-  const key = state_key(session_id, "installed")
-  if harness.runtime.store_get(key) == true {
+  const added = listen_once(
+    pick(harness, ["agent", "random", "runtime"]),
+    session_id,
+    state_key(session_id, "installed"),
+    { event -> handle_tool_result(harness, session_id, event) },
+  )
+  if !added {
     return nil
   }
   const languages = detected_dispatch_ids(harness, host_project_root(harness))
   const seed = len(languages ?? []) == 1 ? to_string(languages[0]) : ""
   harness.runtime.store_set(state_key(session_id, "language"), seed)
-  harness.runtime.store_set(key, true)
-  harness.agent.subscribe(session_id, { event -> handle_tool_result(harness, session_id, event) })
   return nil
 }

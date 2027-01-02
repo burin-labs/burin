@@ -306,7 +306,8 @@ final class TestRunnerService: ObservableObject {
                     arguments: ["-c", command],
                     currentDirectory: workingDirectory,
                     environment: env,
-                    timeout: nil
+                    timeout: nil,
+                    fromProject: workingDirectory
                 ) {
                 case .success(let result):
                     continuation.resume(returning: (result.stdout + result.stderr, result.exitCode))
@@ -329,9 +330,8 @@ final class TestRunnerService: ObservableObject {
         guard let config else { return }
         let path = configPath(projectRoot: projectRoot)
         do {
-            try BurinGitignoreManager.ensureProjectBurinDirectory(projectRoot: projectRoot)
             let data = try JSONEncoder().encode(config)
-            try data.write(to: URL(fileURLWithPath: path))
+            try ProjectHousekeeping.write(data, to: ".burin/test-runner.json", in: projectRoot)
         } catch {
             testRunnerLog.error("Failed to save test runner config at \(path, privacy: .private(mask: .hash)): \(error.localizedDescription)")
         }

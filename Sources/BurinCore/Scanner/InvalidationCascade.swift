@@ -29,13 +29,10 @@ public enum InvalidationCascade {
     }
 
     private static func removeGeneratedContextDigests(projectRoot: String) {
-        guard ProjectHousekeeping.link(on: ".burin/context-digests", in: projectRoot) == nil else { return }
-        let digestsDir = (projectRoot as NSString).appendingPathComponent(".burin/context-digests")
-        guard let entries = try? FileManager.default.contentsOfDirectory(atPath: digestsDir) else {
-            return
-        }
-        for entry in entries where entry.hasSuffix(".md") || entry == ContextDigestManifest.fileName {
-            try? ProjectHousekeeping.removeFile(".burin/context-digests/\(entry)", in: projectRoot)
+        // A note of the person's own in that folder is not on the list.
+        guard let manifest = ContextDigestManifest.load(projectRoot: projectRoot) else { return }
+        for name in manifest.ownFiles + [ContextDigestManifest.fileName] {
+            try? ProjectHousekeeping.removeFile("\(ContextDigestManifest.folder)/\(name)", in: projectRoot)
         }
     }
 

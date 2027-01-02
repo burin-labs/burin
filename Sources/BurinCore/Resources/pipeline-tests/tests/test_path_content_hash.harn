@@ -1,0 +1,25 @@
+// The content hash that decides whether a stored file caption is still current.
+import { with_temp_dir } from "std/testing"
+import { repo_hud_current_path_hash } from "../../pipelines/lib/context/repo-hud/path-facts"
+
+pipeline test_binary_path_hash_tracks_file_bytes(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      const path = path_join(root, "icon.png")
+      const first_bytes = bytes_from_base64("AP8A")
+      harness.fs.write_bytes(path, first_bytes)
+      const first = repo_hud_current_path_hash(harness, path, "file")
+      assert(first == sha256(first_bytes), "binary files must hash their actual bytes")
+      const second_bytes = bytes_from_base64("AP8B")
+      harness.fs.write_bytes(path, second_bytes)
+      const second = repo_hud_current_path_hash(harness, path, "file")
+      assert(
+        second == sha256(second_bytes) && second != first,
+        "a same-size binary replacement must invalidate the path hash",
+      )
+      return nil
+    },
+  )
+  return nil
+}

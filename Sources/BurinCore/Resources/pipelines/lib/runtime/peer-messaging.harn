@@ -153,7 +153,6 @@ pub fn peer_query_intent(
     }
     harness.clock.sleep_ms(poll_interval_ms)
   }
-  return "timeout"
 }
 
 /**

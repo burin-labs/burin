@@ -104,7 +104,7 @@ struct StudioReplayPanel: View {
                 }
             }
             Spacer()
-            Button("Stop") { store.stopReplay() }
+            Button("Stop") { store.stopRun() }
                 .buttonStyle(.burinStandard)
                 .controlSize(.small)
                 .accessibilityIdentifier("studio.replay.stop")

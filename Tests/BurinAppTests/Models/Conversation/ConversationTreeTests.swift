@@ -39,25 +39,6 @@ final class ConversationTreeTests: XCTestCase {
         XCTAssertEqual(path[2].entry.text, "How are you?")
     }
 
-    // MARK: - testAddSiblingCreatesBranch
-
-    func testAddSiblingCreatesBranch() {
-        let user = makeEntry(kind: .userMessage, text: "Tell me a joke")
-        tree.append(entry: user, parentId: nil)
-
-        let assistant1 = makeEntry(kind: .assistantText, text: "Why did the chicken cross the road?")
-        let a1Id = tree.append(entry: assistant1, parentId: nil)
-
-        // Add a sibling (retry)
-        let assistant2 = makeEntry(kind: .assistantText, text: "Knock knock!")
-        tree.addSibling(entry: assistant2, siblingOf: a1Id)
-
-        // The user node should now have 2 children
-        let branchInfo = tree.branchCount(for: a1Id)
-        XCTAssertEqual(branchInfo.total, 2, "Should have 2 branches after adding sibling")
-        XCTAssertEqual(branchInfo.current, 1, "Original should be branch 1")
-    }
-
     // MARK: - testSwitchBranch
 
     func testSwitchBranch() {
@@ -65,12 +46,12 @@ final class ConversationTreeTests: XCTestCase {
         let userId = tree.append(entry: user, parentId: nil)
 
         let a1 = makeEntry(kind: .assistantText, text: "Response A")
-        let a1Id = tree.append(entry: a1, parentId: nil)
+        tree.append(entry: a1, parentId: nil)
 
         let a2 = makeEntry(kind: .assistantText, text: "Response B")
-        tree.addSibling(entry: a2, siblingOf: a1Id)
+        tree.append(entry: a2, parentId: userId)
 
-        // Active path should show the latest sibling (Response B) since addSibling sets activeChildIndex to latest
+        // Active path should show the latest sibling (Response B)
         var path = tree.activePath()
         XCTAssertEqual(path.last?.entry.text, "Response B")
 
@@ -100,33 +81,6 @@ final class ConversationTreeTests: XCTestCase {
         let path = tree.activePath()
         XCTAssertEqual(path.count, 3, "After rollback, only 3 entries should be in active path")
         XCTAssertEqual(path.last?.entry.text, "Entry 3")
-    }
-
-    // MARK: - testBuildMessageHistory
-
-    func testBuildMessageHistory() {
-        let user1 = makeEntry(kind: .userMessage, text: "What is Swift?")
-        tree.append(entry: user1, parentId: nil)
-
-        let assistant1 = makeEntry(kind: .assistantText, text: "Swift is a programming language.")
-        tree.append(entry: assistant1, parentId: nil)
-
-        let user2 = makeEntry(kind: .userMessage, text: "Tell me more")
-        tree.append(entry: user2, parentId: nil)
-
-        let history = tree.buildMessageHistory()
-        XCTAssertEqual(history.count, 3)
-
-        // First message should be user
-        XCTAssertEqual(history[0]["role"] as? String, "user")
-        XCTAssertEqual(history[0]["content"] as? String, "What is Swift?")
-
-        // Second message should be assistant
-        XCTAssertEqual(history[1]["role"] as? String, "assistant")
-
-        // Third message should be user
-        XCTAssertEqual(history[2]["role"] as? String, "user")
-        XCTAssertEqual(history[2]["content"] as? String, "Tell me more")
     }
 
     // MARK: - testClear

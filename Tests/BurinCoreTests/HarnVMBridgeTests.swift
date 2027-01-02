@@ -135,7 +135,6 @@ final class HarnHostServerTests: XCTestCase {
             "args": .array([])
         ]))
         let result = try await server.handleRequest(request)
-        XCTAssertTrue(result["workspace"]?.arrayValue?.contains(.string("append_jsonl")) ?? false)
         XCTAssertTrue(result["workspace"]?.arrayValue?.contains(.string("invalidate_caches")) ?? false)
         XCTAssertNil(result["ast"])
         XCTAssertNil(result["text"])

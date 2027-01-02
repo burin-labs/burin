@@ -136,11 +136,6 @@ pub struct ContextDigestSkill {
   candidates: list<string>
 }
 
-/** Fixed receipt for one preread-cache mutation. */
-pub struct CachedFileResult {
-  cached: bool
-}
-
 fn metadata_values_from_value(raw: unknown) -> MetadataValues {
   return as_dict(raw)
 }
@@ -212,11 +207,6 @@ pub fn host_metadata_inspect(
     return metadata_inspect_from_value({}, dir)
   }
   return metadata_inspect_from_value(value, dir)
-}
-
-/** Return an explicit empty inspection receipt when no metadata directory was selected. */
-pub fn empty_metadata_inspect_result(inspected_dir: string = "") -> MetadataInspectResult {
-  return metadata_inspect_from_value({}, inspected_dir)
 }
 
 fn metadata_inspect_from_value(raw: unknown, fallback_dir: string) -> MetadataInspectResult {
@@ -384,17 +374,6 @@ pub fn host_get_file_outline(harness: Harness, path: string) -> list<FileOutline
       ]
   }
   return outline
-}
-
-/** Cache a value in the session preread store for a path. */
-pub fn host_cache_file(path: string, value: string) -> CachedFileResult {
-  const result = try {
-    host_call("session.preread_put", {path: path, value: value})
-  }
-  if is_ok(result) {
-    return CachedFileResult {cached: true}
-  }
-  return CachedFileResult {cached: false}
 }
 
 /** Return false when generated context digests are known to lag metadata. */

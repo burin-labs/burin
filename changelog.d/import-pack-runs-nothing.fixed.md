@@ -1,0 +1,1 @@
+- Importing a Harn pack said that its steps were executed. Nothing in the pack runs on import, and the message, the command help and the Mac app now say so.

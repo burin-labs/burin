@@ -7,6 +7,7 @@ import {
   record_structural_file_view_for,
   reset_structural_working_set,
 } from "../../pipelines/lib/runtime/structural-compaction"
+import { agent_edit } from "../../pipelines/lib/tools/edit-dispatch"
 import {
   actionable_outline_symbols,
   append_batch_snapshot_to_result,
@@ -22,6 +23,7 @@ import {
   render_symbol_line,
   symbol_source_lookup_hint,
 } from "../../pipelines/lib/tools/result-format"
+import { deterministic_edit_mocks, with_edit_workspace } from "./edit_test_fixtures"
 import { feature_flag_input_mocks, with_pipeline_test_temp_dir } from "./test_fixtures"
 
 /** Counts non-overlapping occurrences of `needle` in `haystack`. */
@@ -558,6 +560,46 @@ pipeline test_render_symbol_line_golden_formats(task: any) {
     render_symbol_line(nosig, "compact_kind") == "  var count",
     "compact_kind (no sig) must fall back to the name; got: ${render_symbol_line(nosig, "compact_kind")}",
   )
+}
+
+/**
+ * A file of 61 to 100 lines over 12,000 bytes: the view after a whole-file
+ * write left out every line after the 60th and still said it showed the last 40.
+ */
+pipeline test_short_wide_file_keeps_every_line_after_a_whole_file_write(harness: Harness) {
+  const active = agent_session_init(
+    harness.agent,
+    "write a short wide file",
+    nil,
+    {session_id: "result-format-short-wide-file"},
+  )
+  const session = active.session_id ?? ""
+  reset_structural_working_set(harness.runtime, session)
+  with_edit_workspace(
+    pick(harness, ["fs", "testing"]),
+    deterministic_edit_mocks(),
+    { dir ->
+      const path = path_join(dir, "notes.txt")
+      let lines: list<string> = []
+      for number in 1..=79 {
+        lines = lines + ["note ${number}"]
+      }
+      const content = join(lines + ["x".repeat(12500)], "\n")
+      const result = to_string(
+        agent_edit(harness, {action: "create", path: path, content: content}),
+      )
+      assert(result.contains("80 lines"), "the edit tool wrote the file; got: ${result}")
+      const view = json_stringify(
+        evaluate_structural_working_set_reminders(harness, {session: {id: session}}),
+      )
+      assert(view.contains("note 60"), "the view reaches line 60; got: ${view}")
+      assert(view.contains("note 61"), "the view goes on after line 60; got: ${view}")
+      assert(view.contains("note 79"), "the view reaches the short lines at the end")
+      assert(view.contains("truncated at 9000 bytes"), "what the size limit cuts is marked as cut")
+    },
+  )
+  agent_session_finalize(harness.agent, session, "done")
+  reset_structural_working_set(harness.runtime, session)
 }
 
 pipeline test_whole_file_snapshot_refreshes_structural_file_view(harness: Harness, task: any) {

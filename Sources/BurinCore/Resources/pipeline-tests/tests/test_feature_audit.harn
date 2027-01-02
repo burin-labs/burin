@@ -21,9 +21,9 @@ import {
 
 pipeline test_expected_manifest_normalizes_truthy_sentinels() {
   const m: ExpectedFeatureManifest = normalize_expected_manifest(
-    {escalation_ladder: "armed", a: "on", b: true, c: "enabled", d: "off", e: false, f: "whatever"},
+    {armed_feature: "armed", a: "on", b: true, c: "enabled", d: "off", e: false, f: "whatever"},
   )
-  assert(m["escalation_ladder"], "`armed` must mean expected-active")
+  assert(m["armed_feature"], "`armed` must mean expected-active")
   assert(m["a"] && m["b"] && m["c"], "on/true/enabled must be expected-active")
   assert(!m["d"] && !m["e"] && !m["f"], "off/false/other must be not-expected")
 }

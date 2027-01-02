@@ -37,11 +37,9 @@ final class CompanionPrototypes {
         // Devices drop the last project's prototypes now; the scan below
         // fills in this one's.
         onChange?(current, [])
-        guard let root else { return }
-        let directory = URL(fileURLWithPath: root).appendingPathComponent(PrototypeRequest.directory)
         // The agent writes here on the first request; watching needs it now.
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let watcher = makeWatcher(directory.path)
+        guard let root, let directory = try? ProjectHousekeeping.makeFolder(PrototypeRequest.directory, in: root) else { return }
+        let watcher = makeWatcher(directory)
         watcher.onChange = { [weak self] _ in
             Task { @MainActor in self?.rescan() }
         }
@@ -95,7 +93,8 @@ final class CompanionPrototypes {
         await Task.detached {
             let directory = URL(fileURLWithPath: projectRoot).appendingPathComponent(PrototypeRequest.directory)
             let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey]
-            let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys)) ?? []
+            let isLinked = ProjectHousekeeping.link(on: PrototypeRequest.directory, in: projectRoot) != nil
+            let files = isLinked ? [] : (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys)) ?? []
             var entries: [(url: URL, modified: Date)] = files.compactMap { url in
                 guard url.pathExtension == "html",
                       let values = try? url.resourceValues(forKeys: Set(keys)),

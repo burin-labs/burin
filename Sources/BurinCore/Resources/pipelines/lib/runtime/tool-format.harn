@@ -3,7 +3,7 @@
 //
 // The active wire format ("text" / "json" / "native") decides how each
 // model-facing surface shapes itself: the edit tool SCHEMA descriptions, the
-// edit-error recovery examples, the prompt-format exemplars, and the
+// edit-error recovery examples, and the
 // assistant-prefill text-tag suppression. Before this leaf existed those seams
 // each re-derived the format with subtly different precedence — and prefill in
 // particular lacked the catalog backstop, so an empty runtime fact let a native

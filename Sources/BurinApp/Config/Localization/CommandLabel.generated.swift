@@ -76,7 +76,6 @@ enum CommandLabel {
         case "burin.toggleBlame": return String(localized: "Show or hide who changed each line")
         case "burin.toggleDiffView": return String(localized: "Show or hide the diff")
         case "burin.cycleTranscriptDensity": return String(localized: "Show more or less of the transcript")
-        case "burin.toggleDebugBar": return String(localized: "Show or hide the debug bar")
         case "burin.toggleSessionPane": return String(localized: "Show or hide agent sessions")
         case "burin.showHarnLogs": return String(localized: "Show the run log")
         case "burin.togglePerformanceOverlay": return String(localized: "Show or hide the performance overlay")
@@ -153,7 +152,6 @@ enum CommandLabel {
         case "burin.toggleBlame": return String(localized: "Toggle Git Blame")
         case "burin.toggleDiffView": return String(localized: "Toggle Diff View")
         case "burin.cycleTranscriptDensity": return String(localized: "Cycle Transcript Density")
-        case "burin.toggleDebugBar": return String(localized: "Show Debug Bar")
         case "burin.toggleSessionPane": return String(localized: "Show Agent Sessions")
         case "burin.showHarnLogs": return String(localized: "Show Output")
         case "burin.togglePerformanceOverlay": return String(localized: "Show Performance Overlay")
@@ -242,7 +240,6 @@ enum CommandLabel {
         "burin.toggleBlame",
         "burin.toggleDiffView",
         "burin.cycleTranscriptDensity",
-        "burin.toggleDebugBar",
         "burin.toggleSessionPane",
         "burin.showHarnLogs",
         "burin.togglePerformanceOverlay",
@@ -310,7 +307,6 @@ enum CommandLabel {
         "burin.toggleBlame": "burin.toggleBlame",
         "burin.toggleDiffView": "burin.toggleDiffView",
         "burin.cycleTranscriptDensity": "burin.cycleTranscriptDensity",
-        "burin.toggleDebugBar": "burin.toggleDebugBar",
         "burin.toggleSessionPane": "burin.toggleSessionPane",
         "burin.showHarnLogs": "burin.showHarnLogs",
         "burin.togglePerformanceOverlay": "burin.togglePerformanceOverlay",

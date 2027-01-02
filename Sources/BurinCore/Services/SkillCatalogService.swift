@@ -80,8 +80,6 @@ public struct SkillCatalogEntry: Sendable, Hashable, Codable {
 
 public final class SkillCatalogService: @unchecked Sendable {
 
-    public static let shared = SkillCatalogService()
-
     private let projectRoot: () -> URL
     private let userHome: () -> URL
     private let bundledRoot: () -> URL?

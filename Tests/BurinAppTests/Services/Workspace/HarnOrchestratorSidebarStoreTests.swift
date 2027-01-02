@@ -7,15 +7,7 @@ private final class TrustAnswer: @unchecked Sendable {
 }
 
 private actor MockHarnCLI {
-    enum Mode {
-        case json
-        case legacy
-        case jsonUnsupported
-    }
-
     private(set) var invocations: [[String]] = []
-    private let versionOutput: String
-    private let mode: Mode
     private let inspectOutput: String
     private let dlqOutput: String
     private let replayOutput: String
@@ -27,8 +19,6 @@ private actor MockHarnCLI {
     private let scriptOutput: String?
 
     init(
-        versionOutput: String,
-        mode: Mode,
         inspectOutput: String,
         dlqOutput: String,
         replayOutput: String,
@@ -44,8 +34,6 @@ private actor MockHarnCLI {
         sqliteOutput: String? = nil,
         scriptOutput: String? = nil
     ) {
-        self.versionOutput = versionOutput
-        self.mode = mode
         self.inspectOutput = inspectOutput
         self.dlqOutput = dlqOutput
         self.replayOutput = replayOutput
@@ -64,10 +52,6 @@ private actor MockHarnCLI {
         environment: [String: String]
     ) -> HarnSidebarCommandResult {
         invocations.append(arguments)
-
-        if arguments == ["version"] {
-            return HarnSidebarCommandResult(output: versionOutput, exitCode: 0)
-        }
 
         if arguments.first == "-readonly" {
             let output = sqliteOutput ?? "unexpected sqlite invocation"
@@ -121,22 +105,8 @@ private actor MockHarnCLI {
         for output: String,
         arguments: [String]
     ) -> HarnSidebarCommandResult {
-        switch mode {
-        case .json:
-            guard arguments.contains("--json") else {
-                return HarnSidebarCommandResult(output: "unexpected json flag state", exitCode: 1)
-            }
-        case .legacy:
-            guard !arguments.contains("--json") else {
-                return HarnSidebarCommandResult(output: "unexpected json flag state", exitCode: 1)
-            }
-        case .jsonUnsupported:
-            if arguments.contains("--json") {
-                return HarnSidebarCommandResult(
-                    output: "error: Found argument '--json' which wasn't expected",
-                    exitCode: 2
-                )
-            }
+        guard arguments.contains("--json") else {
+            return HarnSidebarCommandResult(output: "unexpected json flag state", exitCode: 1)
         }
         return HarnSidebarCommandResult(output: output, exitCode: 0)
     }
@@ -186,20 +156,17 @@ final class HarnOrchestratorSidebarStoreTests: XCTestCase {
         }
 
         let invocations = await cli.invocations
-        XCTAssertEqual(invocations.count, 6)
-        XCTAssertEqual(invocations[0], ["version"])
-        XCTAssertTrue(invocations[1].contains("--json"))
-        XCTAssertTrue(invocations[2].starts(with: ["orchestrator", "queue"]))
-        XCTAssertTrue(invocations[3].contains("--json"))
-        XCTAssertEqual(invocations[4].first, "run")
-        XCTAssertEqual(invocations[5], ["connect", "status", "--json"])
+        XCTAssertEqual(invocations.count, 5)
+        XCTAssertTrue(invocations[0].contains("--json"))
+        XCTAssertTrue(invocations[1].starts(with: ["orchestrator", "queue"]))
+        XCTAssertTrue(invocations[2].contains("--json"))
+        XCTAssertEqual(invocations[3].first, "run")
+        XCTAssertEqual(invocations[4], ["connect", "status", "--json"])
     }
 
     func testRunWaterfallLoadsOnlyPublicHarnExecutionEvidence() async throws {
         let projectRoot = try makeProjectRoot()
         let cli = MockHarnCLI(
-            versionOutput: "harn 0.10.125",
-            mode: .json,
             inspectOutput: Fixtures.jsonInspectGithubNewIssue,
             dlqOutput: Fixtures.jsonDlqGithubNewIssue,
             replayOutput: Fixtures.jsonReplayGithubNewIssue,
@@ -232,8 +199,6 @@ final class HarnOrchestratorSidebarStoreTests: XCTestCase {
 
     private func makeJSONModeCLI() -> MockHarnCLI {
         MockHarnCLI(
-            versionOutput: "harn 0.7.22",
-            mode: .json,
             inspectOutput: Fixtures.jsonInspectGithubNewIssue,
             dlqOutput: Fixtures.jsonDlqGithubNewIssue,
             replayOutput: Fixtures.jsonReplayGithubNewIssue,
@@ -367,144 +332,6 @@ final class HarnOrchestratorSidebarStoreTests: XCTestCase {
         XCTAssertNil(store.startedOrchestrator)
     }
 
-    func testOlderHarnFallsBackToLegacyTextAndWarnsDevTools() async throws {
-        let projectRoot = try makeProjectRoot()
-        let cli = MockHarnCLI(
-            versionOutput: "harn 0.7.21",
-            mode: .legacy,
-            inspectOutput: """
-            Triggers:
-            - manual-replay provider=a2a-push kind=manual.trigger state=active version=2
-
-            Connectors:
-            - a2a-push bindings=1
-
-            Snapshot:
-            - status=running
-            - bind=127.0.0.1:8787
-
-            Recent dispatches:
-            - dispatch_failed trigger=manual-replay event=evt_old attempt=2 replay_of=evt_prev
-            """,
-            dlqOutput: """
-            DLQ:
-            - dispatcher_dlq_depth=1
-            - pending_entries=1
-            - dlq_old binding=manual-replay event=evt_old error=network timeout
-            """,
-            replayOutput: """
-            Replay result:
-            - binding_id=manual-replay
-            - binding_version=2
-            - event_id=evt_replayed
-            - status=dispatched
-            - replay_of_event_id=evt_old
-            - dlq_entry_id=dlq_old
-            - error=-
-            - result={"ok":true}
-            """,
-            trustOutput: "[]"
-        )
-
-        let store = makeStore(projectRoot: projectRoot, cli: cli, isHealthy: true)
-        store.configure(projectRoot: projectRoot.path)
-
-        await store.refresh()
-        XCTAssertEqual(store.triggers.first?.id, "manual-replay")
-        XCTAssertEqual(store.runs.first?.eventId, "evt_old")
-        XCTAssertEqual(store.dlqEntries.first?.id, "dlq_old")
-
-        await store.replay(entry: try XCTUnwrap(store.dlqEntries.first))
-
-        let invocations = await cli.invocations
-        XCTAssertEqual(invocations.count, 12)
-        XCTAssertEqual(invocations[0], ["version"])
-        XCTAssertFalse(invocations[1].contains("--json"))
-        XCTAssertTrue(invocations[2].starts(with: ["orchestrator", "queue"]))
-        XCTAssertFalse(invocations[3].contains("--json"))
-        XCTAssertEqual(invocations[4].first, "run")
-        XCTAssertEqual(invocations[5], ["connect", "status", "--json"])
-        XCTAssertFalse(invocations[6].contains("--json"))
-        XCTAssertFalse(invocations[6].contains("run"))
-        XCTAssertFalse(invocations[7].contains("--json"))
-        XCTAssertTrue(invocations[8].starts(with: ["orchestrator", "queue"]))
-        XCTAssertFalse(invocations[9].contains("--json"))
-        XCTAssertEqual(invocations[10].first, "run")
-        XCTAssertEqual(invocations[11], ["connect", "status", "--json"])
-
-        XCTAssertTrue(
-            HarnLogStream.shared.entries.contains(where: {
-                $0.level == .warn && $0.message.contains("using legacy text parsing")
-            })
-        )
-        XCTAssertTrue(store.runs.contains(where: { $0.replayOfEventId == "evt_old" }))
-    }
-
-    func testUnsupportedJSONFlagFallsBackToLegacyTextAndWarnsDevTools() async throws {
-        let projectRoot = try makeProjectRoot()
-        let cli = MockHarnCLI(
-            versionOutput: "harn 0.7.22",
-            mode: .jsonUnsupported,
-            inspectOutput: """
-            Triggers:
-            - manual-replay provider=a2a-push kind=manual.trigger state=active version=2
-
-            Connectors:
-            - a2a-push bindings=1
-
-            Snapshot:
-            - status=running
-            - bind=127.0.0.1:8787
-
-            Recent dispatches:
-            - dispatch_failed trigger=manual-replay event=evt_old attempt=2 replay_of=evt_prev
-            """,
-            dlqOutput: """
-            DLQ:
-            - dispatcher_dlq_depth=1
-            - pending_entries=1
-            - dlq_old binding=manual-replay event=evt_old error=network timeout
-            """,
-            replayOutput: """
-            Replay result:
-            - binding_id=manual-replay
-            - binding_version=2
-            - event_id=evt_replayed
-            - status=dispatched
-            - replay_of_event_id=evt_old
-            - dlq_entry_id=dlq_old
-            - error=-
-            - result={"ok":true}
-            """,
-            trustOutput: "[]"
-        )
-
-        let store = makeStore(projectRoot: projectRoot, cli: cli, isHealthy: true)
-        store.configure(projectRoot: projectRoot.path)
-
-        await store.refresh()
-
-        XCTAssertEqual(store.triggers.first?.id, "manual-replay")
-        XCTAssertEqual(store.dlqEntries.first?.id, "dlq_old")
-
-        let invocations = await cli.invocations
-        XCTAssertEqual(invocations.count, 8)
-        XCTAssertEqual(invocations[0], ["version"])
-        XCTAssertTrue(invocations[1].contains("--json"))
-        XCTAssertFalse(invocations[2].contains("--json"))
-        XCTAssertTrue(invocations[3].starts(with: ["orchestrator", "queue"]))
-        XCTAssertTrue(invocations[4].contains("--json"))
-        XCTAssertFalse(invocations[5].contains("--json"))
-        XCTAssertEqual(invocations[6].first, "run")
-        XCTAssertEqual(invocations[7], ["connect", "status", "--json"])
-
-        XCTAssertTrue(
-            HarnLogStream.shared.entries.contains(where: {
-                $0.level == .warn && $0.message.contains("rejected orchestrator --json")
-            })
-        )
-    }
-
     func testRefreshDecodesFullPartialAndMissingFlowControlState() async throws {
         let projectRoot = try makeProjectRoot()
         let cli = makeFlowControlCLI()
@@ -539,8 +366,6 @@ final class HarnOrchestratorSidebarStoreTests: XCTestCase {
 
     private func makeFlowControlCLI() -> MockHarnCLI {
         MockHarnCLI(
-            versionOutput: "harn 0.7.23",
-            mode: .json,
             inspectOutput: Fixtures.jsonInspectFlowControlThreeBindings,
             dlqOutput: Fixtures.jsonDlqEmpty,
             replayOutput: Fixtures.jsonReplayFlowFull
@@ -577,22 +402,19 @@ final class HarnOrchestratorSidebarStoreTests: XCTestCase {
         XCTAssertTrue(trigger.flowControl?.usesApproximation ?? false)
 
         let invocations = await cli.invocations
-        XCTAssertEqual(invocations.count, 8)
-        XCTAssertEqual(invocations[0], ["version"])
-        XCTAssertTrue(invocations[1].starts(with: ["orchestrator", "inspect", "--json"]))
-        XCTAssertEqual(invocations[2].first, "-readonly")
-        XCTAssertEqual(invocations[3].first, "run")
-        XCTAssertTrue(invocations[4].starts(with: ["orchestrator", "queue"]))
-        XCTAssertTrue(invocations[5].starts(with: ["orchestrator", "dlq", "--json", "--list"]))
-        XCTAssertEqual(invocations[6].first, "run")
-        XCTAssertTrue(invocations[6].contains(where: { $0.contains("trust_query.harn") }))
-        XCTAssertEqual(invocations[7], ["connect", "status", "--json"])
+        XCTAssertEqual(invocations.count, 7)
+        XCTAssertTrue(invocations[0].starts(with: ["orchestrator", "inspect", "--json"]))
+        XCTAssertEqual(invocations[1].first, "-readonly")
+        XCTAssertEqual(invocations[2].first, "run")
+        XCTAssertTrue(invocations[3].starts(with: ["orchestrator", "queue"]))
+        XCTAssertTrue(invocations[4].starts(with: ["orchestrator", "dlq", "--json", "--list"]))
+        XCTAssertEqual(invocations[5].first, "run")
+        XCTAssertTrue(invocations[5].contains(where: { $0.contains("trust_query.harn") }))
+        XCTAssertEqual(invocations[6], ["connect", "status", "--json"])
     }
 
     private func makeApproximateFlowCLI() -> MockHarnCLI {
         MockHarnCLI(
-            versionOutput: "harn 0.7.23",
-            mode: .json,
             inspectOutput: Fixtures.jsonInspectFlowApprox,
             dlqOutput: Fixtures.jsonDlqEmpty,
             replayOutput: Fixtures.jsonReplayFlowApprox,

@@ -1,3 +1,4 @@
+import BurinCore
 import Foundation
 import LSPClient
 
@@ -33,13 +34,15 @@ enum ProjectFileEditor {
     }
 
     @discardableResult
-    static func change(_ path: String, _ edit: (String) throws -> String) throws -> Outcome {
+    static func change(
+        _ path: String, by writer: ProjectFile.Writer = .person(), _ edit: (String) throws -> String
+    ) throws -> Outcome {
         if let document = OpenDocuments.document(at: path) { return try document.change(edit) }
         let before = try String(contentsOfFile: path, encoding: .utf8)
         let after = try edit(before)
         guard !after.isSameText(as: before) else { return .unchanged }
         guard try String(contentsOfFile: path, encoding: .utf8).isSameText(as: before) else { throw Failure.changedMeanwhile }
-        try after.write(toFile: path, atomically: true, encoding: .utf8)
+        try ProjectFile.write(after, to: path, by: writer)
         return .saved
     }
 

@@ -9,6 +9,16 @@ impl App {
                 self.finish_session_goal_clear(session_id, result);
             }
             BackgroundUpdate::Notice(message) => self.set_notice(message),
+            BackgroundUpdate::DoctorEngineOverdue { request_id } => {
+                if self.pending_command_responses.contains_key(&request_id) {
+                    self.set_ui_notice_sticky(Some(
+                        burin_tui_util::localization::translate(
+                            "Engine: no answer after 10 seconds. Run /restart-harn.",
+                        )
+                        .to_string(),
+                    ));
+                }
+            }
             BackgroundUpdate::ConnectedServiceReady { service, message } => {
                 match burin_tui_util::connected_services::set_enabled(service.clone(), true) {
                     Ok(_) => match crate::commands::refresh_connected_services(self) {

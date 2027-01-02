@@ -70,15 +70,16 @@ public struct TemplateValidator {
 
         if let rootContents = try? fm.contentsOfDirectory(atPath: projectRoot) {
             for entry in rootContents where entry.hasPrefix(tempFilePrefix) || entry.hasPrefix(legacyTempFilePrefix) {
-                try? fm.removeItem(atPath: (projectRoot as NSString).appendingPathComponent(entry))
+                try? ProjectHousekeeping.removeFile(entry, in: projectRoot)
             }
         }
 
+        guard ProjectHousekeeping.link(on: templateCheckArtifactsSubdir, in: projectRoot) == nil else { return }
         let artifactDir = tempArtifactsDir(for: projectRoot)
         guard let artifactEnumerator = fm.enumerator(atPath: artifactDir) else { return }
         for case let entry as String in artifactEnumerator {
             if entry.hasPrefix(tempFilePrefix) || entry.hasPrefix(legacyTempFilePrefix) {
-                try? fm.removeItem(atPath: (artifactDir as NSString).appendingPathComponent(entry))
+                try? ProjectHousekeeping.removeFile("\(templateCheckArtifactsSubdir)/\(entry)", in: projectRoot)
             }
         }
     }
@@ -118,36 +119,21 @@ public struct TemplateValidator {
 
         // Write to a checked-in scratch path that is isolated from source
         // files and fast to scan; this avoids polluting project directories.
-        let targetDir: String
-        let defaultDir = Self.tempArtifactsDir(for: projectRoot)
-        if let dir = template.directory, !dir.isEmpty, dir != "." {
-            targetDir = (defaultDir as NSString).appendingPathComponent(dir)
-        } else {
-            targetDir = defaultDir
-        }
+        var targetFolder = Self.templateCheckArtifactsSubdir
+        if let dir = template.directory, !dir.isEmpty, dir != "." { targetFolder += "/" + dir }
+        let targetDir = (projectRoot as NSString).appendingPathComponent(targetFolder)
 
         let ext = extensionForLanguage(template.language)
         let tempFileName = "\(Self.tempFilePrefix)-\(UUID().uuidString).\(ext)"
         let tempFilePath = (targetDir as NSString).appendingPathComponent(tempFileName)
 
-        // Ensure directory exists and any leftover from a crashed prior run
-        // gets cleared before we write — so a stale file from the same path
-        // can't be mistaken for the current check's input.
-        try? FileManager.default.createDirectory(
-            atPath: targetDir, withIntermediateDirectories: true
-        )
-        try? FileManager.default.removeItem(atPath: tempFilePath)
-
         let renderedWithTrailingNewline = rendered.hasSuffix("\n") ? rendered : "\(rendered)\n"
-        guard (try? renderedWithTrailingNewline.write(toFile: tempFilePath, atomically: true, encoding: .utf8))
-            != nil
-        else {
+        let tempFile = "\(targetFolder)/\(tempFileName)"
+        guard (try? ProjectHousekeeping.write(Data(renderedWithTrailingNewline.utf8), to: tempFile, in: projectRoot)) != nil else {
             return ValidationResult(passed: false, error: "Failed to write temp file")
         }
 
-        defer {
-            try? FileManager.default.removeItem(atPath: tempFilePath)
-        }
+        defer { try? ProjectHousekeeping.removeFile(tempFile, in: projectRoot) }
 
         // Scope the check command to the specific directory.
         let scopedCheck = scopeFastCheck(fastCheck, directory: targetDir)

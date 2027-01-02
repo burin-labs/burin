@@ -61,6 +61,9 @@ struct NativeCodeEditorView: NSViewRepresentable {
     var onBreakpointToggle: ((Int) -> Void)?
     var onBreakpointCommand: ((Int) -> Void)?
     var onEditorAction: ((EditorAction) -> Void)?
+    /// Whether this is the editor its window last used, which takes its commands.
+    var isFocusedPane = true
+    var onFocus: (() -> Void)?
     var gutterData: GutterData
     /// Set for the pane that files open in.
     var selection: SelectedFile?
@@ -167,6 +170,8 @@ struct NativeCodeEditorView: NSViewRepresentable {
         context.coordinator.diagnostics = diagnostics
         context.coordinator.diffHighlightLines = diffHighlightLines
         context.coordinator.editorActionHandler = onEditorAction
+        context.coordinator.isFocusedPane = isFocusedPane
+        context.coordinator.onFocus = onFocus
         context.coordinator.breakpointCommandHandler = onBreakpointCommand
         context.coordinator.enableGhostText = enableGhostText
         context.coordinator.applyGutterState(GutterStateParams(
@@ -224,6 +229,8 @@ struct NativeCodeEditorView: NSViewRepresentable {
         context.coordinator.diagnostics = diagnostics
         context.coordinator.diffHighlightLines = diffHighlightLines
         context.coordinator.editorActionHandler = onEditorAction
+        context.coordinator.isFocusedPane = isFocusedPane
+        context.coordinator.onFocus = onFocus
         context.coordinator.breakpointCommandHandler = onBreakpointCommand
         context.coordinator.enableGhostText = enableGhostText
 
@@ -354,7 +361,6 @@ final class NativeEditorTextView: NSTextView {
     /// the reader away from what is on screen.
     var isSizingToViewport = false
     private var focusTransitionVersion: UInt = 0
-    private var additionalInsertionPointRects: [NSRect] = []
     private var lastAccessibilitySelectionSummary: String?
     override var isFlipped: Bool { true }
 
@@ -363,7 +369,10 @@ final class NativeEditorTextView: NSTextView {
         preserveVisibleOriginForResponderTransition {
             didChangeResponder = super.becomeFirstResponder()
         }
-        if didChangeResponder { editorCoordinator?.postCaret(hasMoved: false) }
+        if didChangeResponder {
+            editorCoordinator?.onFocus?()
+            editorCoordinator?.postCaret(hasMoved: false)
+        }
         return didChangeResponder
     }
 
@@ -506,41 +515,6 @@ final class NativeEditorTextView: NSTextView {
             pulse.color.withAlphaComponent(0.18).setFill()
             band.fill()
         }
-    }
-
-    override func drawInsertionPoint(in rect: NSRect, color: NSColor, turnedOn flag: Bool) {
-        super.drawInsertionPoint(in: rect, color: color, turnedOn: flag)
-        guard flag else {
-            for rect in additionalInsertionPointRects {
-                setNeedsDisplay(rect.insetBy(dx: -2, dy: -2))
-            }
-            additionalInsertionPointRects = []
-            return
-        }
-
-        let primary = selectedRange()
-        let extraCaretRanges = burinSelectedRanges
-            .filter { $0.length == 0 && $0 != primary }
-            .prefix(NativeEditorSelectionEngine.maximumSelectionCount)
-        guard !extraCaretRanges.isEmpty else { return }
-
-        color.setFill()
-        additionalInsertionPointRects = extraCaretRanges.compactMap { caretRange in
-            guard let caretRect = insertionPointRect(for: caretRange) else { return nil }
-            caretRect.fill()
-            return caretRect
-        }
-    }
-
-    private func insertionPointRect(for range: NSRange) -> NSRect? {
-        guard let window else { return nil }
-        var actualRange = NSRange(location: 0, length: 0)
-        let screenRect = firstRect(forCharacterRange: range, actualRange: &actualRange)
-        guard !screenRect.isEmpty else { return nil }
-        let windowRect = window.convertFromScreen(screenRect)
-        var localRect = convert(windowRect, from: nil)
-        localRect.size.width = max(1.5, localRect.size.width)
-        return localRect
     }
 
     /// Compute the full-row rect for a 1-based line number, in text-view
@@ -912,7 +886,25 @@ final class NativeEditorDocumentView: NSView {
         isPlacingText = true
         scroll()
         isPlacingText = wasPlacingText
-        if hasTextWithoutLayout { heldLine = topVisibleLine() }
+        if hasTextWithoutLayout {
+            closeGapBelowText()
+            heldLine = topVisibleLine()
+        }
+    }
+
+    /// Laying out the screen can show that the text ends higher than TextKit
+    /// guessed when it scrolled there.
+    private func closeGapBelowText() {
+        guard let clipView = scrollView?.contentView else { return }
+        placeText {
+            for _ in 0..<Self.maxCorrections {
+                layOutVisibleText()
+                let textEnd = ceil(textBottom() + textView.textContainerInset.height + 8)
+                let lowest = max(0, textEnd - clipView.bounds.height)
+                guard clipView.bounds.origin.y > lowest else { return }
+                clipView.scroll(to: NSPoint(x: clipView.bounds.origin.x, y: lowest))
+            }
+        }
     }
 
     /// Puts the held line back after something else moved the view. Returns
@@ -1198,18 +1190,31 @@ final class NativeEditorDocumentView: NSView {
     }
 
     private func measuredTextContentHeight() -> CGFloat {
-        guard let layoutManager = textView.layoutManager,
-              let textContainer = textView.textContainer
-        else {
-            return 400
-        }
+        guard let layoutManager = textView.layoutManager else { return 400 }
 
-        let nsText = textView.string as NSString
-        guard nsText.length > 0 else {
+        guard textLength > 0 else {
             let lineHeight = textView.font?.ascender.magnitude ?? 14
             return ceil(lineHeight + (textView.textContainerInset.height * 2) + 8)
         }
 
+        var contentBottom = textBottom()
+        if hasTextWithoutLayout, let coordinator = textView.editorCoordinator {
+            // TextKit's guess can be a third of the real height, which would
+            // stop scrolling there. No line outside a fold is shorter than this.
+            let rows = coordinator.foldedLineRanges.row(ofLine: coordinator.currentLineStarts.count)
+            contentBottom = max(contentBottom, CGFloat(rows) * defaultLineHeight(in: layoutManager))
+        }
+        return ceil(contentBottom + textView.textContainerInset.height + 8)
+    }
+
+    /// Where the last line ends. Without layout above it, that is a guess.
+    private func textBottom() -> CGFloat {
+        guard let layoutManager = textView.layoutManager,
+              let textContainer = textView.textContainer,
+              textLength > 0
+        else { return 0 }
+
+        let nsText = textView.string as NSString
         let tailRange = nsText.lineRange(for: NSRange(location: max(0, nsText.length - 1), length: 0))
         layoutManager.ensureLayout(forCharacterRange: tailRange)
 
@@ -1228,12 +1233,6 @@ final class NativeEditorDocumentView: NSView {
             )
             contentBottom = max(contentBottom, extraLineBottom)
         }
-        if hasTextWithoutLayout, let coordinator = textView.editorCoordinator {
-            // TextKit's guess can be a third of the real height, which would
-            // stop scrolling there. No line outside a fold is shorter than this.
-            let rows = coordinator.foldedLineRanges.row(ofLine: coordinator.currentLineStarts.count)
-            contentBottom = max(contentBottom, CGFloat(rows) * lineHeight)
-        }
-        return ceil(contentBottom + textView.textContainerInset.height + 8)
+        return contentBottom
     }
 }

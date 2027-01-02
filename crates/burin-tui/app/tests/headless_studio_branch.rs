@@ -39,14 +39,7 @@ fn native_branch_projects_the_declared_verifier_binding_before_validation() {
     )
     .unwrap();
     let config = provider.host_config(artifacts.path()).display().to_string();
-    let environment = [
-        ("HOME", home.path().display().to_string()),
-        ("GROQ_BASE_URL", format!("{}/groq/v1", provider.root())),
-        ("HARN_HOST_PROVIDERS_CONFIG", config.clone()),
-        ("HARN_PROVIDERS_CONFIG", config),
-        ("GROQ_API_KEY", "synthetic-loopback-fixture".into()),
-        ("BURIN_CACHE_DISABLE", "1".into()),
-    ];
+    let environment = environment(&provider, config, home.path(), project.path(), true);
     let recording = artifacts.path().join("recording");
     let (stdout, code) = common::run_headless_with_env(
         project.path(),
@@ -127,10 +120,241 @@ fn native_branch_projects_the_declared_verifier_binding_before_validation() {
     assert_ne!(workspace(&branch), workspace(&baseline));
     assert_eq!(branch["studio"]["branch"]["served_calls"], 0, "{branch}");
     assert!(branch["studio"]["branch"]["live_calls"].as_u64().unwrap() > 0);
+
+    // Taking the first model call from the recording must also bring back the
+    // random id drawn right after it.
+    let served_recording = artifacts.path().join("served");
+    let (stdout, code) = common::run_headless_with_env(
+        project.path(),
+        &[
+            "agent",
+            "--print-json",
+            "--trust-workspace",
+            "--branch-from",
+            recording.to_str().unwrap(),
+            "--live-after",
+            "1",
+            "--record-tape",
+            served_recording.to_str().unwrap(),
+            "--timeout",
+            common::AGENT_TEST_TIMEOUT_SECONDS,
+        ],
+        None,
+        &environment,
+    );
+    let served: Value = serde_json::from_str(&stdout).unwrap();
+    let report = &served["studio"]["branch"];
+    assert!(report.is_object(), "{served}");
+    assert!(report["divergence"].is_null(), "{served}");
+    assert_eq!(report["served_calls"], 1, "{served}");
+    assert!(report["live_calls"].as_u64().unwrap() > 0, "{served}");
+    assert_eq!(
+        random_id_after_first_call(&served_recording),
+        random_id_after_first_call(&recording)
+    );
+    assert_executed(&served, code);
     assert_eq!(
         common::file_inventory(workspace(&baseline).parent().unwrap()),
         original_storage
     );
+}
+
+fn environment(
+    provider: &reasoning_provider::Provider,
+    config: String,
+    home: &Path,
+    project: &Path,
+    trusted: bool,
+) -> Vec<(&'static str, String)> {
+    let mut environment = common::burin_home_outside(home, project, trusted).to_vec();
+    environment.extend([
+        ("GROQ_BASE_URL", format!("{}/groq/v1", provider.root())),
+        ("HARN_HOST_PROVIDERS_CONFIG", config.clone()),
+        ("HARN_PROVIDERS_CONFIG", config),
+        ("GROQ_API_KEY", "synthetic-loopback-fixture".into()),
+        ("BURIN_CACHE_DISABLE", "1".into()),
+    ]);
+    environment
+}
+
+const GUIDANCE: &str = "Give one self-contained final ";
+const EDITED_GUIDANCE: &str = "Give one EDITED-FOR-REPLAY self-contained final ";
+
+fn tape(recording: &Path) -> Vec<Value> {
+    std::fs::read_to_string(recording.join("run.tape"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+/// The `--prompt-edits` file the app writes for one edited passage of the
+/// agent's own prompt, found in the recording as the app finds it.
+fn guidance_edit(recording: &Path) -> Value {
+    let records = tape(recording);
+    let render = records
+        .iter()
+        .map(|record| &record["kind"])
+        .find(|kind| {
+            kind["kind"] == "prompt_render"
+                && kind["template_uri"]
+                    .as_str()
+                    .is_some_and(|uri| uri.ends_with("completion-guidance.harn.prompt"))
+        })
+        .expect("the recording names the agent's guidance prompt");
+    let spans = match render["spans"]["text"].as_str() {
+        Some(text) => text.to_owned(),
+        None => {
+            let name = render["spans"]["content_hash"].as_str().unwrap();
+            std::fs::read_to_string(recording.join("run.tape.cas").join(name)).unwrap()
+        }
+    };
+    let spans: Value = serde_json::from_str(&spans).unwrap();
+    let span = &spans[0];
+    assert_eq!(span["output_end"], GUIDANCE.len(), "{span}");
+    serde_json::json!([{
+        "template_uri": span["template_uri"],
+        "template_revision": span["template_revision"],
+        "line": span["template_line"],
+        "column": span["template_col"],
+        "original": GUIDANCE,
+        "replacement": EDITED_GUIDANCE,
+        "activation": "origin",
+    }])
+}
+
+/// Record a run and replay it with one edited passage, started as the Mac app
+/// starts both: the app passes `--trust-workspace` when the project is trusted
+/// at that moment.
+fn replay_with_an_edit(trusted_then: bool, trusted_now: bool) {
+    let _environment =
+        reasoning_provider::isolate_provider_environment(&common::bundled_pipelines_dir());
+    let provider = reasoning_provider::Provider::start(false);
+    let project = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let artifacts = tempfile::tempdir().unwrap();
+    std::fs::write(project.path().join("README.md"), "A made-up project.\n").unwrap();
+    common::init_seed_repo(project.path());
+    let config = provider.host_config(artifacts.path()).display().to_string();
+    let run = |trusted: bool, arguments: &[&str]| -> Value {
+        let environment = environment(
+            &provider,
+            config.clone(),
+            home.path(),
+            project.path(),
+            trusted,
+        );
+        let mut all = vec!["--print-json"];
+        all.extend(trusted.then_some("--trust-workspace"));
+        all.extend(["agent", "--timeout", common::AGENT_TEST_TIMEOUT_SECONDS]);
+        all.extend(arguments);
+        let (stdout, _) = common::run_headless_with_env(project.path(), &all, None, &environment);
+        serde_json::from_str(&stdout).unwrap_or_else(|error| panic!("{error}: {stdout}"))
+    };
+    let commands_after_first_call = |recording: &Path| {
+        tape(recording)
+            .iter()
+            .filter(|record| {
+                record["kind"]["tool"] == "process:hostlib_tools_run_command"
+                    && record["kind"]["after_calls"] == 1
+            })
+            .count()
+    };
+
+    let recording = artifacts.path().join("recording");
+    let baseline = run(
+        trusted_then,
+        &[
+            "--model",
+            "groq/openai/gpt-oss-120b",
+            "--no-web",
+            "--record-tape",
+            recording.to_str().unwrap(),
+            "--task",
+            "What does the README say? Answer in one line.",
+        ],
+    );
+    assert!(
+        commands_after_first_call(&recording) > 0,
+        "the replay must have a recorded command to match: {baseline}"
+    );
+    let edits = artifacts.path().join("edits.json");
+    std::fs::write(&edits, guidance_edit(&recording).to_string()).unwrap();
+    let recorded_requests = provider.requests().len();
+
+    let replay = artifacts.path().join("replay");
+    let report = run(
+        trusted_now,
+        &[
+            "--branch-from",
+            recording.to_str().unwrap(),
+            "--prompt-edits",
+            edits.to_str().unwrap(),
+            "--record-tape",
+            replay.to_str().unwrap(),
+        ],
+    );
+    let studio = &report["studio"];
+    if trusted_then && !trusted_now {
+        // The limits are back, so a command may no longer match. Then it says why.
+        if !studio["branch"]["divergence"].is_null() {
+            let message = studio["replay_refusal"]["message"].as_str().unwrap();
+            assert!(message.contains("isn't now"), "{studio}");
+        }
+    } else {
+        assert!(studio["branch"]["divergence"].is_null(), "{studio}");
+        assert!(studio["replay_refusal"].is_null(), "{studio}");
+        assert_eq!(studio["branch"]["served_calls"], 1, "{studio}");
+        assert!(studio["branch"]["served_tool_calls"].as_u64().unwrap() > 0);
+        let requests = provider.requests();
+        let (recorded, live) = requests.split_at(recorded_requests);
+        let edited = |request: &Value| request.to_string().contains(EDITED_GUIDANCE);
+        assert!(!recorded.iter().any(edited));
+        assert!(
+            live.iter().any(edited),
+            "no model request carried the edited text: {studio}"
+        );
+    }
+
+    // Both copies follow the Burin home that is set.
+    let seeds = home.path().join("burin-home/studio/seeds");
+    let seeds = seeds.canonicalize().unwrap();
+    for run in [&baseline, &report] {
+        assert!(workspace(run).starts_with(&seeds), "{run}");
+    }
+    assert!(!home.path().join(".burin/studio").exists());
+}
+
+#[test]
+fn a_trusted_project_replays_with_an_edited_prompt() {
+    replay_with_an_edit(true, true);
+}
+
+#[test]
+fn an_untrusted_project_replays_with_an_edited_prompt() {
+    replay_with_an_edit(false, false);
+}
+
+#[test]
+fn a_replay_after_trust_was_taken_away_goes_through_or_says_why() {
+    replay_with_an_edit(true, false);
+}
+
+fn random_id_after_first_call(recording: &Path) -> String {
+    std::fs::read_to_string(recording.join("run.tape"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|record| {
+            record["kind"]["after_calls"] == 1
+                && record["kind"]["key"]
+                    .as_str()
+                    .is_some_and(|key| key.starts_with("Random.uuid:"))
+        })
+        .expect("the run reads a random id after its first model call")["kind"]["value"]["text"]
+        .as_str()
+        .unwrap()
+        .to_owned()
 }
 
 fn json(path: &Path) -> Value {
@@ -336,14 +560,7 @@ fn native_branches_keep_foreground_results_in_distinct_workspaces() {
         .host_config(artifacts.path())
         .to_string_lossy()
         .into_owned();
-    let environment = [
-        ("HOME", home.path().to_string_lossy().into_owned()),
-        ("GROQ_BASE_URL", format!("{}/groq/v1", provider.root())),
-        ("HARN_HOST_PROVIDERS_CONFIG", config.clone()),
-        ("HARN_PROVIDERS_CONFIG", config),
-        ("GROQ_API_KEY", "synthetic-loopback-fixture".into()),
-        ("BURIN_CACHE_DISABLE", "1".into()),
-    ];
+    let environment = environment(&provider, config, home.path(), project.path(), true);
     let recording = artifacts.path().join("recording");
     let (stdout, code) = common::run_headless_with_env(
         project.path(),
