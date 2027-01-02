@@ -665,12 +665,6 @@ pub fn completion_receipt_terminal_cause(
   if reason == "timeout" || reason == "timed_out" || reason == "agent_timeout" {
     return "timeout"
   }
-  if reason == "budget_exhausted"
-    || reason == "veto_budget_exhausted"
-    || reason == "max_iterations"
-    || reason == "max_iterations_exhausted" {
-    return "budget_exhausted_stop"
-  }
   if reason == "hard_stop" || reason == "thrash_hard_stop" {
     return "hard_stop"
   }
@@ -683,7 +677,6 @@ pub fn completion_receipt_terminal_cause(
   if contains(completion_check_unmeasured_stop_reasons(), reason) {
     return nil
   }
-  // Harn's reason names the limit, such as `llm_tokens`. The kind covers them all.
   if kind == "policy_budget" {
     return "budget_exhausted_stop"
   }
