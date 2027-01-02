@@ -8,6 +8,22 @@
 "The code in %@ changed while Burin was working. Nothing was replaced." = "Der Code in %@ hat sich geändert, während Burin gearbeitet hat. Es wurde nichts ersetzt.";
 "A server it started in the background may still be running." = "Ein im Hintergrund gestarteter Server läuft möglicherweise noch.";
 "Code intelligence is off until you trust it." = "Code-Unterstützung ist aus, bis du ihm vertraust.";
+"local agent server" = "den lokalen Agent-Server";
+"Using the token from %@. It is not saved." = "Token aus %1$@ wird verwendet. Es wird nicht gespeichert.";
+"Burin could not check for a saved token. Nothing was changed." = "Burin konnte nicht prüfen, ob ein Token gespeichert ist. Nichts wurde geändert.";
+"Remove saved token" = "Gespeichertes Token entfernen";
+"Replace your saved %@ key?" = "Gespeicherten Schlüssel für %1$@ ersetzen?";
+"Burin could not check for a saved %@ key. Save this one anyway?" = "Burin konnte nicht prüfen, ob ein Schlüssel für %1$@ gespeichert ist. Diesen trotzdem speichern?";
+"A replaced key cannot be recovered from Burin." = "Ein ersetzter Schlüssel kann aus Burin nicht wiederhergestellt werden.";
+"Replace key" = "Schlüssel ersetzen";
+"Keep saved key" = "Gespeicherten behalten";
+"Resolve the open conflicts before you accept." = "Löse zuerst die offenen Konflikte, um anzunehmen.";
+"Fix the blocked checks before you accept." = "Behebe zuerst die blockierten Prüfungen, um anzunehmen.";
+"A required test failed. Fix it before you accept." = "Ein erforderlicher Test ist fehlgeschlagen. Behebe ihn, um anzunehmen.";
+"Edits: %lld" = "Bearbeitungen: %1$lld";
+"Cancel stops this task at its next safe point." = "„Abbrechen“ stoppt diese Aufgabe am nächsten sicheren Punkt.";
+"Continue gives this task another instruction. Retask starts a new task that knows what this one did." = "„Fortfahren“ gibt dieser Aufgabe eine weitere Anweisung. „Neu zuweisen“ startet eine neue Aufgabe, die weiß, was diese getan hat.";
+"Waiting for your answer" = "Wartet auf deine Antwort";
 "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "Agentenfragen, Genehmigungen sowie abgeschlossene, fehlgeschlagene oder verpasste Workflow-Sitzungen werden hier angezeigt.";
 "Back to Workflows" = "Zurück zu Workflows";
 "Burin could not save your key. Try again." = "Burin konnte Ihren Schlüssel nicht speichern. Versuchen Sie es erneut.";
@@ -176,7 +192,7 @@
 "%lldh ago" = "vor %1$lldh";
 "%lldm ago" = "vor %1$lldm";
 "%lldms" = "%1$lld ms";
-"%lldpt" = "%1$lld pt";
+"%@ pt" = "%1$@ pt";
 "%lld→%lld" = "%1$lld→%2$lld";
 "(%@)" = "(%1$@)";
 "(%lld)" = "(%1$lld)";
@@ -367,7 +383,7 @@
 "Agent sessions" = "Agenten-Sitzungen";
 "Agent timeline" = "Agenten-Zeitachse";
 "Agent tokens" = "Agenten-Tokens";
-"Agent transcript" = "Agenten-Transkript";
+"Chat text" = "Chattext";
 "Agent-first mode" = "Agentenorientierter Modus";
 "Agents will populate this timeline as they make autonomy decisions." = "Agenten füllen diese Zeitleiste, während sie Autonomieentscheidungen treffen.";
 "All" = "Alle";
@@ -473,8 +489,6 @@
 "Assistive commands" = "Assistive Befehle";
 "Atom A" = "Atom A";
 "Atom B" = "Atom B";
-"Atoms / Conflicts / Invariants / Tests" = "Atome / Konflikte / Invarianten / Tests";
-"Atoms: %lld" = "Atome: %1$lld";
 "Attach an image or mention a file" = "Ein Bild anhängen oder eine Datei erwähnen";
 "Attach session to conversation" = "Sitzung an die Unterhaltung anhängen";
 "Attach to Local Agent Server" = "Mit dem lokalen Agent-Server verbinden";
@@ -537,7 +551,6 @@
 "Blocked events" = "Blockierte Ereignisse";
 "Blocked label" = "Blockiertes Label";
 "Blocked safety" = "Blockierte Sicherheit";
-"Blocking invariants must be resolved before this slice can be accepted." = "Blockierende Invarianten müssen behoben werden, bevor dieser Abschnitt akzeptiert werden kann.";
 "Blocking: %@" = "Blockierend: %1$@";
 "Body" = "Inhalt";
 "Both" = "Beides";
@@ -1334,7 +1347,7 @@
 "Follow" = "Folgen";
 "Follow editor" = "Editor folgen";
 "Font" = "Schriftart";
-"Font scaling" = "Schriftgrößenanpassung";
+"Text sizes" = "Textgrößen";
 "Force push" = "Erzwingen eines Pushs";
 "Forever" = "Für immer";
 "Forget" = "Vergessen";
@@ -1847,7 +1860,6 @@
 "No activity yet" = "Noch keine Aktivität";
 "No agent sessions yet" = "Noch keine Agentensitzungen";
 "No agent-authored workflow proposals waiting for review." = "Keine vom Agenten verfassten Workflow-Vorschläge warten auf Prüfung.";
-"No approval blockers or dead-lettered events." = "Keine Genehmigungsblocker oder in die Dead-Letter-Queue verschobene Ereignisse.";
 "No artifacts recorded for this delegated task." = "Für diese delegierte Aufgabe wurden keine Artefakte erfasst.";
 "No auto-learned preferences saved yet." = "Noch keine automatisch erlernten Präferenzen gespeichert.";
 "No automated install recipe for this OS. Install manually:" = "Kein automatisiertes Installationsrezept für dieses Betriebssystem. Manuell installieren:";
@@ -1913,7 +1925,6 @@
 "No matching skills" = "Keine passenden Fähigkeiten";
 "No messages yet" = "Noch keine Nachrichten";
 "No microphone input format is available." = "Kein Mikrofoneingabeformat verfügbar.";
-"No missed trigger envelopes waiting for catchup." = "Keine verpassten Trigger-Envelopes warten auf Nachholung.";
 "No models match that search." = "Keine Modelle entsprechen dieser Suche.";
 "No notifications" = "Keine Benachrichtigungen";
 "No orchestrator activity recorded for this event yet." = "Für dieses Ereignis wurde bisher keine Aktivität des Orchestrators aufgezeichnet.";
@@ -1939,7 +1950,6 @@
 "No recorded retry attempts." = "Keine protokollierten Wiederholungsversuche.";
 "No recorded runs" = "Keine protokollierten Läufe";
 "No references found" = "Keine Referenzen gefunden";
-"No registered local triggers." = "Keine registrierten lokalen Trigger.";
 "No remembered rules at this layer yet." = "Auf dieser Ebene sind noch keine Regeln gespeichert.";
 "No repair workers dispatched for this repo this sweep." = "Keine Reparatur-Worker für dieses Repo in diesem Durchlauf ausgelöst.";
 "No resolved skills found for this workspace." = "Für diesen Workspace wurden keine aufgelösten Skills gefunden.";
@@ -1974,7 +1984,6 @@
 "No variables" = "Keine Variablen";
 "No variables in this conversation" = "Keine Variablen in dieser Konversation";
 "No widget runtimes" = "Keine Widget-Runtimes";
-"No worker queues have pending local jobs." = "Keine Worker-Queues haben ausstehende lokale Jobs.";
 "No workflow notifications" = "Keine Workflow-Benachrichtigungen";
 "No workspace file changes" = "Keine Workspace-Dateiänderungen";
 "No workspace is open — cannot export the fixture." = "Kein Arbeitsbereich ist geöffnet — der Export des Fixtures ist nicht möglich.";
@@ -2172,7 +2181,6 @@
 "Optional — recorded when produced." = "Optional — aufgezeichnet, wenn erzeugt.";
 "Options" = "Optionen";
 "Orchestrator API key" = "Orchestrator-API-Schlüssel";
-"Orchestrator running on %@" = "Orchestrator läuft auf %1$@";
 "Original task" = "Ursprüngliche Aufgabe";
 "Other" = "Andere";
 "Out" = "Aus";
@@ -2254,7 +2262,6 @@
 "Persona packages are discovered locally. Reload to fetch them from disk." = "Persona-Pakete werden lokal entdeckt. Neu laden, um sie von der Festplatte abzurufen.";
 "Persona-to-persona and persona-to-human handoffs will appear here." = "Übergaben von Persona zu Persona und von Persona zu Mensch werden hier angezeigt.";
 "Personas" = "Personas";
-"Phase 0 — review Ship Captain proposals" = "Phase 0 — Ship-Captain-Vorschläge prüfen";
 "Picked from smaller readable files so your first glance is useful." = "Aus kleineren lesbaren Dateien ausgewählt, damit dein erster Blick nützlich ist.";
 "Pin tab" = "Tab anheften";
 "Pinned" = "Angeheftet";
@@ -2556,7 +2563,9 @@
 "Reset all-time" = "Gesamthistorie zurücksetzen";
 "Reset all-time stats?" = "Gesamtstatistiken zurücksetzen?";
 "Reset everything" = "Alles zurücksetzen";
-"Reset font scaling" = "Schriftskalierung zurücksetzen";
+"Reset text sizes" = "Textgrößen zurücksetzen";
+"Editor text" = "Editortext";
+"Editor and chat text sizes are relative to the whole app." = "Die Textgrößen von Editor und Chat gelten relativ zur gesamten App.";
 "Reset parse-time samples" = "Parsezeit-Beispiele zurücksetzen";
 "Reset session" = "Sitzung zurücksetzen";
 "Reset session stats?" = "Sitzungsstatistiken zurücksetzen?";
@@ -2573,7 +2582,6 @@
 "Resolve this conflict by keeping both versions" = "Diesen Konflikt lösen, indem beide Versionen beibehalten werden";
 "Resolve this conflict using the current branch version" = "Diesen Konflikt mit der aktuellen Branch-Version lösen";
 "Resolve this conflict using the incoming branch version" = "Diesen Konflikt mit der eingehenden Branch-Version lösen";
-"Resolve typed Flow conflicts before accepting this slice." = "Beheben Sie typisierte Flow-Konflikte, bevor Sie diesen Ausschnitt übernehmen.";
 "Resolved" = "Gelöst";
 "Resolved manifest secret environment variables: %lld." = "Aufgelöste Manifest-Secret-Umgebungsvariablen: %1$lld.";
 "Resolved: %@" = "Gelöst: %1$@";
@@ -2712,7 +2720,6 @@
 "Running..." = "Wird ausgeführt...";
 "Running…" = "Wird ausgeführt…";
 "Runs" = "Ausführungen";
-"Runs appear after a trigger dispatches." = "Runs erscheinen, nachdem ein Trigger ausgelöst wurde.";
 "Runs everything automatically. No confirmations. Fastest mode — trust the agent fully." = "Führt alles automatisch aus. Keine Bestätigungen. Schnellster Modus — vertraue dem Agenten vollständig.";
 "Runs on %@, not on this Mac." = "Läuft auf %1$@, nicht auf diesem Mac.";
 "Runs on the local %@ provider." = "Läuft auf dem lokalen %1$@-Anbieter.";
@@ -2959,7 +2966,6 @@
 "Skip setup" = "Einrichtung überspringen";
 "Skip the next match" = "Die nächste Übereinstimmung überspringen";
 "Skipped" = "Übersprungen";
-"Slice review" = "Slice-Überprüfung";
 "Slices" = "Schnitte";
 "Slowest step" = "Langsamster Schritt";
 "Snapshot" = "Schnappschuss";
@@ -3328,7 +3334,7 @@
 "Type to search symbols" = "Symbole suchen";
 "Type:" = "Typ:";
 "Typed atom conflict" = "Konflikt mit typisierten Atomen";
-"UI chrome" = "UI-Chrome";
+"Whole app" = "Gesamte App";
 "UI font:" = "UI-Schriftart:";
 "URL" = "URL";
 "URL is required" = "URL ist erforderlich";
@@ -3338,7 +3344,6 @@
 "Unassigned" = "Nicht zugewiesen";
 "Unavailable" = "Nicht verfügbar";
 "Unavailable for %@" = "Für %1$@ nicht verfügbar";
-"Unavailable for this worker's current status" = "Für den aktuellen Status dieses Workers nicht verfügbar";
 "Under review" = "In Überprüfung";
 "Understand this project" = "Dieses Projekt verstehen";
 "Undo" = "Rückgängig";

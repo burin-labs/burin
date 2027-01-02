@@ -28,22 +28,20 @@ struct WorkflowCenterSidebarView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
 
-            WorkflowProposalSidebarView(store: proposalStore)
+            if !proposalStore.proposals.isEmpty || proposalStore.lastError != nil {
+                WorkflowProposalSidebarView(store: proposalStore)
+            }
 
-            workflowSection(title: String(localized: "Scheduled Workflows")) {
-                if store.triggers.isEmpty {
-                    workflowEmptyText(String(localized: "No registered local triggers."))
-                } else {
+            if !store.triggers.isEmpty {
+                workflowSection(title: String(localized: "Scheduled Workflows")) {
                     ForEach(store.triggers) { trigger in
                         WorkflowTriggerCard(trigger: trigger)
                     }
                 }
             }
 
-            workflowSection(title: String(localized: "Running and Recent")) {
-                if store.runs.isEmpty {
-                    workflowEmptyText(String(localized: "Runs appear after a trigger dispatches."))
-                } else {
+            if !store.runs.isEmpty {
+                workflowSection(title: String(localized: "Running and Recent")) {
                     ForEach(store.runs.prefix(8)) { run in
                         WorkflowRunCard(run: run) {
                             Task { await store.replay(run: run) }
@@ -52,24 +50,27 @@ struct WorkflowCenterSidebarView: View {
                 }
             }
 
-            workflowSection(title: String(localized: "Blocked")) {
-                if store.dlqEntries.isEmpty && store.hitlRequests.isEmpty && store.handoffRequests.isEmpty {
-                    workflowEmptyText(String(localized: "No approval blockers or dead-lettered events."))
-                } else {
-                    ForEach(store.handoffRequests) { request in
-                        WorkflowBlockedCard(
+            if store.waitingRequestCount > 0 {
+                workflowSection(title: String(localized: "Waiting for your answer")) {
+                    ForEach(store.handoffRequests.filter(\.status.isOpen)) { request in
+                        WorkflowWaitingCard(
                             title: request.task.isEmpty ? request.title : request.task,
                             subtitle: request.title,
                             detail: request.id
                         )
                     }
                     ForEach(store.hitlRequests) { request in
-                        WorkflowBlockedCard(
+                        WorkflowWaitingCard(
                             title: request.title,
                             subtitle: request.agentLabel,
                             detail: request.requestID
                         )
                     }
+                }
+            }
+
+            if !store.dlqEntries.isEmpty {
+                workflowSection(title: ProjectSidebarTab.dlq.title) {
                     ForEach(store.dlqEntries) { entry in
                         WorkflowDlqCard(entry: entry) {
                             Task { await store.replay(entry: entry) }
@@ -80,10 +81,8 @@ struct WorkflowCenterSidebarView: View {
                 }
             }
 
-            workflowSection(title: String(localized: "Catchup")) {
-                if store.strandedEnvelopes.isEmpty {
-                    workflowEmptyText(String(localized: "No missed trigger envelopes waiting for catchup."))
-                } else {
+            if !store.strandedEnvelopes.isEmpty {
+                workflowSection(title: String(localized: "Catchup")) {
                     Button("Catch up missed triggers") {
                         Task { await store.catchUpStrandedEnvelopes() }
                     }
@@ -96,10 +95,8 @@ struct WorkflowCenterSidebarView: View {
                 }
             }
 
-            workflowSection(title: String(localized: "Worker Queues")) {
-                if store.workerQueues.isEmpty {
-                    workflowEmptyText(String(localized: "No worker queues have pending local jobs."))
-                } else {
+            if !store.workerQueues.isEmpty {
+                workflowSection(title: String(localized: "Worker Queues")) {
                     ForEach(store.workerQueues) { queue in
                         WorkflowQueueCard(queue: queue)
                     }
@@ -109,24 +106,24 @@ struct WorkflowCenterSidebarView: View {
         .padding()
     }
 
+    /// Only the counts that say something. The page links carry the failed work.
+    @ViewBuilder
     private var summaryGrid: some View {
-        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
-            workflowSummaryTile(label: String(localized: "Scheduled"), value: "\(store.triggers.count)")
-            workflowSummaryTile(label: String(localized: "Running"), value: "\(runningCount)")
-            workflowSummaryTile(label: String(localized: "Blocked"), value: "\(blockedCount)")
-            workflowSummaryTile(label: String(localized: "Catchup"), value: "\(store.strandedEnvelopes.count)")
+        let counts = [
+            (String(localized: "Scheduled"), store.triggers.count),
+            (String(localized: "Running"), runningCount),
+            (String(localized: "Waiting for your answer"), store.waitingRequestCount),
+            (String(localized: "Catchup"), store.strandedEnvelopes.count)
+        ].filter { $0.1 > 0 }
+        if !counts.isEmpty {
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                ForEach(counts, id: \.0) { workflowSummaryTile(label: $0.0, value: "\($0.1)") }
+            }
         }
     }
 
     private var runningCount: Int {
         store.triggers.reduce(0) { $0 + $1.inFlight }
-    }
-
-    private var blockedCount: Int {
-        store.dlqEntries.count
-            + store.hitlRequests.count
-            + store.pendingHandoffCount
-            + store.strandedEnvelopes.count
     }
 
     private func workflowSummaryTile(label: String, value: String) -> some View {
@@ -152,16 +149,6 @@ struct WorkflowCenterSidebarView: View {
                 .font(.burin(BurinFontSize.body, weight: .semibold))
             content()
         }
-    }
-
-    private func workflowEmptyText(_ text: String) -> some View {
-        Text(text)
-            .font(.burin(BurinFontSize.body))
-            .foregroundColor(.secondary)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(10)
-            .background(BurinColors.surfaceSubtle)
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 }
 
@@ -233,7 +220,7 @@ private struct WorkflowDlqCard: View {
                 Text(entry.triggerId)
                     .font(.burin(BurinFontSize.body, weight: .medium))
                 Spacer()
-                workflowStatusPill("DLQ")
+                workflowStatusPill("failed")
             }
             Text(entry.error)
                 .font(.burin(BurinFontSize.micro))
@@ -254,7 +241,7 @@ private struct WorkflowDlqCard: View {
     }
 }
 
-private struct WorkflowBlockedCard: View {
+private struct WorkflowWaitingCard: View {
     let title: String
     let subtitle: String
     let detail: String
@@ -265,7 +252,7 @@ private struct WorkflowBlockedCard: View {
                 Text(title)
                     .font(.burin(BurinFontSize.body, weight: .medium))
                 Spacer()
-                workflowStatusPill("blocked")
+                workflowStatusPill("waiting")
             }
             Text(subtitle)
                 .font(.burin(BurinFontSize.micro))
@@ -342,7 +329,7 @@ private func workflowStatusColor(_ status: String) -> Color {
         return BurinColors.accent
     case "succeeded", "success", "completed":
         return .green
-    case "blocked", "catchup", "dlq":
+    case "waiting", "blocked", "catchup":
         return .orange
     case "failed", "error", "cancelled", "canceled":
         return .red

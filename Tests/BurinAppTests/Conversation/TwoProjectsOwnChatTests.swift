@@ -107,7 +107,7 @@ extension TwoProjectsTests {
 
     /// The tabs with a fill behind their title, in a picture of the pane.
     private func tabsDrawnActive(of titles: [String], in pane: Pane) throws -> [String] {
-        AccessibilityProbe.enable()
+        AccessibilityProbe.enable(for: self)
         let view = try XCTUnwrap(pane.window.contentView)
         let image = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
         view.cacheDisplay(in: view.bounds, to: image)

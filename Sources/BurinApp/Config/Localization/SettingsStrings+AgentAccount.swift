@@ -83,6 +83,15 @@ extension SettingsL10n {
 
     enum APIKeys {
         static let apiKeys = String(localized: "API keys")
+        static func replaceSavedKeyQuestion(_ name: String) -> String {
+            String(localized: "Replace your saved \(name) key?")
+        }
+        static func replaceUnreadKeyQuestion(_ name: String) -> String {
+            String(localized: "Burin could not check for a saved \(name) key. Save this one anyway?")
+        }
+        static let replaceKeyWarning = String(localized: "A replaced key cannot be recovered from Burin.")
+        static let replaceKey = String(localized: "Replace key")
+        static let keepSavedKey = String(localized: "Keep saved key")
         static let verifyAll = String(localized: "Verify all")
         static let anthropicAPIKey = String(localized: "Anthropic API key")
         static let openAIAPIKey = String(localized: "OpenAI API key")

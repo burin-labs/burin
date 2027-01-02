@@ -8,6 +8,22 @@
 "The code in %@ changed while Burin was working. Nothing was replaced." = "Код в %@ изменился, пока Burin работал. Ничего не заменено.";
 "A server it started in the background may still be running." = "Сервер, запущенный в фоновом режиме, возможно, ещё работает.";
 "Code intelligence is off until you trust it." = "Помощь с кодом выключена, пока папка не отмечена как доверенная.";
+"local agent server" = "локального сервера агентов";
+"Using the token from %@. It is not saved." = "Используется токен из %1$@. Он не сохраняется.";
+"Burin could not check for a saved token. Nothing was changed." = "Burin не удалось проверить, сохранён ли токен. Ничего не изменено.";
+"Remove saved token" = "Удалить сохранённый токен";
+"Replace your saved %@ key?" = "Заменить сохранённый ключ %1$@?";
+"Burin could not check for a saved %@ key. Save this one anyway?" = "Burin не удалось проверить, сохранён ли ключ %1$@. Всё равно сохранить этот?";
+"A replaced key cannot be recovered from Burin." = "Заменённый ключ нельзя восстановить из Burin.";
+"Replace key" = "Заменить ключ";
+"Keep saved key" = "Оставить сохранённый";
+"Resolve the open conflicts before you accept." = "Разрешите открытые конфликты, прежде чем принять.";
+"Fix the blocked checks before you accept." = "Исправьте заблокированные проверки, прежде чем принять.";
+"A required test failed. Fix it before you accept." = "Обязательный тест не пройден. Исправьте его, прежде чем принять.";
+"Edits: %lld" = "Правки: %1$lld";
+"Cancel stops this task at its next safe point." = "Отмена остановит эту задачу в ближайшей безопасной точке.";
+"Continue gives this task another instruction. Retask starts a new task that knows what this one did." = "«Продолжить» даёт этой задаче ещё одно указание. «Переназначить» запускает новую задачу, которая знает, что сделала эта.";
+"Waiting for your answer" = "Ждёт вашего ответа";
 "Agent questions, approvals, and finished, failed, or missed workflow sessions will appear here." = "Здесь появятся вопросы агентов, запросы на одобрение, а также завершенные, неудачные и пропущенные сеансы рабочих процессов.";
 "Back to Workflows" = "Назад к рабочим процессам";
 "Burin could not save your key. Try again." = "Burin не удалось сохранить ваш ключ. Попробуйте ещё раз.";
@@ -182,7 +198,7 @@
 "%lldh ago" = "%1$lldч назад";
 "%lldm ago" = "%1$lldм назад";
 "%lldms" = "%1$lldмс";
-"%lldpt" = "%1$lldpt";
+"%@ pt" = "%1$@ pt";
 "%lld→%lld" = "%1$lld→%2$lld";
 "(%@)" = "(%1$@)";
 "(%lld)" = "(%1$lld)";
@@ -366,7 +382,7 @@
 "Agent sessions" = "Сеансы агента";
 "Agent timeline" = "Временная шкала агента";
 "Agent tokens" = "Токены агента";
-"Agent transcript" = "Транскрипт агента";
+"Chat text" = "Текст чата";
 "Agent-first mode" = "Режим с приоритетом агента";
 "Agents will populate this timeline as they make autonomy decisions." = "Агенты будут заполнять эту временную шкалу по мере принятия решений об автономии.";
 "All" = "Все";
@@ -472,8 +488,6 @@
 "Assistive commands" = "Команды помощника";
 "Atom A" = "Атом A";
 "Atom B" = "Атом B";
-"Atoms / Conflicts / Invariants / Tests" = "Атомы / Конфликты / Инварианты / Тесты";
-"Atoms: %lld" = "Атомы: %1$lld";
 "Attach an image or mention a file" = "Прикрепите изображение или укажите файл";
 "Attach session to conversation" = "Прикрепить сеанс к разговору";
 "Attach to Local Agent Server" = "Подключиться к локальному серверу агента";
@@ -536,7 +550,6 @@
 "Blocked events" = "Заблокированные события";
 "Blocked label" = "Заблокированная метка";
 "Blocked safety" = "Блокировка безопасности";
-"Blocking invariants must be resolved before this slice can be accepted." = "Блокирующие инварианты должны быть устранены, прежде чем этот срез можно будет принять.";
 "Blocking: %@" = "Блокировка: %1$@";
 "Body" = "Тело";
 "Both" = "Оба";
@@ -1333,7 +1346,7 @@
 "Follow" = "Следовать";
 "Follow editor" = "Следовать за редактором";
 "Font" = "Шрифт";
-"Font scaling" = "Масштаб шрифта";
+"Text sizes" = "Размеры текста";
 "Force push" = "Принудительно отправить";
 "Forever" = "Навсегда";
 "Forget" = "Забыть";
@@ -1847,7 +1860,6 @@
 "No activity yet" = "Пока нет активности";
 "No agent sessions yet" = "Пока нет сеансов агента";
 "No agent-authored workflow proposals waiting for review." = "Ожидающих проверки предложений по рабочим процессам от агента нет.";
-"No approval blockers or dead-lettered events." = "Нет блокировок на одобрение или событий в dead-letter.";
 "No artifacts recorded for this delegated task." = "Для этой делегированной задачи нет записанных артефактов.";
 "No auto-learned preferences saved yet." = "Автоматически выученных предпочтений пока нет.";
 "No automated install recipe for this OS. Install manually:" = "Для этой ОС нет автоматического сценария установки. Установите вручную:";
@@ -1913,7 +1925,6 @@
 "No matching skills" = "Нет подходящих навыков";
 "No messages yet" = "Сообщений пока нет";
 "No microphone input format is available." = "Доступный формат ввода с микрофона отсутствует.";
-"No missed trigger envelopes waiting for catchup." = "Нет пропущенных событий триггера, ожидающих догонки.";
 "No models match that search." = "По этому запросу модели не найдены.";
 "No notifications" = "Уведомлений нет";
 "No orchestrator activity recorded for this event yet." = "Для этого события пока не записана активность оркестратора.";
@@ -1939,7 +1950,6 @@
 "No recorded retry attempts." = "Не зафиксировано попыток повторного запроса.";
 "No recorded runs" = "Нет записанных запусков";
 "No references found" = "Ссылки не найдены";
-"No registered local triggers." = "Нет зарегистрированных локальных триггеров.";
 "No remembered rules at this layer yet." = "На этом уровне пока нет запомненных правил.";
 "No repair workers dispatched for this repo this sweep." = "Для этого репозитория в этом проходе не было назначено работников по исправлению.";
 "No resolved skills found for this workspace." = "Для этой рабочей области не найдено определённых навыков.";
@@ -1974,7 +1984,6 @@
 "No variables" = "Переменных нет";
 "No variables in this conversation" = "В этом разговоре нет переменных";
 "No widget runtimes" = "Нет сред выполнения виджетов";
-"No worker queues have pending local jobs." = "В очередях воркеров нет ожидающих локальных задач.";
 "No workflow notifications" = "Уведомлений рабочего процесса нет";
 "No workspace file changes" = "Изменений файлов рабочей области нет";
 "No workspace is open — cannot export the fixture." = "Рабочая область не открыта — невозможно экспортировать фикстуру.";
@@ -2172,7 +2181,6 @@
 "Optional — recorded when produced." = "Необязательно — записывается при создании.";
 "Options" = "Параметры";
 "Orchestrator API key" = "API-ключ Orchestrator";
-"Orchestrator running on %@" = "Orchestrator запущен на %1$@";
 "Original task" = "Исходная задача";
 "Other" = "Другое";
 "Out" = "Исходящие";
@@ -2254,7 +2262,6 @@
 "Persona packages are discovered locally. Reload to fetch them from disk." = "Пакеты персонажей обнаруживаются локально. Перезагрузите, чтобы загрузить их с диска.";
 "Persona-to-persona and persona-to-human handoffs will appear here." = "Передачи между персонажами и от персонажа к человеку будут отображаться здесь.";
 "Personas" = "Персонажи";
-"Phase 0 — review Ship Captain proposals" = "Фаза 0 — рассмотрите предложения Ship Captain";
 "Picked from smaller readable files so your first glance is useful." = "Выбрано из более мелких читаемых файлов, чтобы с первого взгляда было полезно.";
 "Pin tab" = "Закрепить вкладку";
 "Pinned" = "Закреплено";
@@ -2556,7 +2563,9 @@
 "Reset all-time" = "Сбросить за всё время";
 "Reset all-time stats?" = "Сбросить статистику за всё время?";
 "Reset everything" = "Сбросить всё";
-"Reset font scaling" = "Сбросить масштаб шрифта";
+"Reset text sizes" = "Сбросить размеры текста";
+"Editor text" = "Текст редактора";
+"Editor and chat text sizes are relative to the whole app." = "Размеры текста редактора и чата задаются относительно всего приложения.";
 "Reset parse-time samples" = "Сбросить образцы времени разбора";
 "Reset session" = "Сбросить сеанс";
 "Reset session stats?" = "Сбросить статистику сеанса?";
@@ -2573,7 +2582,6 @@
 "Resolve this conflict by keeping both versions" = "Разрешите этот конфликт, сохранив обе версии";
 "Resolve this conflict using the current branch version" = "Разрешить этот конфликт, используя версию из текущей ветки";
 "Resolve this conflict using the incoming branch version" = "Разрешить этот конфликт, используя версию из входящей ветки";
-"Resolve typed Flow conflicts before accepting this slice." = "Разрешите типизированные конфликты Flow перед принятием этого среза.";
 "Resolved" = "Разрешено";
 "Resolved manifest secret environment variables: %lld." = "Разрешены переменные окружения секретов манифеста: %1$lld.";
 "Resolved: %@" = "Разрешено: %1$@";
@@ -2712,7 +2720,6 @@
 "Running..." = "Выполняется...";
 "Running…" = "Выполняется…";
 "Runs" = "Запуски";
-"Runs appear after a trigger dispatches." = "Запуски появляются после отправки триггера.";
 "Runs everything automatically. No confirmations. Fastest mode — trust the agent fully." = "Всё выполняется автоматически. Без подтверждений. Самый быстрый режим — полностью доверяйте агенту.";
 "Runs on %@, not on this Mac." = "Работает на %1$@, а не на этом Mac.";
 "Runs on the local %@ provider." = "Работает на локальном провайдере %1$@.";
@@ -2959,7 +2966,6 @@
 "Skip setup" = "Пропустить настройку";
 "Skip the next match" = "Пропустить следующее совпадение";
 "Skipped" = "Пропущено";
-"Slice review" = "Проверка среза";
 "Slices" = "Срезы";
 "Slowest step" = "Самый медленный шаг";
 "Snapshot" = "Снимок";
@@ -3328,7 +3334,7 @@
 "Type to search symbols" = "Введите, чтобы найти символы";
 "Type:" = "Тип:";
 "Typed atom conflict" = "Конфликт типизированного атома";
-"UI chrome" = "Оформление интерфейса";
+"Whole app" = "Всё приложение";
 "UI font:" = "Шрифт интерфейса:";
 "URL" = "URL";
 "URL is required" = "Требуется URL";
@@ -3338,7 +3344,6 @@
 "Unassigned" = "Не назначено";
 "Unavailable" = "Недоступно";
 "Unavailable for %@" = "Недоступно для %1$@";
-"Unavailable for this worker's current status" = "Недоступно для текущего статуса этого исполнителя";
 "Under review" = "На рассмотрении";
 "Understand this project" = "Разобраться в этом проекте";
 "Undo" = "Отменить";

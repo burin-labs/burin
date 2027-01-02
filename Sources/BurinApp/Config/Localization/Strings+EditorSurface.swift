@@ -23,11 +23,6 @@ extension L10n {
     }
 
     enum ArtifactPreview {
-        static let saveChanges = String(localized: "Save changes")
-        static let editFile = String(localized: "Edit file")
-        static let copyFilePath = String(localized: "Copy file path")
-        static let openInEditor = String(localized: "Open in IDE editor")
-        static let close = String(localized: "Close")
         static let collapseToolCall = String(localized: "Collapse tool call")
         static let expandToolCall = String(localized: "Expand tool call")
     }

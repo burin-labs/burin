@@ -149,6 +149,7 @@ struct NativeCodeEditorView: NSViewRepresentable {
         let gutterView = GutterView(textView: textView, scrollView: scrollView)
         gutterView.lineNumberColor = .secondaryLabelColor
         gutterView.currentLineColor = textColor
+        gutterView.zoom = font.pointSize / BurinFontSize.code
 
         let documentView = NativeEditorDocumentView(
             scrollView: scrollView,
@@ -250,7 +251,13 @@ struct NativeCodeEditorView: NSViewRepresentable {
         context.coordinator.enableGhostText = enableGhostText
 
         // Each of these restyles the whole document, even when nothing changed.
-        if didFontChange { documentView.keepingPlace { textView.font = font; return [] } }
+        if didFontChange {
+            documentView.keepingPlace {
+                textView.font = font
+                documentView.gutterView.zoom = font.pointSize / BurinFontSize.code
+                return []
+            }
+        }
         if didTextColorChange {
             textView.textColor = textColor
             context.coordinator.gutterView?.currentLineColor = textColor
@@ -314,6 +321,7 @@ struct NativeCodeEditorView: NSViewRepresentable {
 
         DispatchQueue.main.async {
             if needsViewportSync {
+                // Not inside `keepingPlace` above: there it loses the reader's place.
                 documentView.syncLayoutToViewport()
             }
             if needsHighlightRefresh {

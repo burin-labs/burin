@@ -9,7 +9,7 @@ final class RecoveryPromptTests: XCTestCase {
     private var windows: [MountedEditorWindow] = []
 
     override func setUp() async throws {
-        AccessibilityProbe.enable()
+        AccessibilityProbe.enable(for: self)
     }
 
     override func tearDown() async throws {
