@@ -26,12 +26,8 @@ extension ConversationManager {
             tree.append(entry: ChatEntry(kind: .assistantText, text: "Nothing to undo — no recent edits."), parentId: nil)
             return
         }
-        let (done, left) = changeFiles(lastEditBatch, done: { "Reverted \($0.count) file(s): " }, with: { change, path, writer in
-            guard change.hadText else { throw ReviewedFile.Refusal.notText(ReviewedFile.shown(path, by: writer)) }
-            return try ReviewedFile.replace(
-                change.after, with: change.before, at: path, hasOtherChanges: change.hasOtherChanges,
-                permissions: change.permissions, by: writer
-            )
+        let (done, left) = changeFiles(lastEditBatch, done: { "Reverted \($0.count) file(s): " }, with: { change, _, writer in
+            try ReviewedFile.undo(change, by: writer)
         })
         lastEditBatch = left
         undoneEditBatch += done

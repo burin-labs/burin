@@ -23,6 +23,15 @@ enum ReviewedFile {
         }
     }
 
+    @discardableResult
+    static func undo(_ change: ChangedFile, by writer: ProjectFile.Writer) throws -> Bool {
+        guard change.hadText else { throw Refusal.notText(shown(change.fullPath, by: writer)) }
+        return try replace(
+            change.after, with: change.before, at: change.fullPath, hasOtherChanges: change.hasOtherChanges,
+            permissions: change.permissions, by: writer
+        )
+    }
+
     /// Puts `wanted` where `left` is. Nil is no file. Nothing is written if the
     /// file, or its unsaved text in an open tab, is anything else by now.
     /// - Returns: false if the file was that way already.

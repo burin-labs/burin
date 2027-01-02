@@ -123,6 +123,8 @@ public struct AgentProgress: Sendable {
 // MARK: - Changed File
 
 public struct ChangedFile: Equatable, Sendable {
+    /// The step that wrote these bytes, when the host knows it.
+    var toolCallID: String?
     public let path: String
     /// Where it is, however the tool call spelled the path.
     public var fullPath: String

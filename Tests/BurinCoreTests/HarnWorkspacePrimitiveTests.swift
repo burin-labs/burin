@@ -15,8 +15,9 @@ final class HarnWorkspacePrimitiveTests: XCTestCase {
         super.tearDown()
     }
 
-    private func makeServer() -> HarnHostServer {
+    private func makeServer(tools: CoreToolExecutor? = nil) -> HarnHostServer {
         let environment = MinimalAgentEnvironment(projectRoot: tempDir)
+        environment.toolExecutor = tools
         let delegate = MinimalAgentDelegate()
         let config = AgentPipelineConfig(selectedModelId: "stub-model", selectedProvider: "stub")
         let context = AgentContext(projectRoot: tempDir, task: "primitive-test", config: config)
@@ -48,6 +49,32 @@ final class HarnWorkspacePrimitiveTests: XCTestCase {
     private func readFile(_ path: String) async throws -> ACPValue {
         let request = ACPRequest(id: 1, method: "fs/read_text_file", params: .object(["path": .string(path)]))
         return try await makeServer().handleRequest(request)
+    }
+
+    @MainActor
+    func testStepUndoUsesTheHostCallIdentityAndLeavesLaterWritesAlone() async throws {
+        let tools = CoreToolExecutor(projectRoot: tempDir)
+        let server = makeServer(tools: tools)
+        for (id, path, text) in [("first", "a", "one"), ("first", "b", "two"), ("second", "a", "three")] {
+            let request = ACPRequest(id: 1, method: "host/call", params: .object([
+                "name": .string("workspace.write_text"),
+                "args": .object(["path": .string(path), "content": .string(text)]),
+                "_meta": .object(["harn": .object(["toolCallId": .string(id)])])
+            ]))
+            let result = try await server.handleRequest(request)
+            XCTAssertEqual(result["success"]?.boolValue, true)
+        }
+        XCTAssertTrue(tools.hasChanges(forStep: "first"))
+        XCTAssertFalse(tools.hasChanges(forStep: "other"))
+        var visited: [String] = []
+        tools.undoChanges(forStep: "first") { file in
+            visited.append(file.path)
+            XCTAssertEqual(file.hasOtherChanges, file.path == "a")
+            return !file.hasOtherChanges
+        }
+        XCTAssertEqual(visited, ["a", "b"])
+        XCTAssertEqual(tools.takeChanges().changes.map(\.path), ["a", "a"])
+        XCTAssertFalse(tools.hasChanges(forStep: "first"))
     }
 
     func testReadFileRejectsOutsideWorkspacePath() async throws {

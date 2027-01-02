@@ -9,46 +9,43 @@ import Foundation
 import BurinCore
 
 extension ConversationManager {
-    /// The undo for a step that changed files. Harn holds the earlier contents
-    /// only until the run that made the change ends, so there is none after that.
+    /// The review holds the original text until the run ends.
     func undoFileChanges(of step: ToolCallEntry) -> (() -> Void)? {
-        guard undoBridge(for: step) != nil else { return nil }
-        return { [weak self] in self?.applyUndo(of: step) }
-    }
-
-    private func undoBridge(for step: ToolCallEntry) -> HarnVMBridge? {
-        guard isProcessing, let activeVMBridgeSince, step.startedAt >= activeVMBridgeSince,
-              step.lifecycle == .completed,
-              [.edit, .delete, .move].contains(step.kind ?? ToolPresentationRegistry.kind(forName: step.name))
-        else { return nil }
-        return activeVMBridge
-    }
-
-    private func applyUndo(of step: ToolCallEntry) {
-        // The run can end while the question is on screen.
-        let bridge = undoBridge(for: step)
-        answer(from: { () -> (text: String, failed: Bool) in
-            do {
-                guard let summary = try await bridge?.restoreToolCall(toolCallId: step.id) else {
-                    return (L10n.Rewind.undoStepTooLate, true)
-                }
-                return (Self.describeUndo(summary), !summary.skippedPathsWithReasons.isEmpty)
-            } catch {
-                return (L10n.Rewind.notRestored(error.localizedDescription), true)
+        guard isProcessing, activeVMBridge != nil, step.lifecycle == .completed,
+              let tools = toolExecutor, tools.hasChanges(forStep: step.id) else { return nil }
+        let generation = executionGeneration
+        return { [weak self, weak tools] in
+            guard let self else { return }
+            guard self.isProcessing, self.activeVMBridge != nil, self.executionGeneration == generation,
+                  let tools, self.toolExecutor === tools else {
+                self.appendTurnRewindNotice(L10n.Rewind.undoStepTooLate)
+                return
             }
-        }, show: { [weak self] result in
-            self?.appendTurnRewindNotice(result.text)
-        }, failure: { $0.failed ? $0.text : nil })
+            self.applyUndo(of: step.id, with: tools)
+        }
     }
 
-    private static func describeUndo(_ summary: HarnToolCallRestoreSummary) -> String {
-        let restored = summary.restoredPaths, skipped = summary.skippedPathsWithReasons
-        guard !restored.isEmpty || !skipped.isEmpty else { return L10n.Rewind.filesUnchanged }
-        return [
-            restored.isEmpty ? nil : L10n.Rewind.restoredFiles(restored.count, paths: restored.joined(separator: ", ")),
-            skipped.isEmpty ? nil : L10n.Rewind.failedFiles(
-                skipped.count, paths: skipped.map { "\($0.path) (\($0.reason))" }.joined(separator: ", ")
-            )
-        ].compactMap { $0 }.joined(separator: " ")
+    private func applyUndo(of id: String, with tools: ToolExecutor) {
+        let writer = ProjectFile.Writer.assistant(roots: tools.writableRoots)
+        var restored: [String] = []
+        var skipped: [String] = []
+        tools.undoChanges(forStep: id) { file in
+            do {
+                try ReviewedFile.undo(file, by: writer)
+                restored.append(file.fullPath)
+                return true
+            } catch {
+                skipped.append(error.localizedDescription)
+                return false
+            }
+        }
+        var lines: [String] = []
+        if !restored.isEmpty {
+            let names = restored.map { ReviewedFile.shown($0, by: writer) }
+            lines.append(L10n.Rewind.restoredFiles(names.count, paths: names.joined(separator: ", ")))
+            NotificationCenter.default.post(name: .agentFilesChanged, object: nil, userInfo: ["files": restored])
+        }
+        if !skipped.isEmpty { lines.append(L10n.Rewind.failedFiles(skipped.count, paths: skipped.joined(separator: ", "))) }
+        appendTurnRewindNotice(lines.isEmpty ? L10n.Rewind.filesUnchanged : lines.joined(separator: " "))
     }
 }

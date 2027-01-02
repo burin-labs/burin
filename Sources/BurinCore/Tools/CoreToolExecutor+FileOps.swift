@@ -148,6 +148,8 @@ extension CoreToolExecutor {
     }
 
     private func record(_ change: ChangedFile, at place: ToolPath) {
+        var change = change
+        change.toolCallID = HostRequest.toolCallID
         changedFiles.append(change)
         InvalidationCascade.invalidateCaches(path: place.full, projectRoot: projectRoot)
     }
@@ -165,6 +167,33 @@ extension CoreToolExecutor {
         Self.fileMutationLock.withLock { _ in
             defer { (reviewedChanges, otherChangedPaths) = (changedFiles.count, []) }
             return (Array(changedFiles.dropFirst(reviewedChanges)), otherChangedPaths)
+        }
+    }
+
+    public func hasChanges(forStep id: String) -> Bool {
+        Self.fileMutationLock.withLock { _ in
+            changedFiles.dropFirst(reviewedChanges).contains { $0.toolCallID == id }
+        }
+    }
+
+    /// The editor checks its open tabs and writes under the same lock as the agent.
+    /// A later step owns the file even if it wrote the same bytes.
+    @MainActor
+    public func undoChanges(forStep id: String, restore: (ChangedFile) -> Bool) {
+        Self.fileMutationLock.withLock { _ in
+            let pending = changedFiles.dropFirst(reviewedChanges)
+            let files = pending.filter { $0.toolCallID == id }.perFile()
+            var undone: Set<String> = []
+            for var file in files {
+                let last = pending.last { $0.fullPath == file.fullPath }
+                if last?.toolCallID != id || announcedFiles.keys.contains(file.fullPath) {
+                    file.hasOtherChanges = true
+                }
+                if restore(file) { undone.insert(file.fullPath) }
+            }
+            changedFiles.replaceSubrange(reviewedChanges..., with: pending.filter {
+                $0.toolCallID != id || !undone.contains($0.fullPath)
+            })
         }
     }
 

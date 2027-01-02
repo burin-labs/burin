@@ -3709,7 +3709,7 @@
 "Rewind with files" = "ファイルも巻き戻す";
 "Rewind to before this message" = "このメッセージの直前まで巻き戻す";
 "Undo this step's file changes" = "このステップのファイル変更を元に戻す";
-"Only files change; the chat stays as it is. Later changes to the same files are lost too." = "変わるのはファイルだけで、チャットはそのまま残ります。同じファイルへのその後の変更も失われます。";
+"Only the files change. The chat stays as it is." = "変わるのはファイルだけです。チャットはそのまま残ります。";
 "This step can no longer be undone. Files were not changed." = "このステップはもう元に戻せません。ファイルは変更されていません。";
 "The current conversation stays available as its own branch." = "現在の会話は別のブランチとして引き続き利用できます。";
 "Ask first" = "先に確認する";

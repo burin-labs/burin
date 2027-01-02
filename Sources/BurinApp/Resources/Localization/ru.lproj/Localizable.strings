@@ -3708,7 +3708,7 @@
 "Rewind with files" = "Отмотать назад с файлами";
 "Rewind to before this message" = "Отмотать назад до этого сообщения";
 "Undo this step's file changes" = "Отменить изменения файлов на этом шаге";
-"Only files change; the chat stays as it is. Later changes to the same files are lost too." = "Изменятся только файлы, чат останется прежним. Более поздние изменения в тех же файлах тоже будут потеряны.";
+"Only the files change. The chat stays as it is." = "Изменятся только файлы. Чат останется прежним.";
 "This step can no longer be undone. Files were not changed." = "Этот шаг больше нельзя отменить. Файлы не изменены.";
 "The current conversation stays available as its own branch." = "Текущий диалог останется доступен в отдельной ветке.";
 "Ask first" = "Сначала спрашивать";

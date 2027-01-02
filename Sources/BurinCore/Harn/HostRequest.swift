@@ -11,6 +11,8 @@ enum HostRequest {
     /// It stays with the task of the call. Code that goes on elsewhere, as in a
     /// dispatch queue, has to read it before.
     @TaskLocal static var isWanted: (@Sendable () -> Bool)?
+    /// The tool that issued this request, when it belongs to a tool call.
+    @TaskLocal static var toolCallID: String?
 
     /// Why the call may not go on; nil while it may.
     static var refusal: String? { isWanted?() == false ? stopped : nil }

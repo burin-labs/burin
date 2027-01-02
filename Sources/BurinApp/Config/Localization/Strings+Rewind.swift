@@ -44,7 +44,7 @@ extension L10n {
         static let waitBeforeSending = String(localized: "Wait for the rewind to finish before sending.")
         static let undoStep = String(localized: "Undo this step's file changes")
         static let undoStepWarning = String(
-            localized: "Only files change; the chat stays as it is. Later changes to the same files are lost too."
+            localized: "Only the files change. The chat stays as it is."
         )
         static let undoStepTooLate = String(localized: "This step can no longer be undone. Files were not changed.")
 

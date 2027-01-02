@@ -3709,7 +3709,7 @@
 "Rewind with files" = "连同文件一起回退";
 "Rewind to before this message" = "回退到这条消息之前";
 "Undo this step's file changes" = "撤销此步骤的文件更改";
-"Only files change; the chat stays as it is. Later changes to the same files are lost too." = "只有文件会改变，聊天保持不变。之后对相同文件所做的更改也会丢失。";
+"Only the files change. The chat stays as it is." = "只有文件会改变，聊天保持不变。";
 "This step can no longer be undone. Files were not changed." = "此步骤已无法撤销。文件未作更改。";
 "The current conversation stays available as its own branch." = "当前对话仍会保留在独立分支中。";
 "Ask first" = "先询问";

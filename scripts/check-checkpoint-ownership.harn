@@ -45,12 +45,8 @@ fn main(harness: Harness) {
   ] {
     require_count("retired Swift path", swift, pattern, 0)
   }
-  require_count(
-    "Swift restore method",
-    harness.fs.read_text("Sources/BurinCore/Harn/HarnVMBridge+Restore.swift"),
-    "session/restore_tool_call",
-    1,
-  )
+  require_count("Swift step undo", swift, r"func undoChanges\(forStep", 1)
+  require_count("Swift step undo uses the review", swift, r"tools\.undoChanges\(forStep:", 1)
   require_count(
     "Rust restore method",
     read_tree(harness.fs, "crates/burin-tui/protocol/src"),

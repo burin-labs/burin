@@ -3709,7 +3709,7 @@
 "Rewind with files" = "Mit Dateien zurückspulen";
 "Rewind to before this message" = "Bis vor diese Nachricht zurückspulen";
 "Undo this step's file changes" = "Dateiänderungen dieses Schritts rückgängig machen";
-"Only files change; the chat stays as it is. Later changes to the same files are lost too." = "Nur Dateien ändern sich; der Chat bleibt, wie er ist. Auch spätere Änderungen an denselben Dateien gehen verloren.";
+"Only the files change. The chat stays as it is." = "Nur die Dateien ändern sich. Der Chat bleibt, wie er ist.";
 "This step can no longer be undone. Files were not changed." = "Dieser Schritt kann nicht mehr rückgängig gemacht werden. Dateien wurden nicht geändert.";
 "The current conversation stays available as its own branch." = "Die aktuelle Unterhaltung bleibt als eigener Zweig verfügbar.";
 "Ask first" = "Zuerst fragen";

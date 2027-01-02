@@ -385,10 +385,7 @@ class ConversationManager: ObservableObject {
     var agentTask: Task<Void, Never>?
 
     /// Active Harn VM bridge (for cancellation — terminates the subprocess)
-    var activeVMBridge: HarnVMBridge? {
-        didSet { if activeVMBridge !== oldValue { activeVMBridgeSince = activeVMBridge.map { _ in Date() } } }
-    }
-    private(set) var activeVMBridgeSince: Date?
+    var activeVMBridge: HarnVMBridge?
     var notebookMilestoneTask: Task<HarnSessionRecapSnapshot?, Never>?
     var monitorDelivery: ConversationMonitorDelivery?
     var monitorDeliveryTask: Task<Void, Never>?
