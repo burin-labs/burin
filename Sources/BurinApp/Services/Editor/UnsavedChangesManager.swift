@@ -28,7 +28,8 @@ final class UnsavedChangesManager: ObservableObject {
     // MARK: - Quit prompt
 
     /// Asks once for every window, whether it is in the Dock, on another Space
-    /// or already closed. Quitting stops unless the answer is carried out.
+    /// or already closed. Quitting, or closing them all, stops unless the
+    /// answer is carried out.
     func promptForUnsavedChanges() -> NSApplication.TerminateReply {
         // Automation has nobody to answer for a reply it quits on purpose.
         let stopsReply = !EditorAutomationSettings.isEnabled

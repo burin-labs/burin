@@ -71,6 +71,18 @@ final class ProjectWindows: ObservableObject {
     func remove(_ window: NSWindow) {
         entries.removeAll { $0.window == nil || $0.window === window }
     }
+
+    /// Closes every window once the person has answered for all of them. The
+    /// system's own command closes them one by one and presses no close button,
+    /// which is what asks.
+    func closeAll() {
+        let others = NSApp.windows.filter { $0.styleMask.contains(.closable) && ($0.isVisible || $0.isMiniaturized) }
+        let windows = Set(entries.compactMap(\.window) + others)
+        guard windows.allSatisfy({ $0.attachedSheet == nil }) else { return NSSound.beep() }
+        guard UnsavedChangesManager.shared.promptForUnsavedChanges() == .terminateNow else { return }
+        open.forEach { $0.didAnswerForEdits = true }
+        windows.forEach { $0.close() }
+    }
 }
 
 private struct ProjectWindowServicesKey: EnvironmentKey {

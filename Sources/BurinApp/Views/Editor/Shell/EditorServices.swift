@@ -105,7 +105,7 @@ final class EditorServices: ObservableObject {
 
     private var isWindowClosed = false
     /// The user was asked about this window's unsaved files.
-    private var didAnswerForEdits = false
+    var didAnswerForEdits = false
 
     /// Asks about the unsaved files only this window has, and about a reply
     /// still being written.
