@@ -87,6 +87,58 @@ final class EditorPlaceTests: XCTestCase {
         XCTAssertEqual(try editors("long.swift").map { try seen(in: $0) }, places)
     }
 
+    /// From a search result, a problem or a link, while the file's tab is in the
+    /// background and was left somewhere else. Most of the file has no layout yet.
+    func testAJumpToALineWinsOverThePlaceTheTabWasLeftAt() throws {
+        try openWindow(blocks: 17_000)
+        try fold(line: 903)
+        let hidden = 905
+        for line in [300, 45_000, hidden] {
+            try scroll(toLine: 1_206)
+            try showOther()
+            try showLong()
+            let editor = try editor()
+            XCTAssertLessThan(
+                try XCTUnwrap(editor.layoutManager).firstUnlaidCharacterIndex(), editor.string.utf16.count,
+                "the whole file is laid out already, so this shows nothing"
+            )
+            XCTAssertEqual(editor.editorCoordinator?.cachedHiddenRanges.count, 1)
+
+            NotificationCenter.default.post(
+                name: .editorScrollToLine, object: nil, userInfo: ["line": line, "filePath": window.path("long.swift")]
+            )
+            try expectOnScreen(line: line, "at once")
+            try waitForTheWholeFile(blocks: 17_000)
+            window.settle(0.2)
+            try expectOnScreen(line: line, "after the rest is laid out")
+            XCTAssertEqual(editor.editorCoordinator?.cachedHiddenRanges.count, line == hidden ? 0 : 1)
+            XCTAssertEqual(editor.editorCoordinator?.gutterView?.foldedLines.count, line == hidden ? 0 : 1)
+        }
+    }
+
+    private func expectOnScreen(line: Int, _ when: String) throws {
+        let editor = try editor()
+        let layoutManager = try XCTUnwrap(editor.layoutManager)
+        let start = try XCTUnwrap(editor.editorCoordinator).currentLineStarts[line - 1]
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: start, length: 0), "line \(line) \(when)")
+        let row = layoutManager.lineFragmentRect(forGlyphAt: layoutManager.glyphIndexForCharacter(at: start), effectiveRange: nil)
+            .offsetBy(dx: 0, dy: editor.textContainerInset.height)
+        XCTAssertGreaterThan(row.height, 0, "line \(line) is hidden \(when)")
+        let visible = editor.visibleRect
+        XCTAssertTrue(visible.minY <= row.minY + 1 && row.maxY <= visible.maxY + 1, "line \(line) at \(row), \(visible) on screen \(when)")
+    }
+
+    func testAFoldWhoseFirstLineChangedIsOpen() {
+        let text = "a {\n  b {\n    c\n  }\n}\n"
+        let place = EditorPlace(text: text, selections: [], top: nil, folds: [
+            .init(range: FoldRange(startLine: 1, endLine: 3, kind: .braces), hidden: NSRange(location: 10, length: 6))
+        ])
+        for changed in ["a {\n    c\n  }\n}\n", "a {\n  d {\n    c\n  }\n}\n", "a {\n  // b {\n    c\n  }\n}\n"] {
+            XCTAssertTrue(place.moved(to: changed).folds.isEmpty, changed)
+        }
+        XCTAssertEqual(place.moved(to: "a {\n  x\n  b {\n    c\n  }\n}\n").folds.map(\.range.startLine), [2])
+    }
+
     func testAFoldWhoseEdgeChangedIsOpen() {
         let text = "a {\n  b\n  c\n}\nd {\n  e\n}\n"
         let place = EditorPlace(text: text, selections: [], top: nil, folds: [
@@ -107,14 +159,14 @@ final class EditorPlaceTests: XCTestCase {
         var hidden: [String]
     }
 
-    /// 6,000 lines: every third one begins a block that can be folded.
-    private func openWindow() throws {
-        let long = (0..<2_000).map { "func name\($0)() {\n    a()\n}\n" }.joined()
+    /// Every third line begins a block that can be folded.
+    private func openWindow(blocks: Int = 2_000) throws {
+        let long = (0..<blocks).map { "func name\($0)() {\n    a()\n}\n" }.joined()
         window = try MountedEditorWindow(files: ["long.swift": long, "other.swift": "let other = 1\n"])
         TestWait.until("the project") { self.window.services.conversation.projectRoot == self.window.directory.path }
         try showOther()
         try showLong()
-        try waitForTheWholeFile()
+        try waitForTheWholeFile(blocks: blocks)
     }
 
     private func showLong() throws { show("long.swift") }
@@ -128,13 +180,13 @@ final class EditorPlaceTests: XCTestCase {
         TestWait.oneTurn()
     }
 
-    private func waitForTheWholeFile() throws {
+    private func waitForTheWholeFile(blocks: Int = 2_000) throws {
         let editor = try editor()
         let view = try XCTUnwrap(editor.editorCoordinator?.documentView)
         TestWait.until("the whole file laid out") {
             !view.isFillingLayout && editor.layoutManager?.firstUnlaidCharacterIndex() == editor.textStorage?.length
         }
-        TestWait.until("the folds found") { editor.editorCoordinator?.foldRanges.count == 2_000 }
+        TestWait.until("the folds found") { editor.editorCoordinator?.foldRanges.count == blocks }
     }
 
     private func editor() throws -> NativeEditorTextView { try XCTUnwrap(editors("long.swift").first) }

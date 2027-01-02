@@ -27,20 +27,21 @@ struct EditorPlace {
     func moved(to newText: String) -> EditorPlace {
         guard !text.isSameText(as: newText) else { return self }
         let changes = TextMerge.replacements(from: text, to: newText)
-        let old = text as NSString
+        let old = text as NSString, new = newText as NSString
         func moved(_ range: NSRange) -> NSRange { changes.reversed().reduce(range) { $0.moved(by: $1) } }
         return EditorPlace(
             text: newText,
             selections: selections.map(moved),
             top: top.map { (moved(NSRange(location: $0.character, length: 0)).location, $0.offset) },
-            folds: folds.compactMap { $0.moved(by: changes, in: old) }
+            folds: folds.compactMap { $0.moved(by: changes, from: old, to: new) }
         )
     }
 }
 
 private extension EditorPlace.Fold {
-    /// Nil if a change crosses the edge of what it hides.
-    func moved(by changes: [TextReplacement], in old: NSString) -> Self? {
+    /// Nil if a change crosses the edge of what it hides, or if another line now
+    /// stands above that: it can begin a different block.
+    func moved(by changes: [TextReplacement], from old: NSString, to new: NSString) -> Self? {
         var start = (line: range.startLine, character: hidden.location)
         var size = (lines: range.endLine - range.startLine, characters: hidden.length)
         for change in changes {
@@ -54,7 +55,11 @@ private extension EditorPlace.Fold {
                 return nil
             }
         }
-        guard size.characters > 0 else { return nil }
+        func lineAbove(_ character: Int, in text: NSString) -> String {
+            text.substring(with: text.lineRange(for: NSRange(location: character - 1, length: 0)))
+        }
+        guard size.characters > 0, start.character > 0,
+              lineAbove(start.character, in: new) == lineAbove(hidden.location, in: old) else { return nil }
         return Self(
             range: FoldRange(startLine: start.line, endLine: start.line + size.lines, kind: range.kind),
             hidden: NSRange(location: start.character, length: size.characters)

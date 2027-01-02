@@ -107,6 +107,17 @@ extension NativeCodeEditorView.Coordinator {
         }
     }
 
+    /// At once, so that a scroll that follows finds the line (0-based) where it
+    /// will be.
+    func openFolds(hiding line: Int) {
+        let hiding = folds.map(\.range).filter { $0.hiddenLines.contains(line) }.map(\.startLine)
+        guard !hiding.isEmpty else { return }
+        for start in hiding { gutterView?.onFoldToggle?(start) }
+        foldedLines.subtract(hiding)
+        applyFoldVisuals()
+        lastAppliedFoldedLines = foldedLines
+    }
+
     var folds: [EditorPlace.Fold] {
         foldedLines.sorted().compactMap { startLine in
             guard let fold = foldRanges.first(where: { $0.startLine == startLine }) else { return nil }
