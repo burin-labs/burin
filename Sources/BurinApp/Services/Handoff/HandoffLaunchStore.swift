@@ -4,26 +4,14 @@
 //
 
 import Foundation
-import SwiftUI
 
 @MainActor
-final class HandoffLaunchStore: ObservableObject {
+final class HandoffLaunchStore {
     static let shared = HandoffLaunchStore()
 
     private var pendingByPrimaryPath: [String: [HandoffEnvelope]] = [:]
-    private var pathsWaitingForOpenAction: [String] = []
-    private var openAction: OpenWindowAction?
 
     private init() {}
-
-    func register(openAction: OpenWindowAction) {
-        self.openAction = openAction
-        let pendingPaths = pathsWaitingForOpenAction
-        pathsWaitingForOpenAction.removeAll()
-        for path in pendingPaths {
-            openAction(value: path)
-        }
-    }
 
     @discardableResult
     func launch(_ envelope: HandoffEnvelope) -> Bool {
@@ -42,11 +30,7 @@ final class HandoffLaunchStore: ObservableObject {
         }
 
         pendingByPrimaryPath[targetPath, default: []].append(envelope)
-        if let openAction {
-            openAction(value: targetPath)
-        } else if !pathsWaitingForOpenAction.contains(targetPath) {
-            pathsWaitingForOpenAction.append(targetPath)
-        }
+        SystemIntegrationActionDispatcher.dispatch(.openProject(path: targetPath), activateApp: false)
         return true
     }
 
@@ -76,25 +60,11 @@ final class HandoffLaunchStore: ObservableObject {
 
     func resetForTesting() {
         pendingByPrimaryPath.removeAll()
-        pathsWaitingForOpenAction.removeAll()
-        openAction = nil
     }
 
     private func directoryExists(_ path: String) -> Bool {
         var isDirectory: ObjCBool = false
         return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory)
             && isDirectory.boolValue
-    }
-}
-
-struct HandoffWindowBootstrap: View {
-    @Environment(\.openWindow) private var openWindow
-
-    var body: some View {
-        Color.clear
-            .frame(width: 0, height: 0)
-            .onAppear {
-                HandoffLaunchStore.shared.register(openAction: openWindow)
-            }
     }
 }

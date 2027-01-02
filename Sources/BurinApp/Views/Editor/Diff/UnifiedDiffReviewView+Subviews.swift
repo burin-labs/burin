@@ -469,7 +469,7 @@ struct UnifiedEditSection: View {
                         .font(.burin(BurinFontSize.micro))
                         .foregroundColor(diagnostic.severity.swiftUIColor)
                     Text("\(diagnostic.line + 1): \(diagnostic.message)")
-                        .font(.burin(BurinFontSize.label, design: .monospaced))
+                        .font(.burin(BurinFontSize.label))
                         .foregroundColor(.primary.opacity(0.85))
                         .lineLimit(2)
                     Spacer(minLength: 0)

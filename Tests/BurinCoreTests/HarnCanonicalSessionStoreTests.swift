@@ -12,6 +12,27 @@ final class HarnCanonicalSessionStoreTests: XCTestCase {
         XCTAssertFalse(store.exists)
         XCTAssertThrowsError(try store.userMessages(callerID: UUID().uuidString))
     }
+
+    /// A new project's list is read while Harn is still setting up its history.
+    func testOnlyAFileWithoutAnyTablesListsNoChats() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("NewHistory-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = HarnCanonicalSessionStore(projectRoot: root)
+        try FileManager.default.createDirectory(
+            at: store.databaseURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        var opened: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(store.databaseURL.path, &opened), SQLITE_OK)
+        try execute(XCTUnwrap(opened), "PRAGMA journal_mode = WAL; PRAGMA user_version = 1;")
+        XCTAssertEqual(try store.listSessions(), [])
+
+        try execute(XCTUnwrap(opened), "CREATE TABLE something_else (id TEXT);")
+        XCTAssertThrowsError(try store.listSessions())
+        sqlite3_close(opened)
+
+        try Data(repeating: 7, count: 8192).write(to: store.databaseURL)
+        XCTAssertThrowsError(try store.listSessions())
+    }
+
     func testListsScopedCanonicalSessionMetadata() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("HarnCanonicalSessionStoreTests-\(UUID().uuidString)")

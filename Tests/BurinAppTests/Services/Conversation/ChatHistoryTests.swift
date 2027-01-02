@@ -582,6 +582,8 @@ extension ChatHistoryTests {
         project = .at(projectRoot.path)
         let service = project.chatHistory
         service.sessionServer = { _ in throw LocalAgentServerError.transport("Only the test answers.") }
+        // No clean-up either: when it ends it reads the list again, which selects a chat.
+        await service.cleanUp?.makeWay()
         await service.load()
         return service
     }

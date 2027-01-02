@@ -32,8 +32,10 @@ final class FlowSliceService: ObservableObject {
         return proposals.first(where: { $0.id == selectedSliceID })
     }
 
+    /// Proposals that wait for this person. One sent back for changes waits for
+    /// its author, and a deferred one was put aside on purpose.
     var pendingProposals: [FlowSliceProposal] {
-        proposals.filter { $0.state.isReviewable }
+        proposals.filter { $0.state.awaitsDecision }
     }
 
     init(hub: HarnFlowSliceHub = .shared, projectRoot: String? = nil) {
@@ -245,7 +247,7 @@ final class FlowSliceService: ObservableObject {
         case .withdrawn(let sliceId, _):
             proposals.removeAll(where: { $0.id == sliceId })
             if selectedSliceID == sliceId {
-                selectedSliceID = pendingProposals.first?.id
+                selectedSliceID = (pendingProposals.first ?? proposals.first)?.id
             }
             if pendingDecisionSliceID == sliceId {
                 pendingDecisionSliceID = nil
@@ -278,11 +280,11 @@ final class FlowSliceService: ObservableObject {
 }
 
 private extension FlowSliceState {
-    var isReviewable: Bool {
+    var awaitsDecision: Bool {
         switch self {
-        case .proposed, .underReview, .changesRequested, .deferred:
+        case .proposed, .underReview:
             return true
-        case .approved, .merged, .blocked, .withdrawn:
+        case .changesRequested, .deferred, .approved, .merged, .blocked, .withdrawn:
             return false
         }
     }

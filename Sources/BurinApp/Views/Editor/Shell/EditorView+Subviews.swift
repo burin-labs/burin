@@ -10,7 +10,6 @@ import BurinServices
 import CanvasCore
 
 struct EditorView: View {
-    var initialProjectPath: String?
     var launchOptions: FirstRunLaunchOptions
 
     /// Held, not observed: see `EditorServices`.
@@ -153,14 +152,12 @@ struct EditorView: View {
     var colors: ThemeColors { themeManager.colors }
 
     init(
-        initialProjectPath: String? = nil,
         launchOptions: FirstRunLaunchOptions = .current,
         services: @autoclosure @escaping () -> EditorServices = EditorServices(),
         fileSystem: @autoclosure @escaping () -> FileSystemModel = FileSystemModel()
     ) {
         self._services = StateObject(wrappedValue: services())
         self._fileSystem = StateObject(wrappedValue: fileSystem())
-        self.initialProjectPath = initialProjectPath
         self.launchOptions = launchOptions
         let shouldShowFirstRunWizard = launchOptions.demoRequested
             || launchOptions.welcomesNewUsers && FirstRunWizardStore.standard.shouldPresentOnLaunch
@@ -253,7 +250,10 @@ struct EditorView: View {
             documents: openDocuments,
             buttonSpace: services.windowButtonSpace,
             conversation: conversation,
-            didMove: { [weak services] in services?.window = $0 },
+            didMove: { [weak services, weak fileSystem] in
+                services?.fileSystem = fileSystem
+                services?.window = $0
+            },
             mayClose: { [weak services] in services?.mayCloseWindow() ?? true },
             willClose: { [weak services] in services?.windowWillClose() }
         ))
@@ -292,24 +292,15 @@ struct EditorView: View {
         }
     }
 
-    private var editorContentWithZoomCommands: some View {
+    private var editorContentWithHandoffCommand: some View {
         editorModeContainer
-        .onReceive(NotificationCenter.default.publisher(for: .zoomIn)) { _ in
-            themeManager.adjustAllFontScales(by: 1)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .zoomOut)) { _ in
-            themeManager.adjustAllFontScales(by: -1)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .zoomReset)) { _ in
-            themeManager.resetAllFontScales()
-        }
         .onWindowCommand(.openRepoWithHandoff) { _ in
             handleOpenHandoffCommandSelection()
         }
     }
 
     private var editorContentWithLayoutPersistence: some View {
-        editorContentWithZoomCommands
+        editorContentWithHandoffCommand
         // Once per drag, after it settles: saving updates window state.
         .onReceive(paneSizes.objectWillChange.debounce(for: .milliseconds(300), scheduler: DispatchQueue.main)) { _ in
             saveLayoutDimensions()
@@ -317,11 +308,6 @@ struct EditorView: View {
         .onChange(of: showFileSidebar) { saveLayoutDimensions() }
         .onChange(of: showTerminal) { saveLayoutDimensions() }
         .onChange(of: showLLMPanel) { saveLayoutDimensions() }
-        .onChange(of: projectSidebarTab) { _, newValue in
-            if newValue != .files {
-                paneSizes.fileTree = max(paneSizes.fileTree, 420)
-            }
-        }
         .onChange(of: selectedFilePath) { oldPath, newPath in
             handleSelectedFileSelectionChange(from: oldPath, to: newPath)
         }

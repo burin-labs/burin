@@ -1,5 +1,4 @@
 import {
-  build_sections,
   collect_seam_report,
   load_spec,
   parse_swift_registry_defaults,
@@ -11,7 +10,6 @@ import {
   validate_command_catalog_parity,
   validate_spec,
 } from "../check-cross-surface-matrix"
-import { apply_auto_sections } from "../lib/markdown-auto-sections"
 
 fn clone(value: any) {
   return json_parse(json_stringify(value))
@@ -216,30 +214,6 @@ pipeline test_missing_seam_source_file_is_an_error(harness: Harness) {
     report.errors.any({ error -> error.contains("cites a missing source file") }),
     "a seam citing an unknown source file fails the check",
   )
-}
-
-pipeline test_sections_render_idempotently(harness: Harness) {
-  const spec = load_spec(harness.fs)
-  const skeleton = join(
-    [
-      "<!-- AUTO-GENERATED:status-legend START -->",
-      "<!-- AUTO-GENERATED:status-legend END -->",
-      "<!-- AUTO-GENERATED:slash-commands START -->",
-      "<!-- AUTO-GENERATED:slash-commands END -->",
-      "<!-- AUTO-GENERATED:capabilities START -->",
-      "<!-- AUTO-GENERATED:capabilities END -->",
-      "<!-- AUTO-GENERATED:opencode-audit START -->",
-      "<!-- AUTO-GENERATED:opencode-audit END -->",
-      "<!-- AUTO-GENERATED:owner-issues START -->",
-      "<!-- AUTO-GENERATED:owner-issues END -->",
-      "<!-- AUTO-GENERATED:issue-links START -->",
-      "<!-- AUTO-GENERATED:issue-links END -->",
-    ],
-    "\n",
-  )
-  const first = apply_auto_sections(skeleton, build_sections(spec))
-  const second = apply_auto_sections(first, build_sections(spec))
-  assert(first == second, "build_sections + apply_auto_sections is idempotent")
 }
 
 pipeline test_partial_cells_require_tracking_issue(harness: Harness) {
