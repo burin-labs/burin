@@ -400,7 +400,7 @@ fn pipelines_without_review_calls(copy: &Path) -> PathBuf {
     assert!(copied.success());
     let workspace = pipelines.join("lib/host/workspace.harn");
     let now = std::fs::read_to_string(&workspace).unwrap();
-    let call = "    host_call(\"workspace.keep_for_review\", {path: path, written: written})\n";
+    let call = "    harness.workspace.keep_for_review({path: path, written: written})\n";
     assert_eq!(now.matches(call).count(), 1);
     std::fs::write(&workspace, now.replace(call, "    nil\n")).unwrap();
     pipelines
