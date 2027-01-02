@@ -940,8 +940,8 @@ pub(super) fn cycle_mode(app: &mut App) {
         AgentMode::Ask => AgentMode::Architect,
         AgentMode::Architect => AgentMode::Agent,
     };
-    app.runtime.set_mode(next);
-    app.set_ui_notice(Some(format!("Mode set to {}.", next.as_str())));
+    let notice = app.choose_mode(next);
+    app.set_ui_notice(Some(notice));
 }
 
 /// Apply an [`Action`] to the app, sending a `session/prompt` through

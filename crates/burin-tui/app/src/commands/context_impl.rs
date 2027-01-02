@@ -105,11 +105,7 @@ impl CommandContext for AppCommandContext<'_> {
                 ));
             }
         };
-        self.app.runtime.set_mode(parsed);
-        Ok(Some(burin_tui_util::localized_format!(
-            "Mode set to {mode}.",
-            mode = mode
-        )))
+        Ok(Some(self.app.choose_mode(parsed)))
     }
 
     fn set_theme(&mut self, theme: &str) -> CommandResult {

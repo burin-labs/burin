@@ -89,6 +89,9 @@ impl BurinHostResponder {
                 }
                 payload.insert("task".to_string(), Value::String(task));
                 payload.remove("task_message_id");
+                if let Some(mode) = self.controls.turn_mode() {
+                    payload.insert("chat_mode".to_string(), Value::String(mode.to_string()));
+                }
                 if let Some(message_id) = self.controls.turn_message_id() {
                     payload.insert("task_message_id".to_string(), Value::String(message_id));
                 }

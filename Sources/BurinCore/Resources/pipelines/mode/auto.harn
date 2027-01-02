@@ -15,6 +15,7 @@ import {
 } from "../lib/host/runtime"
 import { host_project_root, host_session_edit_mark } from "../lib/host/workspace"
 import { dry_run_turn_preview, run_turn } from "../lib/runtime/agent-loop"
+import { mode_from_input } from "../lib/runtime/agent-tool-vocabulary"
 import { completion_receipt_at_limit } from "../lib/runtime/completion-judge"
 import {
   completion_receipt_for_turn,
@@ -33,26 +34,6 @@ import { maybe_write_run_reflection_for_turn } from "../lib/runtime/reflection"
 import { known_session_id } from "../lib/runtime/run-session"
 import { measured_turn_reply_present } from "../lib/runtime/turn-terminal-text"
 import { ToolRegistryExtension } from "../lib/tools/surface"
-
-fn selected_unified_mode(input: dict) -> string {
-  if input?.plan_only ?? false {
-    return "plan"
-  }
-  const selected = (input?.selected_mode ?? input?.chat_mode ?? "").trim().lower()
-  if selected == "plan" {
-    return "plan"
-  }
-  if selected == "ask" || selected == "research" {
-    return "ask"
-  }
-  if selected == "architect" {
-    return "architect"
-  }
-  if selected == "review" {
-    return "review"
-  }
-  return "agent"
-}
 
 fn tui_anchor_result(harness: Harness, text: string) -> string {
   host_set_result(harness, text)
@@ -197,7 +178,7 @@ pub fn run_auto_mode(harness: Harness, extend_tools: ToolRegistryExtension? = ni
   const _ = host_set_feature_audit(harness.runtime, build_run_feature_audit_source(harness))
   const input: dict = host_pipeline_input(harness.env) ?? {}
   const task: string = plan_handoff_task(input, host_task(harness.env))
-  const mode = selected_unified_mode(input)
+  const mode = mode_from_input(input)
   const transcript: dict = input?.transcript ?? {}
   if host_runtime_dry_run(harness.env) {
     const preview = dry_run_turn_preview(harness, transcript, task, mode, extend_tools)

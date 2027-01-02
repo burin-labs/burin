@@ -222,6 +222,7 @@ fn start_prompt_checkpoint(app: &mut App, text: String, blocks: Vec<Value>, type
         blocks,
         typed_prompt,
         echoed_message_id,
+        mode: app.runtime.mode(),
         ticket,
     });
     // Routine preparation is part of starting the turn. Keep the working
@@ -308,6 +309,7 @@ pub(in crate::core) fn deliver_pending_checkpoint_submission(
         &pending.text,
         pending.blocks.clone(),
         pending.echoed_message_id.clone(),
+        pending.mode,
     );
     if !app.is_turn_active() && app.queued_prompts.len() == queued_before {
         // Neither sent nor held for later (the send failed, or a restore was
