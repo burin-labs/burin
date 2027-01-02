@@ -657,7 +657,7 @@ pub fn define_rename_symbol_tool(tools: ToolRegistry, harness: Harness) -> ToolR
   return tool_define(
     tools,
     "rename_symbol",
-    "Rename a code symbol (function, type/class, or module-level name) across its uses in ONE call. Strongly prefer this over repeated `edit`s for a cross-file rename. When a language server is available it resolves the binding, and the rename also completes references the server misses, such as Rust doc links and macro bodies. Without one, the indexed fallback rewrites tree-sitter identifier tokens, not strings or comments; it refuses known same-name declaration and shadowing conflicts but cannot resolve every local binding. A language-server refusal stops the rename without writes. Pass `symbol`, `new_name`, `scope` (`file`, `module`, or `workspace`), and the defining `path`; add `line` and `kind` to identify an ambiguous seed. After it applies, inspect the changed files and run the project's build/test command.",
+    "Rename a function, type/class, or module-level name across its uses. Strongly prefer this over repeated `edit`s for a cross-file rename. Strings and comments may keep the old name, and without a language server it cannot resolve every local binding. After it applies, inspect the changed files and run the project's build/test command.",
     {
       compact: true,
       namespace: "write",
@@ -671,37 +671,34 @@ pub fn define_rename_symbol_tool(tools: ToolRegistry, harness: Harness) -> ToolR
         },
         new_name: {
           type: "string",
-          description:
-            "The replacement identifier. Must differ from `symbol` and be a valid identifier.",
+          description: "New name; must differ from `symbol` and be a valid identifier.",
           required: true,
         },
         scope: {
           type: "string",
           description:
-            "How far to rewrite: `file` (just the defining file's symbols), `module`, or `workspace` (follow references across the repo). Use `workspace` for a public symbol used elsewhere.",
+            "`file`, `module`, or `workspace`. Use `workspace` for a public symbol used elsewhere.",
           required: true,
         },
         path: {
           type: "string",
           description:
-            "Workspace-relative path to the file where `symbol` is DEFINED (e.g. `src/record.rs`). Find it with `search`/`look` first if unsure.",
+            "Workspace-relative file where `symbol` is DEFINED. Find it with `search`/`look` first if unsure.",
           required: true,
         },
         line: {
           type: "integer",
-          description:
-            "Optional 1-based line of the symbol's declaration; disambiguates a name declared more than once.",
+          description: "1-based declaration line, to pick one of several matches.",
           required: false,
         },
         kind: {
           type: "string",
-          description: "Optional symbol kind to disambiguate: Function | Type | Module.",
+          description: "Function | Type | Module, to pick one of several matches.",
           required: false,
         },
         dry_run: {
           type: "boolean",
-          description:
-            "When true, validate and report the planned edits without writing. Defaults to false.",
+          description: "Report the planned edits without writing.",
           required: false,
         },
       },

@@ -14,6 +14,7 @@ import SwiftUI
 extension NativeCodeEditorView.Coordinator {
     func scrollToLine(_ line: Int, in textView: NSTextView) {
         guard let lineRange = characterRange(forLine: line, in: textView) else { return }
+        openFolds(hiding: line - 1)
         let caret = NSRange(location: lineRange.location, length: 0)
         textView.setSelectedRange(caret)
         textView.scrollRangeToVisible(caret)

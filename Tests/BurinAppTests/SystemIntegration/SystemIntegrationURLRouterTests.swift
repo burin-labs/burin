@@ -5,13 +5,11 @@ import XCTest
 final class SystemIntegrationURLRouterTests: XCTestCase {
     override func setUp() async throws {
         try await super.setUp()
-        SystemIntegrationActionHandler.shared.unregister()
-        _ = SystemIntegrationActionQueue.shared.drain()
+        _ = SystemIntegrationActionHandler.shared.takeWaiting()
     }
 
     override func tearDown() async throws {
-        SystemIntegrationActionHandler.shared.unregister()
-        _ = SystemIntegrationActionQueue.shared.drain()
+        _ = SystemIntegrationActionHandler.shared.takeWaiting()
         try await super.tearDown()
     }
 
@@ -67,36 +65,15 @@ final class SystemIntegrationURLRouterTests: XCTestCase {
         )
     }
 
-    func testDemoURLParsesStartDemo() throws {
-        let url = try XCTUnwrap(URL(string: "burin://demo"))
-
-        XCTAssertEqual(SystemIntegrationURLRouter.action(for: url), .startDemo)
-    }
-
-    func testDispatcherQueuesActionsWhenNoHandlerIsRegistered() {
+    func testARequestWaitsForAWindow() {
         SystemIntegrationActionDispatcher.dispatch(
             .runAgentTask(prompt: "Explain this", projectPath: nil),
             activateApp: false
         )
 
         XCTAssertEqual(
-            SystemIntegrationActionQueue.shared.drain(),
+            SystemIntegrationActionHandler.shared.takeWaiting(),
             [.runAgentTask(prompt: "Explain this", projectPath: nil)]
         )
-    }
-
-    func testDispatcherUsesRegisteredHandler() {
-        var handled: [SystemIntegrationAction] = []
-        SystemIntegrationActionHandler.shared.register { action in
-            handled.append(action)
-        }
-
-        SystemIntegrationActionDispatcher.dispatch(
-            .openProject(path: "/tmp/demo"),
-            activateApp: false
-        )
-
-        XCTAssertEqual(handled, [.openProject(path: "/tmp/demo")])
-        XCTAssertTrue(SystemIntegrationActionQueue.shared.drain().isEmpty)
     }
 }

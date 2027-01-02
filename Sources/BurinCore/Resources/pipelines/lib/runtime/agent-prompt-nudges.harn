@@ -57,9 +57,8 @@ pub fn anchor_disambiguation_nudge_lines(_harness: Harness) -> list {
  * compute+verify precise/hard-to-verify results with tools, but answer trivial
  * conversational queries directly without escalating. Applies to EVERY answering
  * surface (general agent, read-only agent, explicit_patch) because a precise or a
- * trivial query can arrive on any of them — wired HERE (the live in-process loop)
- * rather than only in `builder_build_system_prompt`, which the unified loop never
- * calls. With the flag OFF this returns [] and the overlay is byte-identical.
+ * trivial query can arrive on any of them. With the flag OFF this returns [] and
+ * the overlay is byte-identical.
  *
  * `can_run` selects the wording, not whether the directive lands (#6868): the
  * default text prescribes the run/script tools, which a read-only lane cannot

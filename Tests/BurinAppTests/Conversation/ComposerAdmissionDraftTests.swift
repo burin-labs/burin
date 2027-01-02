@@ -101,6 +101,45 @@ final class ComposerAdmissionDraftTests: XCTestCase {
     }
 }
 
+/// A class of its own, because GitHub's Macs leave out the one above.
+@MainActor
+final class QuestionKeepsDraftTests: XCTestCase {
+    func testTextWrittenWhileAQuestionTakesOnlyItsChoicesWaitsForTheAnswer() async throws {
+        for surface in [AdmissionComposerFixture.Surface.agent, .panel] {
+            let fixture = try AdmissionComposerFixture(surface: surface, window: .idle)
+            defer { fixture.close() }
+            let manager = fixture.manager
+            let reply = Task {
+                await manager.requestPlannerQuestion(AgentQuestionRequest(
+                    question: "May I change files?", options: ["Change files", "Only answer"], yesOptions: ["Change files"]
+                ))
+            }
+            await TestWait.until("the question") { manager.pendingPlannerQuestion != nil }
+            let question = try XCTUnwrap(manager.pendingPlannerQuestion)
+            let draft = "only look at src"
+            fixture.post(insert: draft, submit: false)
+            let appeared = await fixture.waitForDraft(draft)
+            XCTAssertTrue(appeared)
+
+            fixture.post(insert: nil, submit: true)
+            try await Task.sleep(nanoseconds: 100_000_000)
+            fixture.layout()
+            XCTAssertTrue(fixture.containsDraft(draft), "the text must stay in the field")
+            XCTAssertEqual(manager.pendingPlannerQuestion, question)
+
+            manager.submitPlannerAnswer(entryID: question.id, answer: "Only answer")
+            let answer = await reply.value
+            XCTAssertEqual(answer, "Only answer")
+            let before = manager.executionGeneration
+            fixture.post(insert: nil, submit: true)
+            await TestWait.until("the text sent") {
+                fixture.layout()
+                return !fixture.containsDraft(draft) && manager.executionGeneration != before
+            }
+        }
+    }
+}
+
 @MainActor
 private final class AdmissionComposerFixture {
     enum Surface { case agent, panel }

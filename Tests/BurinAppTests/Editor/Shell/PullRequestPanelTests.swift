@@ -15,7 +15,7 @@ final class PullRequestPanelTests: XCTestCase {
 
     /// Both windows show a pull request 7, each of its own project.
     func testReviewWithAIAsksTheChatOfItsOwnWindow() throws {
-        AccessibilityProbe.enable()
+        AccessibilityProbe.enable(for: self)
         var asked: [[String]] = [[], []]
         for (index, repository) in ["example/first", "example/second"].enumerated() {
             let service = GitHubService(session: .stubbed, token: Just("not-a-token").eraseToAnyPublisher())

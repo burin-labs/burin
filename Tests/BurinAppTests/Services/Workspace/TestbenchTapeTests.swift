@@ -17,7 +17,7 @@ final class TestbenchTapeTests: XCTestCase {
             "branch": .string("sk-feature-branch")
         ]
 
-        let rendered = TestbenchPayloadRedactor.prettyJSON(TestbenchPayloadRedactor.redact(["response": .dict(response)]))
+        let rendered = try TestbenchPayloadRedactor.redact(.dict(["response": .dict(response)])).jsonString()
 
         XCTAssertTrue(rendered.contains("[hidden]"))
         XCTAssertTrue(rendered.contains("[redacted]"))
@@ -28,14 +28,14 @@ final class TestbenchTapeTests: XCTestCase {
         XCTAssertTrue(rendered.contains("sk-feature-branch"))
     }
 
-    func testPayloadRenderingRedactsAuthorizationAndEscapedNewlineSecrets() {
+    func testPayloadRenderingRedactsAuthorizationAndEscapedNewlineSecrets() throws {
         let payload: [String: HarnValue] = [
             "headers": .string("Authorization: Bearer provider-secret-key"),
             "log": .string(#"FIREWORKS_API_KEY=fireworks-escaped-secret\nx-api-key: provider-secret-key"#),
             "safe": .string("Set FIREWORKS_API_KEY in your environment")
         ]
 
-        let rendered = TestbenchPayloadRedactor.prettyJSON(TestbenchPayloadRedactor.redact(payload))
+        let rendered = try TestbenchPayloadRedactor.redact(.dict(payload)).jsonString()
 
         XCTAssertTrue(rendered.contains("Authorization: Bearer [redacted]"))
         XCTAssertTrue(rendered.contains(#"FIREWORKS_API_KEY=[redacted]\\nx-api-key: [redacted]"#))
@@ -44,7 +44,7 @@ final class TestbenchTapeTests: XCTestCase {
         XCTAssertFalse(rendered.contains("provider-secret-key"))
     }
 
-    func testPayloadRenderingStructurallyExcludesProtectedProfileValues() {
+    func testPayloadRenderingStructurallyExcludesProtectedProfileValues() throws {
         let sentinel = "profile-value-must-never-reach-a-tape"
         let payload: [String: HarnValue] = [
             "protected_values": .dict([
@@ -56,7 +56,7 @@ final class TestbenchTapeTests: XCTestCase {
             ])
         ]
 
-        let rendered = TestbenchPayloadRedactor.prettyJSON(TestbenchPayloadRedactor.redact(payload))
+        let rendered = try TestbenchPayloadRedactor.redact(.dict(payload)).jsonString()
 
         XCTAssertFalse(rendered.contains(sentinel))
         XCTAssertTrue(rendered.contains("[redacted]"))

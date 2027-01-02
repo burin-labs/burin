@@ -130,7 +130,7 @@ struct FileTreeView: View {
             // Header with focused file-tree root and open folder button
             HStack(spacing: 8) {
                 Text(fileSystem.focusedRootDisplayName)
-                    .font(.headline)
+                    .font(.burin(BurinFontSize.subheadline, weight: .bold))
                     .lineLimit(1)
 
                 Spacer()

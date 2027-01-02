@@ -14,7 +14,6 @@ final class MountedEditorWindow {
     let hosting: NSHostingView<EditorView>
     let directory: URL
     private let window: FrontWindow
-    private var savedEnvironment: [String: String?] = [:]
     private let ownsDirectory: Bool
 
     /// `beside` opens a second window on that window's project.
@@ -32,12 +31,8 @@ final class MountedEditorWindow {
             try text.write(to: directory.appendingPathComponent(name), atomically: true, encoding: .utf8)
         }
         try prepare(directory)
-        if opensProject { for (key, value) in ["BURIN_UI_AUTOMATION": "1", "BURIN_UI_TEST_PROJECT_PATH": directory.path] {
-            savedEnvironment[key] = ProcessInfo.processInfo.environment[key]
-            setenv(key, value, 1)
-        } }
+        if opensProject { services.take(.openProject(path: directory.path)) }
         hosting = NSHostingView(rootView: EditorView(
-            initialProjectPath: opensProject ? directory.path : nil,
             launchOptions: FirstRunLaunchOptions(arguments: [], welcomesNewUsers: false),
             services: services,
             fileSystem: fileSystem
@@ -66,9 +61,6 @@ final class MountedEditorWindow {
         }
         closeKeepingFiles()
         services.documents.closeAll()
-        for (key, value) in savedEnvironment {
-            if let value { setenv(key, value, 1) } else { unsetenv(key) }
-        }
         if ownsDirectory { try? FileManager.default.removeItem(at: directory) }
     }
 
@@ -139,6 +131,8 @@ final class MountedEditorWindow {
 /// A window that isn't in front takes a first click for itself.
 final class FrontWindow: NSWindow {
     override var isKeyWindow: Bool { true }
+    /// A request from outside brings its window forward. A test's stays off the screen.
+    override func makeKeyAndOrderFront(_ sender: Any?) {}
 
     /// SwiftUI ignores presses in a window that was never shown. This one is
     /// shown without a trace: beside every screen, and transparent.

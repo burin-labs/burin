@@ -157,45 +157,6 @@ export interface BoundaryCheckReport {
 
 const PRIORITY_TARGETS: PriorityTarget[] = [
   {
-    name: "ExecutionFrame",
-    description:
-      "Hot-path execution state threaded through intake, context building, and agenda selection.",
-    functionNames: ["execution_frame", "build_agenda", "run_agenda_loop", "build_agent_context"],
-    paramNames: ["frame"],
-    fileHints: ["runtime/pipeline.harn", "context/agenda.harn", "context/builder.harn"],
-  },
-  {
-    name: "EvidenceItem",
-    description:
-      "Typed evidence records described in the `context/primitives/` subtree and consumed by agenda/context helpers.",
-    functionNames: [
-      "typed_evidence_item",
-      "select_evidence",
-      "agenda_evidence_id",
-      "agenda_render_evidence_summary",
-      "required_context_evidence",
-    ],
-    paramNames: ["item"],
-    fileHints: ["context/primitives/", "context/agenda.harn", "context/builder.harn"],
-  },
-  {
-    name: "LaneContract",
-    description:
-      "Execution contract / lane policy dicts that drive context, workflow, and drift checks.",
-    functionNames: [
-      "execution_contract_from_intake",
-      "execution_contract",
-      "check_lane_matches_shape",
-      "check_target_present",
-      "check_first_action_budget",
-      "check_no_premature_discovery",
-      "check_scoped_verification",
-      "check_stage_sequence",
-    ],
-    paramNames: ["contract"],
-    fileHints: ["runtime/pipeline.harn", "runtime/transcript-drift.harn", "context/builder.harn"],
-  },
-  {
     name: "InvestigationAgendaItem",
     description: "Agenda blocker/question items normalized and mutated inside `agenda.harn`.",
     functionNames: [
@@ -1189,8 +1150,6 @@ function resolveBoundaryType(type: string, aliases: TypeAliasAudit[]): string {
 }
 
 const PRIORITY_CONTRACT_STRUCTS = new Set([
-  "ExecutionFrame",
-  "LaneContract",
   "InvestigationAgendaItem",
   "CheckpointArtifact",
   "ToolCallResult",
@@ -1819,16 +1778,7 @@ export function renderMarkdown(audit: AuditResult): string {
   lines.push("## Migration Notes")
   lines.push("")
   lines.push(
-    "- `ExecutionFrame`, `LaneContract`, and `InvestigationAgendaItem` have the clearest static keysets and the broadest fan-out.",
-  )
-  lines.push(
-    "- `typed_evidence_item` already behaves like a constructor; the remaining risk is downstream direct dict access on evidence items.",
-  )
-  lines.push(
     "- Several `dict` values are true maps (`seen`, `tool_counts`, grounded-token stores). Those should stay maps and are intentionally separated by the shape classifier.",
-  )
-  lines.push(
-    "- The most migration-sensitive files are `runtime/pipeline.harn`, `context/agenda.harn`, `context/builder.harn`, `runtime/transcript-drift.harn`, and `runtime/reflection.harn`.",
   )
   lines.push("")
   return lines.join("\n")

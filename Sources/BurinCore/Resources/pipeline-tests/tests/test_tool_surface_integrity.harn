@@ -302,7 +302,7 @@ pipeline test_edit_surface_keeps_core_affordances(harness: Harness, task: any) {
   const edit_description = edit_tool?.description ?? ""
   assert(
     edit_description.contains("Every action requires `path`")
-      && edit_description.contains("Measure twice, cut once")
+      && edit_description.contains("Ground the exact current target")
       && edit_description.contains("add sibling/member")
       && edit_description.contains("insert_function")
       && edit_description.contains("insert_before")

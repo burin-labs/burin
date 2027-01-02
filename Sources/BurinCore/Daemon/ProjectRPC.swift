@@ -200,8 +200,12 @@ public enum ProjectRPC {
     }
 
     private static func metadataSave(metadataManager: MetadataManager) -> ACPValue {
-        try? metadataManager.save()
-        return .null
+        do {
+            try metadataManager.save()
+            return .null
+        } catch {
+            return .object(["error": .string(MetadataNotSaved(cause: error).localizedDescription), "is_error": .bool(true)])
+        }
     }
 
     private static func metadataStale(metadataManager: MetadataManager) -> ACPValue {

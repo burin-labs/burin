@@ -37,6 +37,8 @@ impl BurinHostResponder {
             // before (this arm fell through to the `Value::Null` catch-all).
             "metadata_get" => directory_metadata::respond_get(&self.project_root, args),
             "metadata_set" => directory_metadata::respond_set(&self.project_root, args),
+            // Every `metadata_set` has already saved its change.
+            "metadata_save" => HostResponse::Ok(Value::Null),
             // Per-checkout live-presence coordination so two agents in ONE
             // working copy never silently clobber each other. The `op` arg
             // selects: `peers` (read-only scan), `claim` (scan + decide +

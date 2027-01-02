@@ -76,9 +76,6 @@ pub const CHURN_FACTS_CALL_ROLE: string = "burin.context.churn_facts"
 /** Shared context enrichment. */
 pub const ENRICHMENT_CALL_ROLE: string = "burin.context.enrichment"
 
-/** Triages which paths are worth reading as evidence. */
-pub const PATH_EVIDENCE_CALL_ROLE: string = "burin.context.path_evidence"
-
 /** Fills file-tree caption gaps after repository material has been checked. */
 pub const FILE_BLURB_CALL_ROLE: string = "burin.file_blurb"
 
@@ -139,7 +136,6 @@ pub fn burin_call_roles() -> list<string> {
     AGENDA_ANSWER_CALL_ROLE,
     CHURN_FACTS_CALL_ROLE,
     ENRICHMENT_CALL_ROLE,
-    PATH_EVIDENCE_CALL_ROLE,
     FILE_BLURB_CALL_ROLE,
     CRITIC_VET_CALL_ROLE,
     EXTERNAL_ACTION_REVIEW_CALL_ROLE,

@@ -107,6 +107,24 @@ final class OpeningWithoutChatsTests: XCTestCase {
         XCTAssertEqual(history.activeCanonicalSessionID(), "second")
     }
 
+    func testTabsOfAProjectLeftBeforeItsChatsComeBack() throws {
+        let chats = hold()
+        try openWindow(holdsCommands: false) { _ in chats.pass(); return [] }
+        TestWait.until("the first project's chats asked for") { chats.isAsked }
+        window.open("a.txt")
+        let second = try folder()
+        let next = ProjectServices.at(second.path)
+        projects.append(next)
+        next.chatHistory.canonicalSessionLoader = { _ in [] }
+        XCTAssertTrue(window.fileSystem.openFolder(at: second.path))
+        TestWait.until("the first project's tab to close") { window.services.documents[window.path("a.txt")] == nil }
+
+        XCTAssertTrue(window.fileSystem.openFolder(at: window.directory.path))
+        TestWait.until("the first project's tab again") { window.services.documents[window.path("a.txt")] != nil }
+        XCTAssertEqual(window.services.selection.path, window.path("a.txt"))
+        XCTAssertEqual(history.listState, .loading, "the chats answered, so this proved nothing")
+    }
+
     private var history: ChatHistoryService { window.services.conversation.chatHistory }
 
     private func hold() -> Held {

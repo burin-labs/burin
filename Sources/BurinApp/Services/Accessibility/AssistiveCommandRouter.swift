@@ -16,6 +16,21 @@ enum AssistiveCommandUserInfoKey {
     static let submitSynchronously = "submitSynchronously"
 }
 
+/// The commands of `burin://assistive/...`.
+enum AssistiveCommand: String, CaseIterable {
+    case dictate
+    case focusChat = "focus-chat"
+    case openCommandPalette = "open-command-palette"
+    case openActionPalette = "open-action-palette"
+    case openHome = "open-home"
+    case openSettings = "open-settings"
+    case nextTab = "next-tab"
+    case previousTab = "previous-tab"
+    case startPlan = "start-plan"
+    case runLastBuild = "run-last-build"
+    case openFile = "open-file"
+}
+
 @MainActor
 enum AssistiveCommandRouter {
     /// The folder a link may open files from, which is that of the project in
@@ -29,32 +44,35 @@ enum AssistiveCommandRouter {
             return false
         }
 
-        guard let command = commandName(from: url) else { return false }
+        guard let command = commandName(from: url).flatMap(AssistiveCommand.init) else { return false }
         switch command {
-        case "focus-chat":
+        case .focusChat:
             notificationCenter.post(name: .focusAIChatInput, object: nil)
-        case "dictate":
-            routeDictation(url, notificationCenter: notificationCenter)
-        case "open-command-palette":
+        case .dictate:
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+            if let text = items?.first(where: { $0.name == "text" })?.value, !text.isEmpty {
+                ProjectWindows.shared.frontServices?.fillMessageBox(text)
+            } else {
+                notificationCenter.post(name: .focusAIChatInput, object: nil)
+            }
+        case .openCommandPalette:
             notificationCenter.post(name: .commandPalette, object: nil)
-        case "open-action-palette":
+        case .openActionPalette:
             notificationCenter.post(name: .actionPalette, object: nil)
-        case "open-home":
+        case .openHome:
             notificationCenter.post(name: .openHomeDashboard, object: nil)
-        case "open-settings":
+        case .openSettings:
             notificationCenter.post(name: .openSettings, object: nil)
-        case "next-tab":
+        case .nextTab:
             notificationCenter.post(name: .nextTab, object: nil)
-        case "previous-tab":
+        case .previousTab:
             notificationCenter.post(name: .previousTab, object: nil)
-        case "start-plan":
+        case .startPlan:
             notificationCenter.post(name: .startPlanMode, object: nil)
-        case "run-last-build":
-            notificationCenter.post(name: .runLastBuildCommand, object: nil)
-        case "open-file":
+        case .runLastBuild:
+            ProjectWindows.shared.frontServices?.fillMessageBox(EditorServices.buildRequest)
+        case .openFile:
             routeOpenFile(url, notificationCenter: notificationCenter)
-        default:
-            return false
         }
         return true
     }
@@ -68,31 +86,6 @@ enum AssistiveCommandRouter {
             return queryCommand
         }
         return url.pathComponents.dropFirst().first
-    }
-
-    private static func routeDictation(
-        _ url: URL,
-        notificationCenter: NotificationCenter
-    ) {
-        // F5 mitigation: a URL handler from any browser must NEVER cause the
-        // chat input to auto-submit. We always insert as a draft; the user
-        // makes the explicit submit decision themselves. We deliberately
-        // ignore any `submit` / `auto_submit` query param.
-        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              let text = components.queryItems?.first(where: { $0.name == "text" })?.value,
-              !text.isEmpty else {
-            notificationCenter.post(name: .focusAIChatInput, object: nil)
-            return
-        }
-        let append = components.queryItems?.first(where: { $0.name == "append" })?.value != "false"
-        notificationCenter.post(
-            name: .focusAIChatInput,
-            object: nil,
-            userInfo: [
-                AssistiveCommandUserInfoKey.insertText: text,
-                AssistiveCommandUserInfoKey.appendText: append
-            ]
-        )
     }
 
     private static func routeOpenFile(

@@ -12,7 +12,6 @@ struct WorktreeManagerView: View {
     @ObservedObject var gitService: GitService
     let onDidChangeWorktrees: () -> Void
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.openWindow) private var openWindow
 
     @State private var worktrees: [WorktreeInfo] = []
     @State private var isLoading = false
@@ -408,7 +407,7 @@ struct WorktreeManagerView: View {
     }
 
     private func openWorktreeWindow(path: String) {
-        openWindow(value: path)
+        SystemIntegrationActionDispatcher.dispatch(.openProject(path: path))
     }
 
     private func startWorktreeSync(worktreePath: String, parentRoot: String) {

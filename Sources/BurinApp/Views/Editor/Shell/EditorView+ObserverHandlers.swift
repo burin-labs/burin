@@ -10,7 +10,8 @@ import os
 private let contentViewObserversLogger = Logger(subsystem: "com.burin.code", category: "ContentViewObservers")
 
 extension EditorView {
-    /// Configure everything a newly opened project needs.
+    /// Configure everything a newly opened project needs, in the editor and in
+    /// agent mode.
     ///
     /// A project is open as soon as its files are. Its chats and its commands
     /// come when they come: both can take long, or never answer.
@@ -43,7 +44,7 @@ extension EditorView {
         } ?? false
         if let newRoot { bringBackProjectTabs(of: newRoot) }
         applyAutomationBootstrapIfNeeded()
-        if !isFileComing { await openInitialProjectLandingIfNeeded(opening, of: newRoot) }
+        if !isFileComing, !isAgentMode { await openInitialProjectLandingIfNeeded(opening, of: newRoot) }
         guard isStill(opening, newRoot) else { return }
 
         if let newRoot {
@@ -123,6 +124,7 @@ extension EditorView {
         RepoScanner.shared.configure(projectRoot: root)
         RepoScanner.shared.scan()
         recentProjects.recordProject(path: root, name: workspace.primary.displayName)
+        Task { await detectWorktree(of: root) }
         canvasStore = getOrCreateCanvasStore(projectRoot: root)
         extensionRegistry.scan(projectRoot: root, workspaceTrust: trustLevel)
         for entry in extensionRegistry.contributions(ofKind: ContributionKind.theme) {
@@ -499,10 +501,9 @@ extension EditorView {
 
         // Build environment with API keys and provider info so the Harn VM
         // knows which LLM provider/model to use (matches agent loop behavior)
-        var llmEnv = await HarnLLMEnvironment.build(providerName: provider.harnProviderName)
+        var llmEnv = await HarnLLMEnvironment.build(providerName: provider.harnProviderName, requestLimitSeconds: 180)
         llmEnv["HARN_LLM_PROVIDER"] = provider.harnProviderName
         llmEnv["HARN_LLM_MODEL"] = provider.modelId
-        llmEnv["HARN_LLM_TIMEOUT"] = "180"
 
         var store = DirectoryMetadataStore.load(from: projectRoot)
             ?? DirectoryMetadataStore.build(from: scanResult)
@@ -513,8 +514,14 @@ extension EditorView {
         }
         store.compact()
         do {
-            try store.save(to: projectRoot)
+            // Away from the main thread, because a save waits while another program uses the files.
+            try await Task.detached { [store] in try store.save(to: projectRoot) }.value
         } catch {
+            await MainActor.run {
+                NotificationManager.shared.addNotification(
+                    .error("Burin couldn't save what it learned about this project. Analyze it again to retry.")
+                )
+            }
             contentViewObserversLogger.error("Failed to save enrichment metadata for \(projectRoot, privacy: .public): \(error.localizedDescription, privacy: .public)")
         }
     }

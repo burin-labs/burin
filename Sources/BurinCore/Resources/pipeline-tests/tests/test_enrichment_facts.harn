@@ -4,16 +4,11 @@
 //   - per-facet prompt construction across five languages (pytest, vitest,
 //     go-test, cargo, swift-testing) keeps each prompt focused and self-
 //     contained
-//   - convention_fact is a recognized typed_evidence_item kind
-//   - convention_fact items round-trip through select_evidence
-//   - convention_fact_items_for projects persisted facets back into typed
-//     evidence with provenance / freshness / confidence intact
 import {
   build_cross_file_conventions_prompt,
   build_source_conventions_prompt,
   build_test_conventions_prompt,
 } from "../../pipelines/lib/context/enrich/enrich-conventions"
-import "../../pipelines/lib/context/primitives/path-evidence"
 
 /**
  * The Python (pytest) test_conventions prompt embeds helper + sample
@@ -271,61 +266,4 @@ pipeline test_cross_file_conventions_prompt(harness: Harness, task: any) {
   )
   assert(prompt.contains("src/api/users.py"), "api dir sample path should appear")
   assert(prompt.contains("src/services/users.py"), "services dir sample path should appear")
-}
-
-/**
- * convention_fact is a valid typed_evidence_item kind and survives
- * round-tripping through select_evidence.
- */
-pipeline test_convention_fact_kind_round_trip(harness: Harness, task: any) {
-  const test_item = typed_evidence_item(
-    harness.clock,
-    "convention_fact",
-    {
-      facet: "test_conventions",
-      field: "assertion_style",
-      value: "plain `assert` + `pytest.raises`",
-      sample_paths: ["tests/test_users.py"],
-      confidence: 0.85,
-      dir: "tests",
-    },
-    "tier2_enrichment",
-    evidence_provenance(harness.clock, "metadata:facts.test_conventions", ["tests"]),
-    "fresh",
-    0.85,
-    "",
-  )
-  const source_item = typed_evidence_item(
-    harness.clock,
-    "convention_fact",
-    {
-      facet: "source_conventions",
-      field: "import_style_by_layer",
-      value: "service modules import models directly; no HTTP wrappers",
-      sample_paths: ["src/users/service.py"],
-      confidence: 0.7,
-      dir: "src/users",
-    },
-    "tier2_enrichment",
-    evidence_provenance(harness.clock, "metadata:facts.source_conventions", ["src/users"]),
-    "fresh",
-    0.7,
-    "",
-  )
-  const unrelated = typed_evidence_item(
-    harness.clock,
-    "target_file",
-    "src/users/service.py",
-    "tier0_deterministic",
-    evidence_provenance(harness.clock, "task_path"),
-    "fresh",
-    nil,
-    "",
-  )
-  const items = [test_item, source_item, unrelated]
-  const all_facts = select_evidence(harness.clock, items, "convention_fact")
-  assert(
-    len(all_facts) == 2,
-    "all convention_fact items must surface; non-convention items must not",
-  )
 }
