@@ -1164,7 +1164,7 @@ mod tests {
     fn a_ceiling_stop_says_so_in_the_transcript_without_internal_wording() {
         let evidence = StopEvidence::default();
         let summary = incomplete_reason_summary("agent_terminal_policy_budget", &evidence);
-        assert_eq!(summary, "Stopped at a session limit.");
+        assert_eq!(summary, "Stopped at a limit.");
     }
 
     #[test]

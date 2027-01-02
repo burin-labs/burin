@@ -673,6 +673,8 @@ public final class ExternalHarnRuntime: @unchecked Sendable {
             projectRoot: plan.workspaceRoot,
             baseEnvironment: baseEnvironment
         )
+        // A server outlives the choice between prepared answers and a model.
+        env[HarnVMBridge.modelCallsDisabledKey] = baseEnvironment[HarnVMBridge.modelCallsDisabledKey]
         env["HARN_PROJECT_ROOT"] = plan.workspaceRoot
         env["BURIN_HARN_WORKSPACE_ANCHOR"] = plan.workspaceRoot
         env["BURIN_HARN_RUNTIME_MODE"] = "external_serve"

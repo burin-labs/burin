@@ -103,6 +103,38 @@ final class TestbenchReplayStore: ObservableObject {
         }
     }
 
+    /// Delete one recorded run for good, then the copy of the project it kept
+    /// unless another run uses it. The runtime decides that, and a later
+    /// recording does the same should it not run now. `onDeleted` runs as soon
+    /// as the run is gone, and not when it stays.
+    func deleteRun(_ tape: TestbenchTapeSummary, onDeleted: () -> Void = {}) async {
+        guard let projectRoot, recording?.isRunning != true, replay?.isRunning != true else { return }
+        guard let run = TestbenchTapeDiscovery.deletableRun(tapePath: tape.path, projectRoot: projectRoot) else {
+            lastError = String(localized: "This run isn't in Burin's folder for this project, so Burin didn't delete it.")
+            return
+        }
+        // Asked again here: the list may be older than the run.
+        guard StudioRunFile.load(tapePath: tape.path)?.isRunning != true else {
+            refresh()
+            lastError = String(localized: "This run is still going. Refresh the list once it has ended.")
+            return
+        }
+        do {
+            try FileManager.default.removeItem(at: run)
+        } catch {
+            lastError = error.localizedDescription
+            return
+        }
+        onDeleted()
+        if [replay?.originalTapePath, replay?.replayTapePath].contains(tape.path) { replay = nil }
+        lastError = nil
+        refresh()
+        guard let binary = HarnVMBridge.findBurinRuntimeBinary() else { return }
+        _ = await BoundedCLIProcessRunner.run(
+            binaryPath: binary, arguments: ["headless", "agent", "--remove-unused-copies"],
+            projectRoot: projectRoot, environment: ProcessInfo.processInfo.environment, timeoutSeconds: 300)
+    }
+
     /// Index the selected run off the main thread.
     private func loadSelectedTape() {
         indexTask?.cancel()

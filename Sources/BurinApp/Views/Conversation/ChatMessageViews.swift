@@ -94,6 +94,8 @@ struct ChatEntryView: View {
                         text: entry.displayText ?? entry.text,
                         entryId: entry.id,
                         injectState: entry.injectState,
+                        isUnsent: entry.isUnsent,
+                        onRetryUnsent: onRetry,
                         canRewind: entry.historyAnchor != nil && entry.callerMessageId != nil,
                         onStartSideChat: onStartSideChat,
                         onReplacePendingInject: onReplacePendingInject,
@@ -136,7 +138,7 @@ struct ChatEntryView: View {
                         AssistantTextView(text: entry.text, isStreaming: entry.isStreaming, isPlanPhase: entry.isPlanPhase, entryId: entry.id, projectRoot: projectRoot)
                             .contextMenu {
                                 sideChatAction
-                                if let onRetry { Button(L10n.Chat.retry, action: onRetry) }
+                                if let onRetry { Button(L10n.Chat.sendAgain, action: onRetry) }
                                 if !entry.isStreaming {
                                     Button(L10n.Chat.captureHypothesis) {
                                         postHypothesisCapture(
@@ -316,6 +318,8 @@ struct UserMessageView: View {
     let text: String
     let entryId: UUID
     var injectState: ChatEntryInjectState?
+    var isUnsent = false
+    var onRetryUnsent: (() -> Void)?
     /// Harn's history holds this message, so the conversation can fork before it.
     var canRewind = false
     var onStartSideChat: (() -> Void)?
@@ -370,7 +374,7 @@ struct UserMessageView: View {
         case .revoked:
             return ", revoked before delivery"
         case .delivered, .none:
-            return ""
+            return isUnsent ? ", \(L10n.Chat.notSent)" : ""
         }
     }
 
@@ -424,6 +428,7 @@ struct UserMessageView: View {
                 }
                 inlineStateBadge
                     .accessibilityHidden(true)
+                if isUnsent { MessageRetryLine(text: L10n.Chat.notSent, onRetry: onRetryUnsent) }
                 if canPreviewTurnRewind {
                     Button(action: { onPreviewTurnRewind?(entryId) }, label: {
                         Image(systemName: "arrow.uturn.backward.circle")

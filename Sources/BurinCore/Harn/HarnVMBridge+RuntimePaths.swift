@@ -34,6 +34,8 @@ extension HarnVMBridge {
         )
     }
 
+    static let modelCallsDisabledKey = "HARN_LLM_CALLS_DISABLED"
+
     public static func runtimeEnvironment(
         projectRoot: String,
         baseEnvironment: [String: String] = [:]
@@ -52,6 +54,11 @@ extension HarnVMBridge {
         }
         if env["HARN_WORKTREE_DIR"] == nil {
             env["HARN_WORKTREE_DIR"] = paths.worktreeRoot
+        }
+        // With prepared answers, Harn takes those and asks no model: not for the
+        // turn, and not for a summary, a name or a caption beside it.
+        if TestbenchRunSettings.saved(in: projectRoot).mode == .mock {
+            env[modelCallsDisabledKey] = "1"
         }
         return env
     }

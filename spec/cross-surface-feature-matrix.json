@@ -188,7 +188,7 @@
       },
       "tui": {
         "status": "supported",
-        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/analyze-feedback) + crates/burin-tui/util/src/feedback_analysis.rs + .claude/skills/analyze-burin-feedback/SKILL.md",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/analyze-feedback) + crates/burin-tui/util/src/feedback_analysis.rs",
         "headless_supported": false,
         "headless_reason": "The analyzer is a report workflow, not a batch agent subcommand yet."
       }
@@ -1864,7 +1864,7 @@
       },
       "tui": {
         "status": "supported",
-        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs BUILTIN_COMMANDS + primeSlashCommandsFromDaemon; headless: crates/burin-tui/headless/src/subcommands/selfcontained.rs (commands) + burin headless commands + crates/burin-tui/commands/src/custom.rs (project/user custom commands from <projectRoot>/.burin/commands/*.md and ~/.burin/commands/*.md; builtins win, project shadows user) + crates/burin-tui/commands/src/extensions.rs (extension-pack contributed commands)",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs BUILTIN_COMMANDS + primeSlashCommandsFromDaemon; headless: crates/burin-tui/headless/src/subcommands/selfcontained.rs (commands) + burin headless commands + crates/burin-tui/commands/src/custom.rs (project/user custom commands from <projectRoot>/.burin/commands/*.md and ~/.burin/commands/*.md; builtins win, project shadows user)",
         "headless_supported": true
       }
     },

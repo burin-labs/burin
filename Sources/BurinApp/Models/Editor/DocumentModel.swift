@@ -234,8 +234,8 @@ class DocumentModel: ObservableObject {
     /// Sent as soon as `content` has changed. Editors listen to this and do not
     /// wait to be redrawn: a covered window may not be for a long time.
     let didChange = PassthroughSubject<Void, Never>()
-    /// Where the caret was when this file's editor last left the screen.
-    var lastSelection: NSRange?
+    /// Where its editors were, for when its tab comes back.
+    let places = EditorPlaces()
 
     /// The syntax colors of `content`, shared by everything that shows it.
     let syntax = DocumentSyntax()
@@ -330,23 +330,6 @@ class DocumentModel: ObservableObject {
             content = edit(content)
         }
         if !diskReadFailed { startWatching() }
-    }
-
-    nonisolated func cleanUp() {
-        // Called when document is no longer needed
-    }
-
-    func loadFile() async {
-        do {
-            let data = try readFile()
-            self.content = data
-            self.savedContent = data
-            self.isUntitledDraft = false
-            self.isDeletedOnDisk = false
-            self.conflict = nil
-        } catch {
-            self.lastError = "Failed to load file: \(error.localizedDescription)"
-        }
     }
 
     /// Changes the text as one step. It is saved too if it had no unsaved edits

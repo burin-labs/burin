@@ -79,11 +79,10 @@ extension AgentModeView {
                 ) {
                     Button(L10n.AgentMode.clearConversation, role: .destructive) {
                         conversation.clearConversation()
-                        artifactManager.clearAll()
                     }
                     Button("Cancel", role: .cancel) { }
                 } message: {
-                    Text("This clears the whole transcript and any open artifacts. This can't be undone.")
+                    Text("This clears all messages in the current conversation. This can't be undone.")
                 }
             }
 

@@ -86,6 +86,8 @@ extension SettingsView {
             .provider(named: modelRegistry.selectedProvider.harnName)?
             .dataHandling
         let preview = dataControlsPreview
+        let postureIsKnown = !dataControlsProfileUnreadable && preview?.dataPosture != nil
+        let routeDefault = preview?.dataControlsOutcome == nil ? nil : preview?.trainingDefault
 
         VStack(alignment: .leading, spacing: 6) {
             Text(SettingsL10n.Model.dataHandlingTitle)
@@ -93,8 +95,8 @@ extension SettingsView {
                 .foregroundColor(BurinColors.textMuted)
 
             Text(SettingsL10n.Model.dataHandlingBurinPromise)
-            Text(dataPostureLine(preview))
-                .accessibilityIdentifier("data-controls-posture")
+            // Anything that is wrong stays in view; the normal posture is a detail.
+            if !postureIsKnown { postureText(preview) }
             if preview?.dataControlsRefusal == .trainingWithoutControl {
                 Text(SettingsL10n.Model.dataHandlingPostureRefuses)
                     .foregroundColor(BurinColors.warning)
@@ -102,27 +104,34 @@ extension SettingsView {
 
             // The selected route's own answer when Harn resolved it: a model
             // row can declare the opposite of its provider.
-            if let preview, preview.dataControlsOutcome != nil,
-               let trainingDefault = preview.trainingDefault {
-                Text(routeTrainingLine(modelRegistry.selectedModel.id, trainingDefault))
+            if let routeDefault {
+                Text(routeTrainingLine(modelRegistry.selectedModel.id, routeDefault))
                     .accessibilityIdentifier("data-controls-route")
-                if let note = preview.dataControlsNote {
-                    Text(CatalogCopyL10n.text(note))
-                }
             } else if let handling {
                 Text(providerTrainingLine(providerName, handling.trainingDefault))
-                if let note = handling.note {
-                    Text(CatalogCopyL10n.text(note))
-                }
             } else {
                 Text(SettingsL10n.Model.dataHandlingUnresearched(providerName))
             }
-            if let handling {
-                Text(SettingsL10n.Model.dataHandlingCheckedOn(handling.checkedOn))
-                if let source = handling.sources.first, let url = URL(string: source) {
-                    Link(SettingsL10n.Model.dataHandlingSourceLink, destination: url)
-                        .accessibilityIdentifier("provider-data-handling-source")
+
+            if postureIsKnown || handling != nil {
+                DisclosureGroup("Details") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        if postureIsKnown { postureText(preview) }
+                        if let note = routeDefault == nil ? handling?.note : preview?.dataControlsNote {
+                            Text(CatalogCopyL10n.text(note))
+                        }
+                        if let handling {
+                            Text(SettingsL10n.Model.dataHandlingCheckedOn(handling.checkedOn))
+                            if let source = handling.sources.first, let url = URL(string: source) {
+                                Link(SettingsL10n.Model.dataHandlingSourceLink, destination: url)
+                                    .accessibilityIdentifier("provider-data-handling-source")
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, BurinSpacing.xs)
                 }
+                .accessibilityIdentifier("provider-data-handling-details")
             }
         }
         .font(.burin(BurinFontSize.label))
@@ -130,6 +139,11 @@ extension SettingsView {
         .accessibilityIdentifier("provider-data-handling")
         .accessibilityElement(children: .contain)
         .task(id: dataControlsRouteKey) { await refreshDataControlsPreview() }
+    }
+
+    private func postureText(_ preview: HarnInferenceAdmissionSnapshot?) -> some View {
+        Text(dataPostureLine(preview))
+            .accessibilityIdentifier("data-controls-posture")
     }
 
     /// The route plus the privacy choices, so a saved or damaged profile

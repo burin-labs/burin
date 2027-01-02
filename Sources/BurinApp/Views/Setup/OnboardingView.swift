@@ -140,7 +140,7 @@ struct OnboardingView: View {
     func applyAndComplete() {
         themeManager.colorScheme = previewColorScheme
         themeManager.themePack = previewThemePack
-        themeManager.setAllFontScales(to: previewFontSize - 13)
+        BurinZoom.shared[.editor] = BurinZoom.step(from: BurinFontSize.code, to: CGFloat(previewFontSize))
 
         // Only apply font if it's available on this system
         let available = themeManager.availableMonospacedFonts

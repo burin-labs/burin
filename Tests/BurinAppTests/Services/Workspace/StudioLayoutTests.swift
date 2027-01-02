@@ -19,7 +19,7 @@ import XCTest
 /// it), the states show those runs instead of the fixture.
 @MainActor
 final class StudioLayoutTests: XCTestCase {
-    private static let sidebarWidths: [CGFloat] = [240, 160]
+    private static let sidebarWidths: [CGFloat] = [280, 220]
     private static let windowWidths: [CGFloat] = [1_100, 640]
     private static let height: CGFloat = 820
 
@@ -34,7 +34,7 @@ final class StudioLayoutTests: XCTestCase {
         await empty.waitUntilLoaded()
         let fileSystem = FileSystemModel()
         try check("sidebar-record", widths: Self.sidebarWidths, output: output) {
-            TestbenchReplaySidebarView(store: empty, fileSystem: fileSystem)
+            StudioRunList(store: empty, fileSystem: fileSystem)
         }
 
         let store = TestbenchReplayStore()
@@ -43,7 +43,7 @@ final class StudioLayoutTests: XCTestCase {
         await store.waitUntilLoaded()
         let timeline = try XCTUnwrap(store.timeline)
         try check("sidebar-runs", widths: Self.sidebarWidths, output: output) {
-            TestbenchReplaySidebarView(store: store, fileSystem: fileSystem)
+            StudioRunList(store: store, fileSystem: fileSystem)
         }
         try check("window-run", widths: Self.windowWidths, output: output) {
             RunTimelineView(store: store, timeline: timeline)
@@ -59,7 +59,7 @@ final class StudioLayoutTests: XCTestCase {
         XCTAssertEqual(warnedStore.tapes.map(\.path), [warnedStore.selectedTapePath ?? ""], "the run is the one selected")
         let warnedTimeline = try XCTUnwrap(warnedStore.timeline)
         try check("sidebar-passed-before", widths: Self.sidebarWidths, output: output) {
-            TestbenchReplaySidebarView(store: warnedStore, fileSystem: fileSystem)
+            StudioRunList(store: warnedStore, fileSystem: fileSystem)
         }
         try check("window-passed-before", widths: Self.windowWidths, output: output) {
             RunTimelineView(store: warnedStore, timeline: warnedTimeline)

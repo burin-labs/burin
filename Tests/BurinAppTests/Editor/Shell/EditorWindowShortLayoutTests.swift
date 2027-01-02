@@ -29,7 +29,7 @@ final class EditorWindowShortLayoutTests: XCTestCase {
         for size in [MainWindowFramePolicy.minimumContentSize, CGSize(width: 1000, height: 650)] {
             let chrome = ChromeFrames()
             let hosting = NSHostingView(
-                rootView: EditorView(initialProjectPath: nil, launchOptions: FirstRunLaunchOptions(arguments: []))
+                rootView: EditorView(launchOptions: FirstRunLaunchOptions(arguments: []))
                     .onPreferenceChange(WorkbenchChromeFramesKey.self) { frames in
                         MainActor.assumeIsolated { chrome.frames = frames }
                     }

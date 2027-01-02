@@ -17,7 +17,6 @@ struct DelegatedTaskReviewView: View {
     @StateObject private var model: DelegatedTaskReviewModel
     @ObservedObject private var themeManager = ThemeManager.shared
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.openWindow) private var openWindow
 
     init(task: HarnDelegatedTask, projectRoot: String) {
         self.task = task
@@ -118,7 +117,7 @@ struct DelegatedTaskReviewView: View {
             if let worktreePath = task.worktreePath,
                FileManager.default.fileExists(atPath: worktreePath) {
                 Button(L10n.DelegatedReview.openWorktree) {
-                    openWindow(value: worktreePath)
+                    SystemIntegrationActionDispatcher.dispatch(.openProject(path: worktreePath))
                 }
                 .buttonStyle(.burinStandard)
                 .controlSize(.small)

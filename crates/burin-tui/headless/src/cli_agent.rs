@@ -216,6 +216,9 @@ pub struct AgentArgs {
     /// Serve exactly N recorded model calls instead of planning from the edits.
     #[arg(long, value_name = "N", requires = "branch_from")]
     pub live_after: Option<u64>,
+    // For the app: removes the project copies of deleted runs, and runs nothing.
+    #[arg(long, hide = true)]
+    pub remove_unused_copies: bool,
     /// Fail if the turn reaches an LLM/mock attempt but records zero tool-call events.
     #[arg(long)]
     pub require_tool_call_events: bool,

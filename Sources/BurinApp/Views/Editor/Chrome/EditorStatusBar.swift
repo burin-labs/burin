@@ -148,11 +148,8 @@ struct CursorStatusButton: View {
     private var fileSummary: String {
         let content = document.content
         let lines = NativeEditorSelectionEngine.lineStarts(in: content as NSString).count
-        let formatter = FormatterService.shared
-        let (usesSpaces, size) = formatter.autoDetectIndentation
-            ? formatter.detectIndentation(in: content, fallbackTabSize: formatter.tabSize)
-            : (formatter.useSpacesForTabs, formatter.tabSize)
-        return "\(L10n.StatusBar.lineCount(lines)), \(usesSpaces ? "Spaces: \(size)" : "Tabs")"
+        let indent = FormatterService.shared.indent(of: content, at: document.filePath)
+        return "\(L10n.StatusBar.lineCount(lines)), \(indent == "\t" ? "Tabs" : "Spaces: \(indent.count)")"
     }
 }
 
@@ -240,22 +237,22 @@ struct NotificationsStatusButton: View {
         let requests = requestStore.hitlRequests.count
         let badge = manager.unreadCount + requests
         Button(action: { isPresented.toggle() }, label: {
-            Image(systemName: manager.hasErrors ? "bell.badge.fill" : "bell.fill")
-                .font(.burin(BurinFontSize.body))
-                .foregroundColor(manager.hasErrors ? BurinColors.danger : BurinColors.textMuted)
-                .overlay(alignment: .topTrailing) {
-                    if badge > 0 {
-                        Text(L10n.PendingRequests.badge(badge))
-                            .font(.burin(BurinFontSize.micro, weight: .bold))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 3)
-                            .padding(.vertical, 1)
-                            .background(BurinColors.accent)
-                            .continuousCornerRadius(BurinCornerRadius.md)
-                            .fixedSize()
-                            .offset(x: 6, y: -4)
-                    }
+            HStack(spacing: BurinSpacing.xs) {
+                Image(systemName: manager.hasErrors ? "bell.badge.fill" : "bell.fill")
+                    .font(.burin(BurinFontSize.body))
+                    .foregroundColor(manager.hasErrors ? BurinColors.danger : BurinColors.textMuted)
+                // Beside the bell: a count drawn over it hides it in a bar this low.
+                if badge > 0 {
+                    Text(L10n.PendingRequests.badge(badge))
+                        .font(.burin(BurinFontSize.micro, weight: .bold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 3)
+                        .padding(.vertical, 1)
+                        .background(BurinColors.accent)
+                        .continuousCornerRadius(BurinCornerRadius.md)
+                        .fixedSize()
                 }
+            }
         })
         .buttonStyle(PlainButtonStyle())
         .plainButtonHover()

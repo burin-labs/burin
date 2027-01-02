@@ -138,6 +138,11 @@ final class StartTurnStagingTests: XCTestCase {
         ]
         conversation.appendTurnRewindNotice("Files were not changed.")
         XCTAssertEqual(conversation.entries.filter { conversation.canRetry($0) }.map(\.text), ["second"])
+        // An unsent message has the only button: the answer above it is older.
+        var unsent = ChatEntry(kind: .userMessage, text: "three")
+        unsent.isUnsent = true
+        conversation.entries += [unsent]
+        XCTAssertEqual(conversation.entries.filter { conversation.canRetry($0) }.map(\.text), ["three"])
         conversation.isProcessing = true
         XCTAssertTrue(conversation.entries.filter { conversation.canRetry($0) }.isEmpty)
     }

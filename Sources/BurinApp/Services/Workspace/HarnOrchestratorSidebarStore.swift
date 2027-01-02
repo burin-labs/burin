@@ -122,7 +122,13 @@ final class HarnOrchestratorSidebarStore: ObservableObject {
         )
     }
 
+    let trustsFolder: @Sendable (String) -> Bool
+    /// Harn for commands that read the folder's own `harn.toml`: none until the
+    /// folder is trusted.
     let binaryResolver: BinaryResolver
+    /// Harn for Burin's own scripts, which work in any folder. The assistant's
+    /// questions are answered through one.
+    let installedHarn: BinaryResolver
     let environmentProvider: EnvironmentProvider
     let fileExists: FileExists
     let commandRunner: CommandRunner
@@ -132,7 +138,7 @@ final class HarnOrchestratorSidebarStore: ObservableObject {
     let notificationManager: NotificationManager
 
     var projectRoot: String?
-    private var startedProcess: Process?
+    var startedOrchestrator: (process: Process, projectRoot: String)?
     var hitlRequestsByID: [String: HitlRequestSummary] = [:]
     var handoffEventsByID: [String: HandoffEventEntry] = [:]
     var handoffActionsByID: [String: PersonaHandoffActionRecord] = [:]
@@ -152,6 +158,7 @@ final class HarnOrchestratorSidebarStore: ObservableObject {
 
     init(
         binaryResolver: @escaping BinaryResolver = defaultHarnBinaryResolver,
+        trustsFolder: @escaping @Sendable (String) -> Bool = WorkspaceTrustStore.shared.allowsProjectPrograms(in:),
         environmentProvider: @escaping EnvironmentProvider = defaultHarnCommandEnvironment,
         fileExists: @escaping FileExists = { FileManager.default.fileExists(atPath: $0) },
         commandRunner: @escaping CommandRunner = defaultHarnCommandRunner,
@@ -162,7 +169,9 @@ final class HarnOrchestratorSidebarStore: ObservableObject {
         triggerTimelineStreamer: HarnTriggerTimelineStreamer? = nil,
         dlqSpikeDetector: HarnDlqSpikeDetector = .default
     ) {
-        self.binaryResolver = binaryResolver
+        self.trustsFolder = trustsFolder
+        self.installedHarn = binaryResolver
+        self.binaryResolver = { trustsFolder($0) ? binaryResolver($0) : nil }
         self.environmentProvider = environmentProvider
         self.fileExists = fileExists
         self.commandRunner = commandRunner
@@ -394,7 +403,7 @@ final class HarnOrchestratorSidebarStore: ObservableObject {
         }
 
         guard let binaryPath = binaryResolver(projectRoot) else {
-            resetUnavailableState(message: "No Harn binary found.", clearError: true)
+            resetUnavailableState(message: noHarnMessage(in: projectRoot), clearError: true)
             return
         }
 
@@ -466,26 +475,10 @@ final class HarnOrchestratorSidebarStore: ObservableObject {
         )
     }
 
-    func refreshTrust() async {
-        guard let projectRoot else { return }
-        guard let binaryPath = binaryResolver(projectRoot) else {
-            lastError = String(localized: "No Harn binary found.")
-            trustRecords = []
-            selectedTrustRecordID = nil
-            return
-        }
-        let environment = environmentProvider(projectRoot)
-        await refreshTrust(
-            binaryPath: binaryPath,
-            projectRoot: projectRoot,
-            environment: environment
-        )
-    }
-
     func startOrchestrator() async {
         guard let projectRoot, ProjectPrograms.mayRun(in: projectRoot) else { return }
         guard let binaryPath = binaryResolver(projectRoot) else {
-            runtimeState = .unavailable(message: String(localized: "No Harn binary found."))
+            runtimeState = .unavailable(message: noHarnMessage(in: projectRoot))
             return
         }
 
@@ -515,15 +508,18 @@ final class HarnOrchestratorSidebarStore: ObservableObject {
                 "orchestrator", "serve",
                 "--config", configPath,
                 "--state-dir", stateDir,
-                "--bind", "127.0.0.1:0"
+                "--bind", "127.0.0.1:0",
+                // Less than the wait before Burin ends it, so it can stop its own programs first.
+                "--shutdown-timeout", "4"
             ]
             process.currentDirectoryURL = URL(fileURLWithPath: projectRoot)
             process.environment = environmentProvider(projectRoot)
             process.standardOutput = logHandle
             process.standardError = logHandle
             try ChildProcessLaunch.launch(process)
+            ProcessSignalSupport.isolateInOwnProcessGroup(pid: process.processIdentifier)
 
-            startedProcess = process
+            startedOrchestrator = (process, projectRoot)
             runtimeState = .starting
             lastError = nil
 
@@ -544,7 +540,7 @@ final class HarnOrchestratorSidebarStore: ObservableObject {
     func replay(eventID: String) async {
         guard let projectRoot else { return }
         guard let binaryPath = binaryResolver(projectRoot) else {
-            runtimeState = .unavailable(message: String(localized: "No Harn binary found."))
+            runtimeState = .unavailable(message: noHarnMessage(in: projectRoot))
             return
         }
 

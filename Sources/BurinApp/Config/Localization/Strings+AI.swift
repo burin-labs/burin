@@ -15,7 +15,7 @@ extension L10n {
         static let modelPicker = String(localized: "Agent model picker")
         static let sendSuggestedPromptHint = String(localized: "Send this suggested prompt to the agent")
         static let switchToIDELayoutHint = String(localized: "Switch to IDE layout")
-        static let clearConversationHint = String(localized: "Clear the current agent conversation and open artifacts")
+        static let clearConversationHint = String(localized: "Clear all messages in the current conversation")
         static let suggestionExplainArchitecture = String(localized: "Open the main config files and explain the architecture")
         static let suggestionFixTypeScript = String(localized: "Find and fix any TypeScript errors in the project")
         static let suggestionAddAuthTests = String(localized: "Add comprehensive test coverage for the auth module")
@@ -24,7 +24,6 @@ extension L10n {
         static let ideLayout = String(localized: "IDE")
         static let thinkingEllipsis = String(localized: "Thinking...")
         static let stop = String(localized: "Stop")
-        static let closeAll = String(localized: "Close All")
         /// Heartbeat label once the run has gone quiet, carrying the formatted
         /// quiet age (e.g. "24s" or "2:10"). There is no calm counterpart: while
         /// the agent is active the processing row already says so, and a second
@@ -178,8 +177,12 @@ extension L10n {
         static let thinking = String(localized: "Thinking")
         static let thinkingEllipsis = String(localized: "Thinking...")
         static let captureHypothesis = String(localized: "Capture hypothesis…")
-        static let retry = String(localized: "Retry")
         static let copy = String(localized: "Copy")
+        static let notSent = String(localized: "Not sent")
+        static let sendAgain = String(localized: "Retry")
+        static let deletedElsewhere = String(
+            localized: "This chat was deleted in another window or app, so your message wasn't sent. Retry sends it in a new chat."
+        )
         static let previousVariant = String(localized: "Previous response variant")
         static let nextVariant = String(localized: "Next response variant")
         static let collapseThinking = String(localized: "Collapse thinking details")

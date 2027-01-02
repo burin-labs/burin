@@ -76,7 +76,7 @@ final class IDEAgentDelegateTurnOutcomeTests: XCTestCase {
 
     func testASpendingStopKeepsItsWayToTheLimitInTheChat() async throws {
         let tree = ConversationTree()
-        IDEAgentDelegate(tree: tree).agentDidFail(HarnTurnFailure(message: "Stopped at a session limit.", remedy: .spendingLimit))
+        IDEAgentDelegate(tree: tree).agentDidFail(HarnTurnFailure(message: "Stopped at a limit.", remedy: .spendingLimit))
         await drainMainQueue()
         let entry = try XCTUnwrap(tree.activePath().last?.entry)
         XCTAssertEqual(entry.notice?.remedy, .spendingLimit)

@@ -18,14 +18,17 @@ extension AgentModeView {
                 pendingPlannerQuestionID: conversation.pendingPlannerQuestion?.id,
                 plannerActionsAllowed: conversation.canChangeAssistantAccess,
                 onSubmitPlannerAnswer: { id, answer in conversation.submitPlannerAnswer(entryID: id, answer: answer) },
-                onSkipPlannerQuestion: { id in conversation.submitPlannerAnswer(entryID: id, answer: "whatever you think") },
+                onSkipPlannerQuestion: { id in conversation.submitPlannerAnswer(entryID: id, answer: nil) },
                 onApprovePlannerPlan: { id in conversation.approvePlannerPlan(entryID: id) },
                 onAskPlannerPlanChanges: { id, changes in conversation.askForPlannerPlanChanges(entryID: id, changeRequest: changes) },
                 onDiscardPlannerPlan: { id in conversation.discardPlannerPlan(entryID: id) }
             )
             .padding(.horizontal, 20)
         } else {
-            AgentMessageBubble(entry: entry)
+            AgentMessageBubble(
+                entry: entry,
+                onRetryUnsent: conversation.canRetry(entry) ? { conversation.retryLastResponse() } : nil
+            )
         }
     }
 

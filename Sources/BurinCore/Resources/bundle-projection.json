@@ -683,17 +683,12 @@
     {
       "kind": "resource",
       "minBytes": 1,
+      "path": "pipelines/lib/context/path-content-hash.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
       "path": "pipelines/lib/context/pattern_learning.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/context/primitives/mod.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/context/primitives/verification-command.harn"
     },
     {
       "kind": "resource",
@@ -719,11 +714,6 @@
       "kind": "resource",
       "minBytes": 1,
       "path": "pipelines/lib/context/provenance.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/context/repo-hud/path-facts.harn"
     },
     {
       "kind": "resource",
@@ -1374,11 +1364,6 @@
       "kind": "resource",
       "minBytes": 1,
       "path": "pipelines/lib/host/test-result-summary.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/host/testing.harn"
     },
     {
       "kind": "resource",

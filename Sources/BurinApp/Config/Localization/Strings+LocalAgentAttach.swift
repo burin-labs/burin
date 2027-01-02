@@ -14,6 +14,12 @@ extension L10n {
         static let baseURLPlaceholder = String(localized: "http://127.0.0.1:8787")
         static let tokenLabel = String(localized: "API token")
         static let tokenPlaceholder = String(localized: "Optional bearer token")
+        static let tokenName = String(localized: "local agent server")
+        static func tokenFromEnvironment(_ variable: String) -> String {
+            String(localized: "Using the token from \(variable). It is not saved.")
+        }
+        static let tokenNotChecked = String(localized: "Burin could not check for a saved token. Nothing was changed.")
+        static let removeSavedToken = String(localized: "Remove saved token")
         static let connect = String(localized: "Connect")
         static let reconnect = String(localized: "Reconnect")
         static let refresh = String(localized: "Refresh")

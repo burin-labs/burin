@@ -173,7 +173,9 @@ extension EditorView {
                     fileTree: fileTreePanel,
                     assistant: llmPanel,
                     center: centerColumn.background(colors.editorBackground),
-                    debugSidebar: DebugSidebarView(debugManager: debugManager, selectedFilePath: chosenFile())
+                    debugSidebar: DebugSidebarView(
+                        debugManager: debugManager, runs: services.recordedRuns, fileSystem: fileSystem, selectedFilePath: chosenFile()
+                    )
                         .background(colors.panelBackground),
                     sessions: AgentSessionsPane().background(colors.panelBackground)
                 )

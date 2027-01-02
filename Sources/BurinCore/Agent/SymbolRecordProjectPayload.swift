@@ -6,8 +6,8 @@
 //
 
 extension SymbolRecord {
-    func projectHostPayload(score: Double? = nil, matchedKeywords: [String] = []) -> ACPValue {
-        var payload: [String: ACPValue] = [
+    func projectHostPayload() -> ACPValue {
+        .object([
             "name": .string(name),
             "kind": .string(kind.rawValue),
             "file_path": .string(filePath),
@@ -16,11 +16,6 @@ extension SymbolRecord {
             "container": .string(container ?? ""),
             "importance": .double(importanceScore),
             "ref_count": .int(referenceCount)
-        ]
-        if let score {
-            payload["score"] = .double(score)
-            payload["matched_keywords"] = .array(matchedKeywords.sorted().map { .string($0) })
-        }
-        return .object(payload)
+        ])
     }
 }

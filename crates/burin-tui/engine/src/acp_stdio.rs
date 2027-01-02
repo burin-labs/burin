@@ -74,6 +74,9 @@ pub fn serve_acp_lines(
     let (requests, request_rx) = mpsc::unbounded_channel::<Value>();
     let (frames, mut frame_rx) = mpsc::unbounded_channel::<String>();
     let asking = login.zip(github_login);
+    if let Some((login, _)) = &asking {
+        login.report_first_use_to(&frames);
+    }
     let question_frames = frames.clone();
     // Ends with the input, so nothing waits for it.
     std::thread::Builder::new()
@@ -203,6 +206,7 @@ fn ask(
             "question": format!("{}\n\n{}", question.title, question.detail),
             "type": "approval",
             "options": [question.allow, question.not_now],
+            "yes_options": [question.allow],
         },
     });
     frames.send(frame.to_string()).ok()?;

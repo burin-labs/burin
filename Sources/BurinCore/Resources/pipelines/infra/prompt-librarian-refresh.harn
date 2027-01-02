@@ -48,7 +48,7 @@ pipeline prompt_librarian_refresh(harness: Harness, task: any) {
     min_fraction: to_float_or(input?.min_fraction, 0.8),
     min_shared_tokens: to_int_or(input?.min_shared_tokens, 8),
     daily_invocation_count: to_int_or(input?.daily_invocation_count, 50),
-    dollars_per_token: to_float_or(input?.dollars_per_token, 0.000000003),
+    dollars_per_token: to_float_or(input?.dollars_per_token, 3e-9),
     min_monthly_savings_usd: to_float_or(input?.min_monthly_savings_usd, 0.0),
     tags: ["hotspot"],
   }
