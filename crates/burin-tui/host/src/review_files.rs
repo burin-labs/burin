@@ -305,8 +305,9 @@ mod tests {
         }
 
         fn files(&self) -> Vec<ReviewedFile> {
+            let mut never_seen = u64::MAX;
             self.controls
-                .reviewed_files(&mut u64::MAX)
+                .reviewed_files(&mut never_seen)
                 .expect("a version")
         }
     }
