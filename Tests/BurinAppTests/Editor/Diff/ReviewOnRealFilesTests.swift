@@ -96,21 +96,58 @@ final class ReviewOnRealFilesTests: XCTestCase {
         XCTAssertEqual(file, left)
     }
 
-    /// Someone else's text is newer than the agent's, whatever the answer is.
+    /// Someone else's text is newer than the agent's.
     func testAFileChangedSinceIsLeftAlone() throws {
-        for decide in [review.rejectEdit, review.acceptEdit] {
-            try write(text)
-            try agentEdits("line 10\n", to: "ten\n")
-            chat.finalizeAgentRun()
-            try write("mine\n")
-            decide(try XCTUnwrap(review.pendingEdits.first { $0.status == .pending }).id)
-            XCTAssertEqual(file, "mine\n")
-            let left = try XCTUnwrap(review.pendingEdits.first)
-            XCTAssertEqual(left.status, .pending)
-            XCTAssertEqual(left.refusal, L10n.AgentDiff.changedSince("a.txt"))
-            XCTAssertEqual(left.pendingHunkCount, left.hunkStatuses.count)
-            nextAnswer()
-        }
+        try write(text)
+        try agentEdits("line 10\n", to: "ten\n")
+        chat.finalizeAgentRun()
+        try write("mine\n")
+        review.rejectAll()
+        XCTAssertEqual(file, "mine\n")
+        let left = try XCTUnwrap(review.pendingEdits.first)
+        XCTAssertEqual(left.status, .pending)
+        XCTAssertEqual(left.refusal, L10n.AgentDiff.changedSince("a.txt"))
+        XCTAssertEqual(left.pendingHunkCount, left.hunkStatuses.count)
+    }
+
+    /// Accepting means leaving it as it is, with the person's own edit in it.
+    func testAcceptingAFileChangedSinceNeedsNoWarning() throws {
+        try write(text)
+        try agentEdits("line 10\n", to: "ten\n")
+        chat.finalizeAgentRun()
+        try write("mine\n")
+        review.rejectAll()
+        XCTAssertNotNil(review.pendingEdits.first?.refusal)
+        review.acceptAll()
+        XCTAssertEqual(file, "mine\n")
+        XCTAssertFalse(review.hasPendingEdits)
+        XCTAssertNil(review.pendingEdits.first?.refusal)
+        review.clearResolved()
+        XCTAssertTrue(review.pendingEdits.isEmpty)
+    }
+
+    func testAcceptingOneOfTwoChangesLeavesAFileChangedSinceAlone() throws {
+        try write(text)
+        try agentEdits(["line 2\n": "two\n", "line 17\n": "seventeen\n"])
+        chat.finalizeAgentRun()
+        try write("mine\n")
+        let edit = try XCTUnwrap(review.pendingEdits.first)
+        review.acceptHunk(editId: edit.id, hunkIndex: 0)
+        review.rejectHunk(editId: edit.id, hunkIndex: 1)
+        XCTAssertEqual(file, "mine\n")
+        XCTAssertNotNil(review.pendingEdits.first?.refusal)
+    }
+
+    func testAHandEditedTextIsNotWrittenOverAFileChangedSince() throws {
+        try write(text)
+        try agentEdits("line 10\n", to: "ten\n")
+        chat.finalizeAgentRun()
+        try write("mine\n")
+        let edit = try XCTUnwrap(review.pendingEdits.first)
+        review.setEditedContent(editId: edit.id, content: "draft\n")
+        review.acceptAll()
+        XCTAssertEqual(file, "mine\n")
+        XCTAssertEqual(review.pendingEdits.first?.editedContent, "draft\n")
     }
 
     func testANewFileChangedSinceIsNotRemoved() throws {
@@ -290,6 +327,19 @@ final class ReviewOnRealFilesTests: XCTestCase {
         chat.finalizeAgentRun()
         chat.undoLastEdits()
         XCTAssertEqual(file, text)
+    }
+
+    /// Undo and redo are about the files that /undo itself took back.
+    func testTheUndoCommandAfterARejectedFile() throws {
+        for name in ["a.txt", "b.txt"] { try agentWrites("new\n", to: name) }
+        chat.finalizeAgentRun()
+        review.rejectEdit(id: try XCTUnwrap(review.pendingEdits.first { $0.fileName == "a.txt" }).id)
+        chat.undoLastEdits()
+        XCTAssertNil(file)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder + "/b.txt"))
+        chat.redoLastEdits()
+        XCTAssertNil(file)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder + "/b.txt"))
     }
 
     func testTheUndoCommandRemovesANewFile() throws {

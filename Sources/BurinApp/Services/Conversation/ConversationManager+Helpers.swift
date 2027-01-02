@@ -28,7 +28,7 @@ extension ConversationManager {
         }
         let (done, left) = changeFiles(lastEditBatch, done: { "Reverted \($0.count) file(s): " }, with: { change, path, writer in
             guard change.hadText else { throw ReviewedFile.Refusal.notText(ReviewedFile.shown(path, by: writer)) }
-            try ReviewedFile.replace(
+            return try ReviewedFile.replace(
                 change.after, with: change.before, at: path, hasOtherChanges: change.hasOtherChanges,
                 permissions: change.permissions, by: writer
             )
@@ -53,13 +53,13 @@ extension ConversationManager {
     /// Changes each file it may, and names the others with the reason.
     private func changeFiles(
         _ batch: [ChangedFile], done title: ([ChangedFile]) -> String,
-        with change: (ChangedFile, String, ProjectFile.Writer) throws -> Void
+        with change: (ChangedFile, String, ProjectFile.Writer) throws -> Bool
     ) -> (done: [ChangedFile], left: [ChangedFile]) {
         var (done, left, reasons): ([ChangedFile], [ChangedFile], [String]) = ([], [], [])
         for file in batch {
             do {
-                try change(file, fullPath(file.path), .assistant(roots: editableRoots))
-                done.append(file)
+                // One that the review already took back is not /redo's to bring back.
+                if try change(file, fullPath(file.path), .assistant(roots: editableRoots)) { done.append(file) }
             } catch {
                 left.append(file)
                 reasons.append(error.localizedDescription)
@@ -67,7 +67,8 @@ extension ConversationManager {
         }
         let names = done.map { URL(fileURLWithPath: $0.path).lastPathComponent }.joined(separator: ", ")
         let lines = (done.isEmpty ? [] : [title(done) + names]) + reasons
-        tree.append(entry: ChatEntry(kind: .assistantText, text: lines.joined(separator: "\n")), parentId: nil)
+        let text = lines.isEmpty ? "Nothing to change." : lines.joined(separator: "\n")
+        tree.append(entry: ChatEntry(kind: .assistantText, text: text), parentId: nil)
         NotificationCenter.default.post(
             name: .agentFilesChanged, object: nil, userInfo: ["files": done.map { fullPath($0.path) }]
         )
