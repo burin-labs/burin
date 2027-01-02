@@ -1,3 +1,4 @@
+import AcceptanceSupport
 import AppKit
 import XCTest
 @testable import BurinApp
