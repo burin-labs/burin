@@ -297,6 +297,8 @@ struct FileTreeView: View {
             let forceVisibleRefresh = recheckSequence != completedVisibleCaptionRecheckSequence
             let root = fileSystem.fileTreeRootPath
             let changeSnapshot = fileSystem.fileTreeChangeSnapshot(for: root)
+            // The cache acts on them from here, also if this task is cancelled.
+            fileSystem.acknowledgeFileTreeChanges(through: changeSnapshot.sequence, paths: changeSnapshot.paths)
             let completed = await blurbCache.refresh(
                 projectRoot: root,
                 visible: viewportRequests,
@@ -305,14 +307,8 @@ struct FileTreeView: View {
                 settingsSequence: blurbSettingsSequence
             )
             guard !Task.isCancelled else { return }
-            if completed {
-                fileSystem.acknowledgeFileTreeChanges(
-                    through: changeSnapshot.sequence,
-                    paths: changeSnapshot.paths
-                )
-                if forceVisibleRefresh {
-                    completedVisibleCaptionRecheckSequence = recheckSequence
-                }
+            if completed, forceVisibleRefresh {
+                completedVisibleCaptionRecheckSequence = recheckSequence
             }
             let interval = await Task.detached(priority: .utility) {
                 FileBlurbSettings.load().rescanIntervalSeconds
