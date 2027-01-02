@@ -158,6 +158,8 @@ class ConversationManager: ObservableObject {
     var pendingSideChatParentRegistryId: String?
     var pendingSideChatForkEventIndex: Int?
     @Published var pendingReminderSteers: [PendingSteeringReminder] = []
+    /// Messages the agent never read, until a message box takes them.
+    @Published var returnedMessages: [TypedMessage] = []
     var usesChatHistorySessionGoal = true
     /// Model used by the currently loaded or active transcript.
     /// Nil means the current conversation has not yet been hydrated.

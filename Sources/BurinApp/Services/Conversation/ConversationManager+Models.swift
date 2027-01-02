@@ -44,14 +44,27 @@ enum ChatEntryStream: String {
 /// - `revoking` — `$/cancel_request` sent; waiting for the withdrawal.
 /// - `delivered` — Harn inserted it (`user_message` update or receipt).
 /// - `failed` — the agent takes no steering or the request failed.
-/// - `revoked` — withdrawn before insertion, by the person or a stop.
+///
+/// A message withdrawn before insertion leaves the chat.
 enum ChatEntryInjectState: String, Equatable, Codable {
     case pending
     case replacing
     case revoking
     case delivered
     case failed
-    case revoked
+}
+
+/// What the message box held for one message.
+struct TypedMessage: Equatable {
+    var text: String
+    var mentions: [MentionAttachment] = []
+}
+
+/// A message a stop withdrew, until Harn says whether the agent had read it.
+struct StoppedMessage {
+    let entryId: UUID
+    var typed: TypedMessage?
+    var isSettled = false
 }
 
 struct CanvasAgentContext {
@@ -421,6 +434,8 @@ final class ConversationRuntimeState: ObservableObject {
     /// Replacement text for a pending mid-turn message, held until Harn
     /// confirms the original was withdrawn.
     var pendingSteeringReplacements: [UUID: String] = [:]
+    /// In the order they were sent.
+    var stoppedMessages: [StoppedMessage] = []
     /// Harn's latest measured model-call speed. Drives the header speed chip.
     @Published var inferenceSpeed: HarnACPInferenceSpeedUpdateMetaHarn?
     /// Persistent expand/peek state for transcript tool-call rows (TUI #2699

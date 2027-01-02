@@ -137,6 +137,22 @@ class ConversationTree: ObservableObject {
         invalidate()
     }
 
+    /// Takes one node out. What follows it moves up into its place.
+    func remove(id: UUID) {
+        guard let node = nodes[id] else { return }
+        var updated = nodes
+        updated[id] = nil
+        for child in node.children { updated[child]?.parentId = node.parentId }
+        if let parentId = node.parentId, let index = updated[parentId]?.children.firstIndex(of: id) {
+            updated[parentId]?.children.replaceSubrange(index...index, with: node.children)
+        } else if rootId == id {
+            rootId = node.children.last
+        }
+        nodes = updated
+        streamingMessages[id] = nil
+        invalidate()
+    }
+
     /// Find the active leaf node
     private func activeLeaf() -> ChatNode? {
         let path = activePath()

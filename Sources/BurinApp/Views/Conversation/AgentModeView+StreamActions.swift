@@ -99,6 +99,7 @@ extension AgentModeView {
             isAgentRunning: runtime.isProcessing
         )
         guard submission != .ignore else { return }
+        let typed = composer.typedMessage
         inputText = ""
 
         switch submission {
@@ -108,7 +109,7 @@ extension AgentModeView {
             // `ConversationManager` owns the mid-run decision: it injects this
             // as steering while a turn is in flight and starts a new turn
             // otherwise. Agent mode used to pre-empt it here with a cancel.
-            conversation.sendMessage(withMentionAttachments(text))
+            conversation.sendMessage(withMentionAttachments(text), typed: typed)
         case .messageWithImages(let text):
             let images = attachedImages
             attachedImages.removeAll()

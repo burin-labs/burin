@@ -447,7 +447,7 @@ extension ConversationManager {
     }
 
     /// Returns true if a custom slash command was handled
-    func handleCustomSlashCommand(_ trimmed: String) -> Bool {
+    func handleCustomSlashCommand(_ trimmed: String, typed: TypedMessage? = nil) -> Bool {
         guard trimmed.hasPrefix("/") else { return false }
         let parts = trimmed.dropFirst().components(separatedBy: " ")
         let cmdName = parts[0]
@@ -455,7 +455,7 @@ extension ConversationManager {
 
         let args = Array(parts.dropFirst())
         let resolved = CustomCommandService.shared.resolve(command: cmd, arguments: args)
-        sendMessage(resolved)
+        sendMessage(resolved, typed: typed)
         return true
     }
 

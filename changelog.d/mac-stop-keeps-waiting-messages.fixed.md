@@ -1,0 +1,1 @@
+- On Mac, Stop puts unread messages back before your draft in the order you sent them. Messages the agent already read stay in the chat.

@@ -424,8 +424,10 @@ public final class HarnVMBridge: @unchecked Sendable {
         // inserts its message, possibly in a later turn, so it takes no
         // deadline and never stands in for the turn's own request.
         let turnPrompt = method == ACPAgentMethod.sessionPrompt.rawValue && delivery == nil
-        let promptTurnID = turnPrompt ? turnAdmission.currentID : nil
-        if turnPrompt {
+        // A delivery has its own receipt, but shares the turn's Stop boundary.
+        let writesPrompt = turnPrompt || delivery != nil
+        let promptTurnID = writesPrompt ? turnAdmission.currentID : nil
+        if writesPrompt {
             guard let promptTurnID, turnAdmission.accepts(promptTurnID) else {
                 throw HarnVMError.cancelled
             }
