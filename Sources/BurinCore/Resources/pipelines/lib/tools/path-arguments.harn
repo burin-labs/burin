@@ -81,7 +81,7 @@ pub fn declared_path_arguments(tool_name: string, args: dict) -> PathArguments {
 }
 
 /** Values in `args` that name a path, whether given alone or in a list. */
-fn named_paths(tool_name: string, args: dict) -> list<string> {
+pub fn named_paths(tool_name: string, args: dict) -> list<string> {
   let paths: list<string> = []
   for name in declared_path_names(tool_name) {
     const value = args[name]

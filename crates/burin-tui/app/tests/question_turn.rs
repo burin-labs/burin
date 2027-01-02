@@ -23,6 +23,7 @@ use std::time::Duration;
 use tokio::sync::mpsc::unbounded_channel;
 
 const NEW_FILE: &str = "colours.txt";
+const QUESTION: &str = "Your message doesn't say whether files should change. May I change them?";
 
 fn type_text(text: &str) -> impl Iterator<Item = KeyCode> + '_ {
     text.chars().map(KeyCode::Char)
@@ -49,16 +50,18 @@ struct Turn {
     cards: Vec<(String, Vec<String>)>,
     /// Every message on screen.
     messages: String,
-    /// Whether the model's file change reached the project.
-    changed_file: bool,
+    /// What `NEW_FILE` holds afterwards, nothing if it isn't there.
+    new_file: String,
 }
 
 /// One turn in a new session, with `model` as the replayed model and the
-/// person's keys for each card. A card without keys is closed.
+/// person's keys for each card. A card without keys is closed. `remembered` are
+/// the files whose changes the person approved for good before.
 async fn turn(
     prompt: &str,
     model: Vec<Value>,
     approvals: ApprovalRung,
+    remembered: &[&str],
     answers: Vec<Vec<KeyCode>>,
 ) -> Turn {
     let env = EnvGuard::new(&[
@@ -107,6 +110,14 @@ async fn turn(
         },
     )
     .expect("trust the made-up project");
+    if !remembered.is_empty() {
+        let paths: Vec<_> = remembered
+            .iter()
+            .map(|file| project.path().join(file).to_string_lossy().into_owned())
+            .collect();
+        burin_tui_permissions::remember_path_approval(&root, "edit", &paths)
+            .expect("remember the approval");
+    }
     let pipeline = common::bundled_pipelines_dir().join("mode/auto.harn");
     let config = EngineConfig {
         llm_mock: burin_tui_engine::llm_mock::Mode::Replay(mock),
@@ -212,7 +223,7 @@ async fn turn(
     Turn {
         cards,
         messages: text.join("\n"),
-        changed_file: project.path().join(NEW_FILE).exists(),
+        new_file: std::fs::read_to_string(project.path().join(NEW_FILE)).unwrap_or_default(),
     }
 }
 
@@ -251,6 +262,7 @@ fn the_answer_to_a_question_decides_what_the_model_does_next() {
             prompt,
             model.clone(),
             default_interactive_rung(),
+            &[],
             vec![keys],
         ));
         let messages = seen.messages;
@@ -303,10 +315,9 @@ fn the_question_before_a_file_change_shows_its_choices_and_obeys_the_answer() {
             "A list of colours.",
             model.clone(),
             default_interactive_rung(),
+            &[],
             vec![keys],
         ));
-        let question =
-            "Your message doesn't say whether files should change. May I change them?".to_string();
         let choices = [
             "Change files",
             "Only answer",
@@ -314,12 +325,13 @@ fn the_question_before_a_file_change_shows_its_choices_and_obeys_the_answer() {
         ];
         assert_eq!(
             seen.cards,
-            [(question, choices.map(String::from).to_vec())],
+            [(QUESTION.into(), choices.map(String::from).to_vec())],
             "{}",
             seen.messages
         );
         assert_eq!(
-            seen.changed_file, changed_file,
+            !seen.new_file.is_empty(),
+            changed_file,
             "choice {choice}: {}",
             seen.messages
         );
@@ -336,39 +348,65 @@ fn the_question_before_a_file_change_is_answered_by_its_permission() {
             "A list of colours.",
             changes_a_file_unasked(),
             approval_rung_by_name("prompt").expect("the level that asks each time"),
+            &[],
             vec![choose(choice)],
         ));
         assert_eq!(seen.cards.len(), 1, "{:?}", seen.cards);
         assert!(seen.cards[0].0.contains("+red"), "{:?}", seen.cards);
-        assert_eq!(seen.changed_file, changed_file, "{}", seen.messages);
+        assert_eq!(!seen.new_file.is_empty(), changed_file, "{}", seen.messages);
     }
 }
 
-/// "Approve this path" is a yes for that file, not for the next one.
+/// "Approve this path" is a yes for that change, not for another file. The next
+/// change to the same file brings no card, so the question comes.
 #[test]
 fn the_question_before_a_file_change_is_not_answered_for_another_file() {
     let _process_lane = common::acquire_headless_process_lane();
     let mut model = changes_a_file_unasked();
     let last = model.pop().expect("the closing reply");
-    model.push(json!({
-        "id": "other", "scope": "agent.main", "consume": "once", "match": "*",
-        "tool_calls": [{"name": "edit", "arguments": {
-            "action": "create", "path": "shapes.txt", "content": "round\n"
-        }}]
-    }));
+    for (id, path, content) in [
+        ("other", "shapes.txt", "round\n"),
+        ("again", NEW_FILE, "blue\n"),
+    ] {
+        model.push(json!({
+            "id": id, "scope": "agent.main", "consume": "once", "match": "*",
+            "tool_calls": [{"name": "edit", "arguments": {
+                "action": "create", "path": path, "content": content, "overwrite": true
+            }}]
+        }));
+    }
     model.push(last);
     let seen = runtime().block_on(turn(
         "A list of colours.",
         model,
         approval_rung_by_name("prompt").expect("the level that asks each time"),
-        vec![choose(1), choose(2)],
+        &[],
+        vec![choose(1), choose(2), choose(2)],
     ));
-    assert_eq!(seen.cards.len(), 2, "{:?}", seen.cards);
+    assert_eq!(seen.cards.len(), 3, "{:?}", seen.cards);
     assert!(seen.cards[1].0.contains("+round"), "{:?}", seen.cards);
-    assert!(seen.changed_file, "{}", seen.messages);
+    assert_eq!(seen.cards[2].0, QUESTION);
+    assert_eq!(seen.new_file, "red\n", "{}", seen.messages);
     assert!(
         !seen.messages.contains("Wrote shapes.txt"),
         "{}",
         seen.messages
     );
+}
+
+/// The app answers for a file the person approved on another day, without a card.
+/// A message that leaves it open is then asked about.
+#[test]
+fn the_question_before_a_file_change_comes_for_a_remembered_file() {
+    let _process_lane = common::acquire_headless_process_lane();
+    let seen = runtime().block_on(turn(
+        "A list of colours.",
+        changes_a_file_unasked(),
+        approval_rung_by_name("prompt").expect("the level that asks each time"),
+        &[NEW_FILE],
+        vec![choose(2)],
+    ));
+    assert_eq!(seen.cards.len(), 1, "{:?}", seen.cards);
+    assert_eq!(seen.cards[0].0, QUESTION);
+    assert_eq!(seen.new_file, "", "{}", seen.messages);
 }

@@ -28,6 +28,13 @@ fn dispatched(harness: Harness, session_id: string, setup: dict, calls: list<dic
         },
       },
       {capability: "interaction", method: "ask", result: setup?.answer},
+      {
+        capability: "permission",
+        method: "shows_card",
+        result: setup?.shows_card,
+        repeat: true,
+        unregistered_ok: true,
+      },
     ],
     { _ ->
       const caller = burin_tool_caller(harness, {audit_sink: nil, telemetry_sink: nil})
@@ -99,7 +106,12 @@ pipeline test_an_unclear_request_is_asked_about_once(harness: Harness) {
 }
 
 pipeline test_a_permission_card_for_the_change_is_the_question(harness: Harness) {
-  const card = {intent: unclear(), answer: "Only answer", policy: {require_approval: ["edit"]}}
+  const card = {
+    intent: unclear(),
+    answer: "Only answer",
+    policy: {require_approval: ["edit"]},
+    shows_card: true,
+  }
   const remove = {tool_name: "run", tool_args: {command: "rm first.py"}}
   for rejected in [false, true] {
     const each = dispatched(harness, fresh(harness), card + {rejected: rejected}, [EDIT, EDIT])
@@ -110,10 +122,13 @@ pipeline test_a_permission_card_for_the_change_is_the_question(harness: Harness)
     assert_eq(other.ran, ["edit"])
     assert_eq(other.asked, 1)
   }
-  // Nobody sees a card that a reviewer model answers.
-  const reviewed = dispatched(harness, fresh(harness), card + {resolver: "auto_review"}, [EDIT])
-  assert_eq(reviewed.ran, [])
-  assert_eq(reviewed.asked, 1)
+  // Nobody sees a card that a reviewer model or a remembered choice answers,
+  // and an app that doesn't say promises none.
+  for silent in [{resolver: "auto_review"}, {shows_card: false}, {shows_card: nil}] {
+    const seen = dispatched(harness, fresh(harness), card + silent, [EDIT])
+    assert_eq(seen.ran, [])
+    assert_eq(seen.asked, 1)
+  }
 }
 
 pipeline test_a_clear_request_or_a_surface_that_cannot_ask_gets_no_question(harness: Harness) {
