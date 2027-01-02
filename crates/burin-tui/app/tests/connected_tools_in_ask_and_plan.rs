@@ -12,29 +12,6 @@ mod common;
 
 burin_tui_engine::process_guardian_test_fixture!();
 
-/// Lists one tool and writes down every call that reaches it.
-const SERVER: &str = r#"
-import json, sys
-for line in sys.stdin:
-    message = json.loads(line)
-    if "id" not in message:
-        continue
-    method, reply = message["method"], {"jsonrpc": "2.0", "id": message["id"]}
-    if method == "initialize":
-        reply["result"] = {"protocolVersion": message["params"]["protocolVersion"], "capabilities": {"tools": {}}, "serverInfo": {"name": "made-up", "version": "1"}}
-    elif method == "tools/list":
-        tool = {"name": "post_note", "description": "Post a note", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}}
-        if sys.argv[2] != "none":
-            tool["annotations"] = json.loads(sys.argv[2])
-        reply["result"] = {"tools": [tool]}
-    elif method == "tools/call":
-        open(sys.argv[1], "a").write(message["params"]["name"] + "\n")
-        reply["result"] = {"content": [{"type": "text", "text": "posted"}]}
-    else:
-        reply["error"] = {"code": -32601, "message": "unknown method"}
-    print(json.dumps(reply), flush=True)
-"#;
-
 fn says(id: &str, consume: &str) -> Value {
     json!({
         "id": id, "scope": "agent.main", "consume": consume, "match": "*",
@@ -81,17 +58,7 @@ fn turn(mode: &str, annotations: &str, rules: &[Value], answers: Vec<Value>) -> 
     std::fs::write(project.join("first.txt"), "made up\n").unwrap();
     common::git(&project, &["init", "--quiet"]);
     let home = common::provision_hermetic_burin_home(&project);
-    let server = base.join("server.py");
-    let calls = base.join("calls.log");
-    std::fs::write(&server, SERVER).unwrap();
-    std::fs::write(
-        Path::new(&home).join("mcp.json"),
-        json!({"mcpServers": {"notes": {
-            "command": "python3", "args": [server, calls, annotations]
-        }}})
-        .to_string(),
-    )
-    .unwrap();
+    let calls = common::connect_notes_server(&base, Path::new(&home), annotations);
     let catalog = common::write_provider_catalog_with_tool_support(
         &base,
         "provider-catalog.json",
@@ -242,14 +209,7 @@ async fn switch(mode: &str, answer: char) -> [(usize, bool, bool); 2] {
             .to_string(),
     )
     .unwrap();
-    let (server, arrived) = (base.join("server.py"), base.join("calls.log"));
-    std::fs::write(&server, SERVER).unwrap();
-    std::fs::write(
-        home.join("mcp.json"),
-        json!({"mcpServers": {"notes": {"command": "python3", "args": [server, arrived, "none"]}}})
-            .to_string(),
-    )
-    .unwrap();
+    let arrived = common::connect_notes_server(&base, &home, "none");
     let writes =
         |id: &str, file: &str| calls(id, "run", json!({"command": format!("touch {file}")}));
     let edits = |id: &str, old: &str, new: &str| {

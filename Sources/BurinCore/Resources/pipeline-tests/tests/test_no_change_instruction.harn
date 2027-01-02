@@ -330,9 +330,10 @@ fn dispatched(
         },
       )
       for asked in harness.testing.calls().filter({ made -> made?.capability == "interaction" }) {
+        assert_eq(asked?.params?.options, ["Just this time", "No"])
         for part in call.tool_name.split("__") {
           assert(
-            json_stringify(asked).contains(part),
+            to_string(asked?.params?.question).contains(part),
             "a question names the server and the tool: ${json_stringify(asked)}",
           )
         }

@@ -211,18 +211,10 @@ const THIS_TIME: string = "Just this time"
  */
 pub fn person_allows_connected_call(harness: Harness, tool_name: string) -> bool {
   const connected = connected_tool(tool_name)
-  return harness.interaction.ask(
-    {
-      question: harness.fs.render_prompt(
-        "prompts/change-consent/connected-call.harn.prompt",
-        {server: connected?.server ?? "", tool: connected?.tool ?? tool_name},
-      )
-        .trim(),
-      type: "approval",
-      options: [THIS_TIME, "No"],
-      yes_options: [THIS_TIME],
-      multiple: false,
-    },
+  const question = harness.fs.render_prompt(
+    "prompts/change-consent/connected-call.harn.prompt",
+    {server: connected?.server ?? "", tool: connected?.tool ?? tool_name},
   )
-    == THIS_TIME
+    .trim()
+  return ask_with_choices(question, [THIS_TIME, "No"], [THIS_TIME]) == THIS_TIME
 }

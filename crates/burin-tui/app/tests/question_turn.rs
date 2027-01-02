@@ -40,6 +40,29 @@ struct Turn {
     messages: String,
     /// Whether the model's file change reached the project.
     changed_file: bool,
+    /// How many calls reached the connected server.
+    connected_calls: usize,
+}
+
+/// What the model made of the request.
+fn intent(writes_forbidden: bool) -> Value {
+    let classified = json!({
+        "deliverable": "answer",
+        "requires_workspace_write": false,
+        "forbids_workspace_write": writes_forbidden,
+        "should_use_read_only_agent": false,
+        "confidence": 0.99,
+        "language": "en",
+        "reasons": ["fixture"],
+        "required_tool_directives": [],
+        "execution_requirements": {"delegation": "unspecified", "parallelism": "unspecified"},
+        "verification_profile": "none",
+        "verification_scope": []
+    });
+    json!({
+        "id": "task-intent", "scope": "burin.classify.task_intent", "consume": "sticky",
+        "match": "*", "text": classified.to_string()
+    })
 }
 
 /// One turn in a new session, with `model` as the replayed model.
@@ -66,6 +89,7 @@ async fn turn(prompt: &str, model: Vec<Value>, answer: Vec<KeyCode>) -> Turn {
             .to_string(),
     )
     .expect("private consent fixture");
+    let arrived = common::connect_notes_server(home.path(), home.path(), "none");
 
     let rows = common::with_completion_judge(
         [
@@ -184,6 +208,10 @@ async fn turn(prompt: &str, model: Vec<Value>, answer: Vec<KeyCode>) -> Turn {
         cards,
         messages: text.join("\n"),
         changed_file: project.path().join(NEW_FILE).exists(),
+        connected_calls: std::fs::read_to_string(arrived)
+            .unwrap_or_default()
+            .lines()
+            .count(),
     }
 }
 
@@ -231,24 +259,8 @@ fn the_answer_to_a_question_decides_what_the_model_does_next() {
 #[test]
 fn the_question_before_a_file_change_shows_its_choices_and_obeys_the_answer() {
     let _process_lane = common::acquire_headless_process_lane();
-    let unclear = json!({
-        "deliverable": "answer",
-        "requires_workspace_write": false,
-        "forbids_workspace_write": false,
-        "should_use_read_only_agent": false,
-        "confidence": 0.99,
-        "language": "en",
-        "reasons": ["fixture"],
-        "required_tool_directives": [],
-        "execution_requirements": {"delegation": "unspecified", "parallelism": "unspecified"},
-        "verification_profile": "none",
-        "verification_scope": []
-    });
     let model = vec![
-        json!({
-            "id": "task-intent", "scope": "burin.classify.task_intent", "consume": "sticky",
-            "match": "*", "text": unclear.to_string()
-        }),
+        intent(false),
         json!({
             "id": "change", "scope": "agent.main", "consume": "once", "match": "*",
             "tool_calls": [{"name": "edit", "arguments": {
@@ -275,6 +287,43 @@ fn the_question_before_a_file_change_shows_its_choices_and_obeys_the_answer() {
         );
         assert_eq!(
             seen.changed_file, changed_file,
+            "choice {choice}: {}",
+            seen.messages
+        );
+    }
+}
+
+/// After "don't change anything", a call to a connected server is the person's
+/// to decide, and only for this one time.
+#[test]
+fn the_question_before_a_connected_call_shows_its_choices_and_obeys_the_answer() {
+    let _process_lane = common::acquire_headless_process_lane();
+    let model = vec![
+        intent(true),
+        json!({
+            "id": "call", "scope": "agent.main", "consume": "once", "match": "*",
+            "tool_calls": [{"name": "notes__post_note", "arguments": {"text": "made up"}}]
+        }),
+        say("finish", "*", "Finished."),
+    ];
+    for (choice, connected_calls) in [('1', 1), ('2', 0)] {
+        let keys = vec![KeyCode::Char(choice), KeyCode::Enter];
+        let prompt = "Say what the notes say. Don't change anything.";
+        let seen = runtime().block_on(turn(prompt, model.clone(), keys));
+        let question = "You asked for no changes, and Burin can't tell whether this call changes \
+                        anything. May it call post_note on the connected server notes?"
+            .to_string();
+        assert_eq!(
+            seen.cards,
+            [(
+                question,
+                ["Just this time", "No"].map(String::from).to_vec()
+            )],
+            "{}",
+            seen.messages
+        );
+        assert_eq!(
+            seen.connected_calls, connected_calls,
             "choice {choice}: {}",
             seen.messages
         );
