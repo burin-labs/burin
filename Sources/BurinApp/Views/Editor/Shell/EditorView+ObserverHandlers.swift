@@ -109,7 +109,6 @@ extension EditorView {
         if trustLevel.allowsProjectCapabilities {
             WorktreeBootstrapService.dispatchFromMainProjectIfNeeded(projectRoot: root)
         }
-        TestRunnerService.shared.detectTestRunner(projectRoot: root)
         conversation.chatHistory.loadInBackground()
         // Evaluate the preconditions a turn depends on while the user is still
         // orienting. The runtime check stages a copy of the package projection

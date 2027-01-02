@@ -14,7 +14,6 @@ private let editorHelpersLogger = Logger(subsystem: "com.burin.code", category: 
 private struct DeferredEditorAnalysisResult: Sendable {
     let foldRanges: [FoldRange]
     let scopes: [ScopeRange]?
-    let tests: [TestItem]
 }
 
 extension CodeEditorView {
@@ -50,7 +49,6 @@ extension CodeEditorView {
             blameLines: fileBlameLines,
             enableGhostText: enableGhostText,
             diffHighlightLines: diffHighlightLines,
-            testLines: gutterData.testLines,
             breakpointLines: breakpointLineSet,
             verifiedBreakpointLines: verifiedBreakpointLineSet,
             currentExecutionLine: executionLine,
@@ -58,12 +56,6 @@ extension CodeEditorView {
             breakpointSuppressionReason: breakpointEligibility.reason,
             onFoldToggle: { line in foldingState.toggleFold(at: line) },
             onFoldsMoved: { (foldingState.foldRanges, foldingState.foldedLines) = ($0, $1) },
-            onRunTest: { testItem in
-                let runner = TestRunnerService.shared
-                if let root = ProjectStateManager.shared.projectRoot {
-                    runner.runSingleTest(testName: testItem.name, filePath: filePath, projectRoot: root)
-                }
-            },
             onBreakpointToggle: { line in
                 toggleBreakpoint(at: line, saysWhyNot: false)
             },
@@ -301,9 +293,7 @@ extension CodeEditorView {
 
         let analysisContent = content
         let analysisLanguage = language
-        let analysisFilePath = filePath
         let analysisExtension = URL(fileURLWithPath: filePath).pathExtension.lowercased()
-        let testRunner = TestRunnerService.shared
 
         deferredAnalysisTask = Task {
             do {
@@ -317,12 +307,7 @@ extension CodeEditorView {
             let analysis = await Task.detached(priority: .utility) {
                 DeferredEditorAnalysisResult(
                     foldRanges: FoldRangeDetector.detectRanges(in: analysisContent, language: analysisLanguage),
-                    scopes: EditorASTHelper.extractScopes(from: analysisContent, extension: analysisExtension),
-                    tests: testRunner.discoverTests(
-                        in: analysisContent,
-                        language: analysisLanguage,
-                        filePath: analysisFilePath
-                    )
+                    scopes: EditorASTHelper.extractScopes(from: analysisContent, extension: analysisExtension)
                 )
             }.value
 
@@ -335,8 +320,6 @@ extension CodeEditorView {
                 foldingState.foldedLines.subtract(staleFolds)
             }
             foldingState.foldRanges = analysis.foldRanges
-
-            gutterData.testLines = Dictionary(uniqueKeysWithValues: analysis.tests.map { ($0.line, $0) })
         }
     }
 
