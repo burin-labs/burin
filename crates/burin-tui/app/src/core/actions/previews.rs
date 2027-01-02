@@ -272,6 +272,11 @@ where
     // model actually read.
     if fields.person_only.is_some() {
         request = request.for_the_person_only();
+        // The short heading can omit fields. The detail pane scrolls through
+        // Harn's full, masked copy of the arguments before the person answers.
+        if let Some(input) = raw_input {
+            request = request.with_detail(input.to_string());
+        }
     }
     request.with_security_metadata(
         fields.tool_description.clone(),

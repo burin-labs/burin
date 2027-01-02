@@ -299,7 +299,18 @@ public struct PermissionApprovalRequest: Sendable, Equatable {
     }
 
     public var scopeDetails: [String] {
-        PermissionRequestContext(request: self).detailLines
+        let context = PermissionRequestContext(request: self)
+        var lines = context.detailLines
+        // Harn sends a masked copy for display. Keep nested fields and the end
+        // of long messages visible in the same scroll area as the decision.
+        if !context.mcpServers.isEmpty, !rawArguments.isEmpty {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+            if let data = try? encoder.encode(rawArguments) {
+                lines.append(String(decoding: data, as: UTF8.self))
+            }
+        }
+        return lines
     }
 
     public func stringArgument(_ key: String) -> String? {
