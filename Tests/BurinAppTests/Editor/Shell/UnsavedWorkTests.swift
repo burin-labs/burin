@@ -14,6 +14,8 @@ final class UnsavedWorkTests: XCTestCase {
     private final class DockableWindow: NSWindow {
         var isInDock = false
         override var isMiniaturized: Bool { isInDock }
+        /// A request from outside brings its window forward. A test's stays off the screen.
+        override func makeKeyAndOrderFront(_ sender: Any?) {}
     }
 
     @MainActor
@@ -116,7 +118,7 @@ final class UnsavedWorkTests: XCTestCase {
         UserDefaults.standard.set(true, forKey: SettingsRegistry.agentModeEnabled.key)
         NotificationCenter.default.post(name: .toggleAgentMode, object: nil)
         settle(0.5)
-        func openTwo() { _ = SystemIntegrationActionHandler.shared.handle(.openProject(path: path("two"))) }
+        func openTwo() { window.files.openFolder(at: path("two")) }
 
         openTwo()
         settle(1)
@@ -625,17 +627,11 @@ extension UnsavedWorkTests {
     /// Home and the New Project window open a project with the call at the end.
     private func waysToAnotherProject(from window: TestWindow) -> [(name: String, open: () -> Void)] {
         let two = path("two")
-        func outside(_ action: SystemIntegrationAction) -> () -> Void {
-            { XCTAssertTrue(SystemIntegrationActionHandler.shared.handle(action)) }
-        }
         return [
             ("Recent Projects", {
                 NotificationCenter.default.post(name: .openRecentProject, object: nil, userInfo: ["path": two])
             }),
             ("Open Folder", { NotificationCenter.default.post(name: .openFolder, object: nil) }),
-            ("a folder from Finder or a link", outside(.openProject(path: two))),
-            ("a file from Finder or a link", outside(.openFile(path: two + "/notes.txt", projectPath: two))),
-            ("a task from a link", outside(.runAgentTask(prompt: "Go", projectPath: two, access: .readOnly))),
             ("New Project", { window.files.openFolder(at: two) })
         ]
     }
@@ -700,13 +696,10 @@ extension UnsavedWorkTests {
     }
 
     private func open(_ project: String) throws -> TestWindow {
-        // A window takes requests from outside once it has started. Wait for
-        // that: a slow one would do so after the next, and get its files.
-        SystemIntegrationActionHandler.shared.unregister()
         let window = TestWindow()
         windows.append(window)
-        wait { SystemIntegrationActionHandler.shared.handle(.openProject(path: self.path(project))) }
-        XCTAssertNotNil(window.services.window)
+        wait { window.services.window != nil }
+        XCTAssertTrue(window.files.openFolder(at: path(project)))
         wait { window.services.conversation.projectRoot == self.path(project) }
         XCTAssertEqual(window.services.conversation.projectRoot, path(project))
         settle(1)
@@ -721,7 +714,7 @@ extension UnsavedWorkTests {
         return document
     }
 
-    /// Only the window opened last is asked, so the file opens in no other.
+    /// The last window with the project is asked, so the file opens in no other.
     @discardableResult
     private func openFile(_ name: String, in window: TestWindow) throws -> DocumentModel {
         XCTAssertTrue(window === windows.last)
@@ -740,7 +733,7 @@ extension UnsavedWorkTests {
     private func ask(for name: String, in project: String) -> FileRequest {
         let request = FileRequest(file: path(name), windows: windows.map(\.services))
         let action = SystemIntegrationAction.openFile(path: path(name), projectPath: path(project))
-        request.note(SystemIntegrationActionHandler.shared.handle(action) ? "a window took the request" : "no window took the request")
+        SystemIntegrationActionHandler.shared.handle(action)
         return request
     }
 

@@ -23,6 +23,7 @@ final class CrossRepoHandoffTests: XCTestCase {
 
     override func tearDown() async throws {
         HandoffLaunchStore.shared.resetForTesting()
+        _ = SystemIntegrationActionHandler.shared.takeWaiting()
         defaults.removePersistentDomain(forName: defaultsSuiteName)
         try? FileManager.default.removeItem(at: tempDir)
         defaults = nil
@@ -58,6 +59,7 @@ final class CrossRepoHandoffTests: XCTestCase {
         let envelope = makeEnvelope()
 
         XCTAssertTrue(HandoffLaunchStore.shared.launch(envelope))
+        XCTAssertEqual(SystemIntegrationActionHandler.shared.takeWaiting(), [.openProject(path: targetDir.path)])
         XCTAssertEqual(HandoffLaunchStore.shared.pendingEnvelopeCount(forPrimaryPath: targetDir.path), 1)
 
         let consumed = HandoffLaunchStore.shared.consume(forPrimaryPath: targetDir.path)

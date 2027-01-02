@@ -7,13 +7,11 @@ import BurinCore
 final class ProjectBindingSubmissionTests: XCTestCase {
     override func setUp() async throws {
         try await super.setUp()
-        SystemIntegrationActionHandler.shared.unregister()
-        _ = SystemIntegrationActionQueue.shared.drain()
+        _ = SystemIntegrationActionHandler.shared.takeWaiting()
     }
 
     override func tearDown() async throws {
-        SystemIntegrationActionHandler.shared.unregister()
-        _ = SystemIntegrationActionQueue.shared.drain()
+        _ = SystemIntegrationActionHandler.shared.takeWaiting()
         try await super.tearDown()
     }
 
@@ -33,23 +31,14 @@ final class ProjectBindingSubmissionTests: XCTestCase {
 
     func testNoSelectedFolderKeepsTheNewProjectRouteAvailable() {
         let manager = ConversationManager()
-        var received: [SystemIntegrationAction] = []
-        SystemIntegrationActionHandler.shared.register { received.append($0) }
-
         XCTAssertFalse(manager.deferPromptForOpeningWorkspace("Create a project"))
         XCTAssertFalse(manager.hasProjectOpen)
-        XCTAssertTrue(received.isEmpty)
+        XCTAssertNil(manager.pendingSystemIntegrationAction)
     }
 
-    func testOpeningProjectPromptCannotBeReassignedToTheLastRegisteredEditor() {
+    func testAPromptForAnOpeningProjectStaysInItsWindow() {
         let opening = ConversationManager()
         opening.openingWorkspace = Workspace(primaryPath: "/tmp/opening-project")
-        let otherWindow = ConversationManager()
-        var receivedByOtherWindow: [SystemIntegrationAction] = []
-        SystemIntegrationActionHandler.shared.register { action in
-            receivedByOtherWindow.append(action)
-            otherWindow.reserveProjectPrompt()
-        }
 
         XCTAssertTrue(opening.deferPromptForOpeningWorkspace("Keep this task in its selected folder"))
 
@@ -57,8 +46,7 @@ final class ProjectBindingSubmissionTests: XCTestCase {
         XCTAssertEqual(opening.pendingSystemIntegrationAction?.action,
                        .runAgentTask(prompt: "Keep this task in its selected folder", projectPath: "/tmp/opening-project",
                                      access: opening.assistantAccess))
-        XCTAssertTrue(receivedByOtherWindow.isEmpty)
-        XCTAssertFalse(otherWindow.hasDeferredProjectPrompt)
+        XCTAssertEqual(SystemIntegrationActionHandler.shared.takeWaiting(), [])
     }
 
     func testDelayedHistoryProjectionCannotReplaceAnAdmittingFirstPrompt() {
@@ -78,13 +66,10 @@ final class ProjectBindingSubmissionTests: XCTestCase {
     func testEmptyOrRunningSubmissionDoesNotQueueAnotherTurn() {
         let manager = ConversationManager()
         manager.openingWorkspace = Workspace(primaryPath: "/tmp/finder-selected-project")
-        var received: [SystemIntegrationAction] = []
-        SystemIntegrationActionHandler.shared.register { received.append($0) }
-
         XCTAssertFalse(manager.deferPromptForOpeningWorkspace(" \n "))
         manager.isProcessing = true
         XCTAssertFalse(manager.deferPromptForOpeningWorkspace("Do something else"))
-        XCTAssertTrue(received.isEmpty)
+        XCTAssertNil(manager.pendingSystemIntegrationAction)
     }
 
     func testReservationSurvivesBindingAndOnlyItsFirstConsumerCanClaimIt() {

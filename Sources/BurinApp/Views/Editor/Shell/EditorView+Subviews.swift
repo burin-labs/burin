@@ -10,7 +10,6 @@ import BurinServices
 import CanvasCore
 
 struct EditorView: View {
-    var initialProjectPath: String?
     var launchOptions: FirstRunLaunchOptions
 
     /// Held, not observed: see `EditorServices`.
@@ -154,14 +153,12 @@ struct EditorView: View {
     var colors: ThemeColors { themeManager.colors }
 
     init(
-        initialProjectPath: String? = nil,
         launchOptions: FirstRunLaunchOptions = .current,
         services: @autoclosure @escaping () -> EditorServices = EditorServices(),
         fileSystem: @autoclosure @escaping () -> FileSystemModel = FileSystemModel()
     ) {
         self._services = StateObject(wrappedValue: services())
         self._fileSystem = StateObject(wrappedValue: fileSystem())
-        self.initialProjectPath = initialProjectPath
         self.launchOptions = launchOptions
         let shouldShowFirstRunWizard = launchOptions.demoRequested
             || launchOptions.welcomesNewUsers && FirstRunWizardStore.standard.shouldPresentOnLaunch
@@ -254,7 +251,10 @@ struct EditorView: View {
             documents: openDocuments,
             buttonSpace: services.windowButtonSpace,
             conversation: conversation,
-            didMove: { [weak services] in services?.window = $0 },
+            didMove: { [weak services, weak fileSystem] in
+                services?.fileSystem = fileSystem
+                services?.window = $0
+            },
             mayClose: { [weak services] in services?.mayCloseWindow() ?? true },
             willClose: { [weak services] in services?.windowWillClose() }
         ))

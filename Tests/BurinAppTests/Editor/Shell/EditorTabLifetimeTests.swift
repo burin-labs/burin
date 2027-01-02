@@ -17,7 +17,6 @@ final class EditorTabLifetimeTests: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         services = EditorServices()
         hosting = NSHostingView(rootView: EditorView(
-            initialProjectPath: nil,
             launchOptions: FirstRunLaunchOptions(arguments: []),
             services: self.services
         ))
@@ -81,7 +80,7 @@ final class EditorTabLifetimeTests: XCTestCase {
         document.change(to: "let unsaved = 1\n", basedOn: document.content)
         let otherServices = EditorServices()
         let other = NSHostingView(rootView: EditorView(
-            initialProjectPath: nil, launchOptions: FirstRunLaunchOptions(arguments: []), services: otherServices
+            launchOptions: FirstRunLaunchOptions(arguments: []), services: otherServices
         ))
         let otherWindow = NSWindow(contentRect: hosting.frame, styleMask: [.titled], backing: .buffered, defer: true)
         otherWindow.isReleasedWhenClosed = false

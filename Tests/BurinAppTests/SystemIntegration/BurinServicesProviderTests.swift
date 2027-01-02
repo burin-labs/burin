@@ -10,15 +10,13 @@ final class BurinServicesProviderTests: XCTestCase {
         try await super.setUp()
         previousProjectRoot = AssistiveCommandRouterProjectRoot.shared.path
         AssistiveCommandRouterProjectRoot.shared.set(nil)
-        SystemIntegrationActionHandler.shared.unregister()
-        _ = SystemIntegrationActionQueue.shared.drain()
+        _ = SystemIntegrationActionHandler.shared.takeWaiting()
     }
 
     override func tearDown() async throws {
         AssistiveCommandRouterProjectRoot.shared.set(previousProjectRoot)
         previousProjectRoot = nil
-        SystemIntegrationActionHandler.shared.unregister()
-        _ = SystemIntegrationActionQueue.shared.drain()
+        _ = SystemIntegrationActionHandler.shared.takeWaiting()
         try await super.tearDown()
     }
 
@@ -79,16 +77,11 @@ final class BurinServicesProviderTests: XCTestCase {
         _ call: (BurinServicesProvider, AutoreleasingUnsafeMutablePointer<NSString?>) -> Void
     ) async throws -> [SystemIntegrationAction] {
         let provider = BurinServicesProvider()
-        var handled: [SystemIntegrationAction] = []
-        SystemIntegrationActionHandler.shared.register { action in
-            handled.append(action)
-        }
-
         var error: NSString?
         call(provider, &error)
         await Task.yield()
 
         XCTAssertNil(error)
-        return handled
+        return SystemIntegrationActionHandler.shared.takeWaiting()
     }
 }
