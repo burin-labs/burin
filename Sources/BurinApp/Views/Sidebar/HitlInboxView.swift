@@ -13,7 +13,7 @@ struct HitlInboxView: View {
     let onSubmit: (HitlRequestSummary, HitlResponseAction) -> Void
 
     var body: some View {
-        LazyVStack(spacing: BurinSpacing.md) {
+        VStack(spacing: BurinSpacing.md) {
             ForEach(requests) { request in
                 HitlRequestRowView(
                     request: request,

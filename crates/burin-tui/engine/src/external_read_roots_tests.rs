@@ -56,7 +56,7 @@ async fn declared_read_roots_reach_explain_and_builtins_without_broad_alias_gran
     ]);
     env.set("HOME", &home_alias);
     env.set("USERPROFILE", &home_alias);
-    env.set("BURIN_HOME", &home);
+    env.set("BURIN_HOME", home.join(".burin"));
     env.set("BURIN_SKIP_KEYCHAIN", "1");
     env.set(
         "BURIN_PERMISSION_POLICY_USER_PATH",

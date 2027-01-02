@@ -8,7 +8,6 @@ struct DelegatedTaskExplorerView: View {
     let liveTrace: PipelineTrace?
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.openWindow) private var openWindow
 
     @StateObject private var inspector = HarnSessionInspector.shared
     @State private var tasks: [HarnDelegatedTask] = []
@@ -399,13 +398,13 @@ struct DelegatedTaskExplorerView: View {
     private func worktreeButton(worktreePath: String, isPrimary: Bool) -> some View {
         if isPrimary {
             Button(L10n.TaskWorktrees.openWorktree) {
-                openWindow(value: worktreePath)
+                SystemIntegrationActionDispatcher.dispatch(.openProject(path: worktreePath))
             }
             .buttonStyle(.burinPrimary)
             .controlSize(.small)
         } else {
             Button(L10n.TaskWorktrees.openWorktree) {
-                openWindow(value: worktreePath)
+                SystemIntegrationActionDispatcher.dispatch(.openProject(path: worktreePath))
             }
             .buttonStyle(.burinStandard)
             .controlSize(.small)

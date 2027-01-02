@@ -74,15 +74,14 @@ extension NativeCodeEditorView.Coordinator {
         else { return }
         let workRange = Self.padded(visibleRange, by: 3000, textLength: textLength)
         let fullText = currentText
-        let nsText = fullText as NSString
         lastAppliedHighlightGeneration = highlightGeneration
         lastHighlightedWorkRange = workRange
 
         isHighlighting = true
         defer { isHighlighting = false }
 
-        clearTemporaryAttributes(layoutManager: layoutManager, range: workRange)
-        let hiddenRanges = hiddenCharacterRanges(in: nsText)
+        clearMarks(layoutManager: layoutManager, range: workRange)
+        let hiddenRanges = folds.map(\.hidden)
         let lineStarts = currentLineStarts
         applySyntaxColoring(
             fullText: fullText,
@@ -108,6 +107,32 @@ extension NativeCodeEditorView.Coordinator {
         }
     }
 
+    /// At once, so that a scroll that follows finds the line (0-based) where it
+    /// will be.
+    func openFolds(hiding line: Int) {
+        let hiding = folds.map(\.range).filter { $0.hiddenLines.contains(line) }.map(\.startLine)
+        guard !hiding.isEmpty else { return }
+        for start in hiding { gutterView?.onFoldToggle?(start) }
+        foldedLines.subtract(hiding)
+        applyFoldVisuals()
+        lastAppliedFoldedLines = foldedLines
+    }
+
+    var folds: [EditorPlace.Fold] {
+        foldedLines.sorted().compactMap { startLine in
+            guard let fold = foldRanges.first(where: { $0.startLine == startLine }) else { return nil }
+            return hiddenCharacterRange(for: fold).map { EditorPlace.Fold(range: fold, hidden: $0) }
+        }
+    }
+
+    /// For an editor whose text is not laid out yet and whose fold lines are
+    /// those of `place`.
+    func begin(at place: EditorPlace) {
+        cachedHiddenRanges = place.folds.map(\.hidden)
+        lastAppliedFoldedLines = Set(place.folds.map(\.range.startLine))
+        documentView?.top = place.top
+    }
+
     private func layOutFolds() {
         guard let textView,
               let textStorage = textView.textStorage,
@@ -121,7 +146,7 @@ extension NativeCodeEditorView.Coordinator {
 
         // Update cached hidden ranges — the layout manager delegate reads these
         // to zero line fragment heights and suppress glyph drawing.
-        cachedHiddenRanges = hiddenCharacterRanges(in: nsString)
+        cachedHiddenRanges = folds.map(\.hidden)
 
         // Reset text attributes to visible defaults (highlighting will re-apply colors).
         isUpdatingFromTextView = true
@@ -220,22 +245,14 @@ extension NativeCodeEditorView.Coordinator {
             && NSMaxRange(viewportRange) <= NSMaxRange(lastHighlightedWorkRange)
     }
 
-    private func hiddenCharacterRange(for fold: FoldRange, in nsString: NSString) -> NSRange? {
-        let bodyStartLine = fold.startLine + 1
-        let bodyEndLine = fold.hidesTrailingBoundaryLine ? fold.endLine : fold.endLine - 1
-        guard bodyStartLine <= bodyEndLine else { return nil }
-
-        let bodyStart = charOffsetForStartOfLine(bodyStartLine, in: nsString)
-        let bodyEnd = charOffsetForFoldBoundary(line: bodyEndLine, in: nsString)
-        guard bodyStart < bodyEnd, bodyEnd <= nsString.length else { return nil }
-        return NSRange(location: bodyStart, length: bodyEnd - bodyStart)
-    }
-
-    private func hiddenCharacterRanges(in nsString: NSString) -> [NSRange] {
-        foldedLines.compactMap { startLine in
-            guard let fold = foldRanges.first(where: { $0.startLine == startLine }) else { return nil }
-            return hiddenCharacterRange(for: fold, in: nsString)
-        }
+    private func hiddenCharacterRange(for fold: FoldRange) -> NSRange? {
+        let starts = currentLineStarts
+        let lines = fold.hiddenLines
+        guard !lines.isEmpty, lines.lowerBound < starts.count else { return nil }
+        let start = starts[lines.lowerBound]
+        // With the last line break, so that no empty row is left.
+        let end = lines.upperBound < starts.count ? starts[lines.upperBound] : textView?.textStorage?.length ?? 0
+        return start < end ? NSRange(location: start, length: end - start) : nil
     }
 
     /// The lines collapsed folds hide in the current layout.
@@ -246,70 +263,31 @@ extension NativeCodeEditorView.Coordinator {
         })
     }
 
-    func hiddenFoldBodyLines() -> Set<Int> {
-        var hiddenLines: Set<Int> = []
-        for startLine in foldedLines {
-            guard let fold = foldRanges.first(where: { $0.startLine == startLine }) else { continue }
-            let bodyStartLine = fold.startLine + 1
-            let bodyEndLine = fold.hidesTrailingBoundaryLine ? fold.endLine : fold.endLine - 1
-            guard bodyStartLine <= bodyEndLine else { continue }
-            for line in bodyStartLine...bodyEndLine {
-                hiddenLines.insert(line)
-            }
-        }
-        return hiddenLines
-    }
+    func hiddenFoldBodyLines() -> Set<Int> { Set(folds.flatMap(\.range.hiddenLines)) }
 
-    private func charOffsetForStartOfLine(_ line: Int, in nsString: NSString) -> Int {
-        var offset = 0
-        var currentLine = 0
-        while currentLine < line && offset < nsString.length {
-            let lineRange = nsString.lineRange(for: NSRange(location: offset, length: 0))
-            offset = NSMaxRange(lineRange)
-            currentLine += 1
-        }
-        return min(offset, nsString.length)
-    }
-
-    private func charOffsetForFoldBoundary(line: Int, in nsString: NSString) -> Int {
-        var offset = 0
-        var currentLine = 0
-        while currentLine <= line && offset < nsString.length {
-            let lineRange = nsString.lineRange(for: NSRange(location: offset, length: 0))
-            if currentLine == line {
-                // Include the full line (with its trailing newline) so the paragraph
-                // style collapse covers the entire line fragment.
-                return NSMaxRange(lineRange)
-            }
-            offset = NSMaxRange(lineRange)
-            currentLine += 1
-        }
-        return min(offset, nsString.length)
-    }
-
-    private func clearTemporaryAttributes(layoutManager: NSLayoutManager, range: NSRange) {
-        layoutManager.removeTemporaryAttribute(.foregroundColor, forCharacterRange: range)
+    private func clearMarks(layoutManager: NSLayoutManager, range: NSRange) {
         layoutManager.removeTemporaryAttribute(.underlineStyle, forCharacterRange: range)
         layoutManager.removeTemporaryAttribute(.underlineColor, forCharacterRange: range)
         layoutManager.removeTemporaryAttribute(.backgroundColor, forCharacterRange: range)
         layoutManager.removeTemporaryAttribute(.toolTip, forCharacterRange: range)
     }
 
-    /// Colors only the work range. The highlight session reparses just the
-    /// edited region and queries just this window, so a keystroke in a large
-    /// file costs about the same as one in a small file.
+    /// Colors only the work range, so a keystroke in a large file costs about
+    /// the same as one in a small file. While the new colors take too long the
+    /// old ones stay, which move with their text.
     private func applySyntaxColoring(
         fullText: String,
         workRange: NSRange,
         hiddenRanges: [NSRange],
         layoutManager: NSLayoutManager
     ) {
-        guard let colors = themeColors else { return }
-        for span in highlighter.spans(for: fullText, language: language, in: workRange)
-        where !intersectsHiddenFold(span.range, hiddenRanges: hiddenRanges) {
+        guard syntaxUpdates != nil, let colors = themeColors,
+              let spans = syntax.spans(for: fullText, language: language, in: workRange, viewer: self) else { return }
+        layoutManager.removeTemporaryAttribute(.foregroundColor, forCharacterRange: workRange)
+        for span in spans where !intersectsHiddenFold(span.range, hiddenRanges: hiddenRanges) {
             layoutManager.addTemporaryAttribute(
                 .foregroundColor,
-                value: highlighter.colorForTokenType(span.token, colors: colors),
+                value: span.token.color(in: colors),
                 forCharacterRange: span.range
             )
         }

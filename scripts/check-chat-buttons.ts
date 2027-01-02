@@ -37,7 +37,6 @@ const STUDIO = [
   "Sources/BurinApp/Views/Sidebar/StudioRecordPanel.swift",
   "Sources/BurinApp/Views/Sidebar/StudioReplayPanel.swift",
   "Sources/BurinApp/Views/Sidebar/StudioRunList.swift",
-  "Sources/BurinApp/Views/Sidebar/TestbenchReplaySidebarView.swift",
 ]
 const SCOPE = ["Sources/BurinApp/Views/Conversation/", "Sources/BurinApp/Views/Chat/", "Sources/BurinApp/Views/Transcript/"]
 const TRUNCATES = /\.lineLimit\(\s*\d+\s*\)|\.truncationMode\(/

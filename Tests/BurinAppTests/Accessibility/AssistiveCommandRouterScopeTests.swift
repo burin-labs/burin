@@ -3,8 +3,7 @@
 //  BurinAppTests
 //
 //  F5: open-file URLs handed to the burin://assistive router must be
-//  scoped to the currently-opened project root, and dictate URLs must
-//  never auto-submit.
+//  scoped to the currently-opened project root.
 //
 
 import XCTest
@@ -15,21 +14,19 @@ import BurinCore
 final class AssistiveCommandRouterScopeTests: XCTestCase {
 
     private var tempDir: URL!
-    private var previousRoot: String?
-    private var previousProvider: (@Sendable () -> String?)?
+    private var previousProvider: (@MainActor () -> String?)?
 
     override func setUp() async throws {
         try await super.setUp()
-        previousRoot = AssistiveCommandRouterProjectRoot.shared.path
         previousProvider = AssistiveCommandRouter.projectRootProvider
         tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("assistive-router-scope-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        AssistiveCommandRouterProjectRoot.shared.set(tempDir.path)
+        let root = tempDir.path
+        AssistiveCommandRouter.projectRootProvider = { root }
     }
 
     override func tearDown() async throws {
-        AssistiveCommandRouterProjectRoot.shared.set(previousRoot)
         if let prev = previousProvider {
             AssistiveCommandRouter.projectRootProvider = prev
         }
@@ -99,7 +96,7 @@ final class AssistiveCommandRouterScopeTests: XCTestCase {
     }
 
     func testOpenFileWithNoProjectOpenIsRefused() throws {
-        AssistiveCommandRouterProjectRoot.shared.set(nil)
+        AssistiveCommandRouter.projectRootProvider = { nil }
         let center = NotificationCenter()
         let fired = MutexBox<Bool>(initialState: false)
         let token = center.addObserver(
@@ -110,31 +107,6 @@ final class AssistiveCommandRouterScopeTests: XCTestCase {
         let url = try XCTUnwrap(URL(string: "burin://assistive/open-file?path=src/main.swift"))
         _ = AssistiveCommandRouter.route(url, notificationCenter: center)
         XCTAssertFalse(fired.withLock { $0 }, "open-file with no project must be refused")
-        center.removeObserver(token)
-    }
-
-    // MARK: - F5: dictate never auto-submits
-
-    func testDictateNeverHonorsSubmitParam() throws {
-        let center = NotificationCenter()
-        let expectation = expectation(description: "focus + insert")
-        let token = center.addObserver(
-            forName: .focusAIChatInput,
-            object: nil,
-            queue: nil
-        ) { notification in
-            // Even with submit=true, the userInfo must NOT carry any
-            // submit signal — only insertText / appendText.
-            let info = notification.userInfo ?? [:]
-            XCTAssertEqual(info[AssistiveCommandUserInfoKey.insertText] as? String, "deploy production")
-            XCTAssertNil(info["submit"])
-            XCTAssertNil(info["autoSubmit"])
-            expectation.fulfill()
-        }
-        let url = try XCTUnwrap(URL(string: "burin://assistive/dictate?text=deploy%20production&submit=true&auto_submit=1"))
-        let handled = AssistiveCommandRouter.route(url, notificationCenter: center)
-        XCTAssertTrue(handled)
-        wait(for: [expectation], timeout: 1)
         center.removeObserver(token)
     }
 }

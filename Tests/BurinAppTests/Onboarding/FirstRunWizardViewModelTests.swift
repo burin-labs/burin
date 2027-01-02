@@ -89,6 +89,72 @@ final class FirstRunWizardViewModelTests: XCTestCase {
         }
     }
 
+    func testASavedKeyIsReplacedOnlyWhenThePersonAgrees() async throws {
+        let account = LLMProviderType.anthropic.credentialAccount
+        let backend = WizardCredentialBacking(acceptsWrites: true)
+        backend.set(account, value: "fixture-old-key")
+        let viewModel = makeViewModel(
+            credentialClient: BurinCredentialClient(backend: backend),
+            initialState: FirstRunWizardState(step: .providerDetection, remoteProviderConsent: true)
+        )
+        viewModel.manualProvider = .anthropic
+        viewModel.manualAPIKey = "fixture-new-key"
+
+        func pressContinue() async throws -> SavedKeyGuard.Question {
+            let asked = expectation(description: "the person is asked")
+            let observation = viewModel.keyGuard.$question.compactMap { $0 }.first().sink { _ in asked.fulfill() }
+            viewModel.continueFromProviderStep()
+            await fulfillment(of: [asked], timeout: 3)
+            observation.cancel()
+            await Task.yield()
+            return try XCTUnwrap(viewModel.keyGuard.question)
+        }
+
+        let first = try await pressContinue()
+        XCTAssertEqual(first.title, SettingsL10n.APIKeys.replaceSavedKeyQuestion("Anthropic"))
+        XCTAssertEqual(backend.get(account), "fixture-old-key", "The key was replaced before the answer.")
+        viewModel.keyGuard.question = nil
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(backend.get(account), "fixture-old-key", "Cancelling must keep the saved key.")
+        XCTAssertEqual(viewModel.state.step, .providerDetection)
+        XCTAssertEqual(viewModel.manualAPIKey, "fixture-new-key")
+
+        await (try pressContinue()).replace()
+        XCTAssertEqual(backend.get(account), "fixture-new-key")
+        XCTAssertEqual(viewModel.state.step, .privacyChoices)
+    }
+
+    func testTheKeysCommandLeavesASavedKeyInPlace() async {
+        let backend = WizardCredentialBacking(acceptsWrites: true)
+        backend.set("openai", value: "fixture-old-key")
+        let credentials = BurinCredentialClient(backend: backend)
+        let manager = ConversationManager()
+
+        _ = await manager.renderKeysCommand("/keys set openai fixture-new-key", credentials: credentials)
+        XCTAssertEqual(backend.get("openai"), "fixture-old-key")
+        _ = await manager.renderKeysCommand("/keys set anthropic fixture-new-key", credentials: credentials)
+        XCTAssertEqual(backend.get("anthropic"), "fixture-new-key")
+    }
+
+    func testAKeyFromTheEnvironmentIsNotASavedKey() async {
+        let account = LLMProviderType.openai.credentialAccount
+        let credentials = BurinCredentialClient(backend: WizardCredentialBacking(acceptsWrites: true))
+        setenv("BURIN_FIXTURE_KEY", "fixture-environment-key", 1)
+        defer { unsetenv("BURIN_FIXTURE_KEY") }
+        let inUse = await credentials.effectiveValue(envKey: "BURIN_FIXTURE_KEY", account: account)
+        XCTAssertEqual(inUse, "fixture-environment-key")
+        let loss = await SavedKeyGuard.loss(of: account, whenSaving: "fixture-new-key", in: credentials)
+        XCTAssertEqual(loss, .none)
+    }
+
+    func testAKeyStoreThatDoesNotAnswerIsNotTreatedAsEmpty() async {
+        let keyGuard = SavedKeyGuard(credentials: UnansweredCredentialClient())
+        var stored = false
+        await keyGuard.save("fixture-new-key", account: "openai", name: "OpenAI") { stored = true }
+        XCTAssertFalse(stored)
+        XCTAssertEqual(keyGuard.question?.title, SettingsL10n.APIKeys.replaceUnreadKeyQuestion("OpenAI"))
+    }
+
     func testDemoStepExplainsTheModelThatWillRun() {
         let viewModel = makeViewModel()
 
@@ -238,6 +304,16 @@ private final class WizardCredentialBacking: BurinCredentialBacking, @unchecked 
         }
     }
     func delete(_ account: String) { _ = state.withLock { $0.values.removeValue(forKey: account) } }
+}
+
+@MainActor
+private final class UnansweredCredentialClient: BurinCredentialProviding {
+    func listAccounts() async -> [String] { [] }
+    func get(_ account: String) async -> String? { nil }
+    func set(_ account: String, value: String) async {}
+    func setAndVerify(_ account: String, value: String) async -> Bool { false }
+    func delete(_ account: String) async {}
+    func didLastReadTimeOut(for account: String) -> Bool { true }
 }
 
 private struct UnavailableFirstRunHTTPClient: FirstRunHTTPClient {

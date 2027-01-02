@@ -20,8 +20,9 @@ struct FoldRange: Identifiable, Equatable, Sendable {
 
     var lineCount: Int { endLine - startLine + 1 }
 
-    var hidesTrailingBoundaryLine: Bool {
-        kind == .heading
+    /// The closing line stays, such as one with a brace. A heading's section has none.
+    var hiddenLines: Range<Int> {
+        startLine + 1..<max(startLine + 1, kind == .heading ? endLine + 1 : endLine)
     }
 
     static func == (lhs: FoldRange, rhs: FoldRange) -> Bool {
@@ -45,6 +46,13 @@ class CodeFoldingState: ObservableObject {
     /// All detected fold ranges for the current document
     @Published var foldRanges: [FoldRange] = []
 
+    /// Begins with the folds of a file that comes back. The others are found
+    /// when its text has been looked through again.
+    init(_ place: EditorPlace? = nil) {
+        foldRanges = place?.folds.map(\.range) ?? []
+        foldedLines = Set(foldRanges.map(\.startLine))
+    }
+
     func toggleFold(at startLine: Int) {
         if foldedLines.contains(startLine) {
             foldedLines.remove(startLine)
@@ -55,37 +63,6 @@ class CodeFoldingState: ObservableObject {
 
     func isFolded(at startLine: Int) -> Bool {
         foldedLines.contains(startLine)
-    }
-
-    func foldAll() {
-        foldedLines = Set(foldRanges.map(\.startLine))
-    }
-
-    func unfoldAll() {
-        foldedLines.removeAll()
-    }
-
-    /// Get the fold range starting at a given line, if any
-    func foldRange(at startLine: Int) -> FoldRange? {
-        foldRanges.first { $0.startLine == startLine }
-    }
-
-    /// Check if a line is hidden because it's inside a folded region
-    func isLineHidden(_ line: Int) -> Bool {
-        for startLine in foldedLines {
-            if let range = foldRange(at: startLine) {
-                let hiddenEnd = range.hidesTrailingBoundaryLine ? range.endLine : max(range.startLine, range.endLine - 1)
-                if line > range.startLine && line <= hiddenEnd {
-                    return true
-                }
-            }
-        }
-        return false
-    }
-
-    /// Returns visible line numbers (0-based) given current fold state
-    func visibleLines(totalLines: Int) -> [Int] {
-        (0..<totalLines).filter { !isLineHidden($0) }
     }
 }
 

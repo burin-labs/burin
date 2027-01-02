@@ -7,7 +7,7 @@ import XCTest
 /// cost either of them the tabs it had.
 @MainActor
 final class ProjectSwitchTests: XCTestCase {
-    /// Holds the opening of a project until the test lets it go on.
+    /// Holds a search in a project until the test lets it go on.
     private final class Gate: @unchecked Sendable {
         private let lock = NSLock()
         private var waiting: Set<String> = []
@@ -27,9 +27,9 @@ final class ProjectSwitchTests: XCTestCase {
     private var folder: URL!
     private var otherWindow: MountedEditorWindow?
 
-    /// Two projects with saved tabs, and a window with neither open.
+    /// Two trusted projects with saved tabs, and a window with neither open.
     private func openWindow(fileSystem: FileSystemModel = FileSystemModel()) throws {
-        AccessibilityProbe.enable()
+        AccessibilityProbe.enable(for: self)
         folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("ProjectSwitch-\(UUID().uuidString)").resolvingSymlinksInPath()
         for project in ["first", "second"] {
@@ -37,6 +37,7 @@ final class ProjectSwitchTests: XCTestCase {
             for name in ["a.txt", "b.txt", "c.txt"] {
                 try name.write(toFile: path(project, name), atomically: true, encoding: .utf8)
             }
+            XCTAssertNotNil(WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: path(project)))
             var state = WorkspaceState.empty
             state.openTabPaths = savedTabs(project)
             state.selectedFilePath = path(project, "b.txt")
@@ -57,6 +58,7 @@ final class ProjectSwitchTests: XCTestCase {
         for project in ["first", "second"] {
             gate.letGo(path(project))
             WorkspaceStateManager.shared.clear(for: Workspace(primaryPath: path(project)))
+            WorkspaceTrustStore.shared.forget(projectRoot: path(project))
         }
         otherWindow?.close()
         otherWindow = nil
@@ -76,19 +78,35 @@ final class ProjectSwitchTests: XCTestCase {
         finishBoth()
     }
 
-    func testTheProjectLeftDoesNotEndTheOpeningOfTheNext() throws {
+    func testAProjectIsOpenWhileTheSearchForItsCommandsGoesOn() throws {
         try openWindow()
         open("first")
-        open("second")
-        gate.letGo(path("first"))
+        TestWait.until("the first project's tabs") { isOpen("first", "a.txt") && isOpen("first", "b.txt") }
+        window.settle(0.5)
+        XCTAssertFalse(saysItIsOpening())
+        XCTAssertTrue(gate.holds(path("first")))
+    }
+
+    /// Neither has saved tabs, so Burin looks for a file to show in both.
+    func testTheProjectLeftDoesNotEndTheOpeningOfTheNext() throws {
+        let search = Gate()
+        try openWindow(fileSystem: FileSystemModel(preferredLandingScanner: { root in
+            search.pass(root)
+            return nil
+        }))
+        defer { ["first", "second"].forEach { search.letGo(path($0)) } }
+        // A held search keeps a thread of the pool they all share.
+        ["first", "second"].forEach { gate.letGo(path($0)) }
+        for project in ["first", "second"] {
+            WorkspaceStateManager.shared.clear(for: Workspace(primaryPath: path(project)))
+            window.fileSystem.openFolder(at: path(project))
+            TestWait.until("the search for a first file in \(project)") { search.holds(path(project)) }
+        }
+        search.letGo(path("first"))
         window.settle(0.5)
         XCTAssertTrue(saysItIsOpening(), "the first project ended the opening of the second")
-        choose("second", "c.txt")
-        letASaveFinish()
-        XCTAssertEqual(savedTabs(inFileOf: "second"), savedTabs("second"), "saved before its tabs were back")
-
-        finishBoth()
-        XCTAssertEqual(window.services.selection.path, path("second", "c.txt"))
+        search.letGo(path("second"))
+        TestWait.until("the second project to open") { !saysItIsOpening() }
     }
 
     func testGoingStraightBackKeepsATabOpenedJustBefore() throws {
@@ -118,9 +136,6 @@ final class ProjectSwitchTests: XCTestCase {
         open("second")
         search.letGo(path("first"))
         window.settle(0.5)
-        XCTAssertNil(window.services.selection.path)
-
-        gate.letGo(path("second"))
         TestWait.until("the second project's tabs") { isOpen("second", "b.txt") }
         letASaveFinish()
         XCTAssertEqual(window.services.selection.path, path("second", "b.txt"))
@@ -142,6 +157,27 @@ final class ProjectSwitchTests: XCTestCase {
         TestWait.until("the second project opening") { gate.holds(path("second")) }
         run(in: window)
         XCTAssertEqual(started(in: window), [command("first")], "while the second project opens")
+    }
+
+    func testRunWorksRightAfterASwitchAndOnceTheOpenProjectIsTrusted() throws {
+        try openWindow()
+        WorkspaceTrustStore.shared.setTrustLevel(.untrusted, forProjectRoot: path("second"))
+        gate.letGo(path("first"))
+        window.fileSystem.openFolder(at: path("first"))
+        TestWait.until("the first project's tabs") { isOpen("first", "b.txt") }
+        open("second")
+        addCommand(to: "second", in: window)
+        run(in: window)
+        XCTAssertEqual(started(in: window), [], "before the folder is trusted")
+
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: path("second"))
+        run(in: window)
+        XCTAssertEqual(started(in: window), [command("second")], "right after trust is given")
+
+        addCommand(to: "first", in: window)
+        window.fileSystem.openFolder(at: path("first"))
+        run(in: window)
+        XCTAssertEqual(started(in: window), [command("second"), command("first")], "right after the switch")
     }
 
     func testRunNeverStartsACommandOfAnotherWindowsProject() throws {

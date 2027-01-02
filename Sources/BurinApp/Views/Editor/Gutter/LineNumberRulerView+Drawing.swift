@@ -16,8 +16,8 @@ extension GutterView {
     }
 
     func drawBreakpointMark(at y: CGFloat, lineHeight: CGFloat, verified: Bool) {
-        let radius: CGFloat = 4
-        let x: CGFloat = 5
+        let radius = 4 * zoom
+        let x = 5 * zoom
         let centerY = gutterGlyphCenterY(at: y, lineHeight: lineHeight)
 
         // Use NSBezierPath(ovalIn:) — coordinate-system aware in flipped views,
@@ -47,8 +47,8 @@ extension GutterView {
     /// at low opacity, so the click target is discoverable without
     /// committing to the breakpoint until the user clicks.
     func drawBreakpointPreview(at y: CGFloat, lineHeight: CGFloat) {
-        let radius: CGFloat = 4
-        let x: CGFloat = 5
+        let radius = 4 * zoom
+        let x = 5 * zoom
         let centerY = gutterGlyphCenterY(at: y, lineHeight: lineHeight)
         let rect = NSRect(
             x: x - radius,
@@ -61,9 +61,9 @@ extension GutterView {
     }
 
     func drawExecutionLineMark(at y: CGFloat, lineHeight: CGFloat) {
-        let x: CGFloat = 4
+        let x = 4 * zoom
         let centerY = gutterGlyphCenterY(at: y, lineHeight: lineHeight)
-        let size: CGFloat = 5
+        let size = 5 * zoom
 
         let path = NSBezierPath()
         path.move(to: NSPoint(x: x, y: centerY - size))

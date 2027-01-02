@@ -41,35 +41,29 @@ final class OutlineRefreshTests: XCTestCase {
         TestWait.until("the outline") { self.isListed("alpha") }
     }
 
-    /// A project takes a while to open on a busy Mac. What it had open last time
-    /// must not replace a file chosen meanwhile.
+    /// A new project shows a file of its own once it has found one, which takes a
+    /// while on a busy Mac. That must not replace a file chosen meanwhile.
     func testAFileChosenWhileItsProjectOpensStaysOnScreen() throws {
-        try openWindow()
-        try "func gamma() {}\n".write(to: window.directory.appendingPathComponent("other.go"), atomically: true, encoding: .utf8)
-        let workspace = Workspace(primary: WorkspaceRoot(path: window.directory.path))
-        TestWait.until("the first window's file saved") {
-            WorkspaceStateManager.shared.load(for: workspace)?.selectedFilePath == self.window.path("main.go")
-        }
-
+        let isSearching = MutexBox(initialState: false)
         let isChosen = DispatchSemaphore(value: 0)
         defer { isChosen.signal() }
-        // The first window's list would otherwise be searched again.
-        let held = EditorServices()
-        held.detectRunConfigurations = { _ in isChosen.wait(); return [] }
-        let second = try MountedEditorWindow(beside: window, services: held)
-        secondWindow = second
-        let (selection, documents) = (second.services.selection, second.services.documents)
-        TestWait.until("the project opening") { second.services.conversation.projectRoot == second.directory.path }
-        selection.path = second.path("other.go")
-        TestWait.until("the chosen file") { documents[second.path("other.go")] != nil }
-        XCTAssertNil(documents[second.path("main.go")], "the project had finished opening")
+        try openWindow(files: ["other.go": "func gamma() {}\n"], opens: nil, fileSystem: FileSystemModel(preferredLandingScanner: { root in
+            isSearching.withLock { $0 = true }
+            isChosen.wait()
+            return root + "/main.go"
+        }))
+        let documents = window.services.documents
+        TestWait.until("the search for a file to show") { isSearching.withLock { $0 } }
+        window.services.selection.path = window.path("other.go")
+        TestWait.until("the chosen file") { documents[self.window.path("other.go")] != nil }
+        XCTAssertNotNil(window.services.conversation.openingWorkspace, "the project had finished opening")
         isChosen.signal()
-        TestWait.until("the last time's file, in a tab") { documents[second.path("main.go")] != nil }
+        TestWait.until("the project to open") { self.window.services.conversation.openingWorkspace == nil }
 
-        XCTAssertEqual(selection.path, second.path("other.go"))
-        TestWait.until("its symbols") { self.isListed("gamma", in: second) }
-        XCTAssertFalse(isListed("beta", in: second))
-        XCTAssertEqual(window.services.selection.path, window.path("main.go"), "the first window switched too")
+        XCTAssertEqual(window.services.selection.path, window.path("other.go"))
+        XCTAssertNil(documents[window.path("main.go")])
+        TestWait.until("its symbols") { self.isListed("gamma") }
+        XCTAssertFalse(isListed("beta"))
     }
 
     /// The breadcrumbs still name the symbol around the caret.
@@ -121,9 +115,13 @@ final class OutlineRefreshTests: XCTestCase {
         XCTAssertTrue(window.wait(10) { self.isListed("shared") }, "the other window kept the old list")
     }
 
-    private func openWindow(indexing: Bool = false) throws {
-        AccessibilityProbe.enable()
-        window = try MountedEditorWindow(files: ["main.go": "func alpha() {}\n\n\nfunc beta() {}\n"]) { directory in
+    private func openWindow(
+        files: [String: String] = [:], opens file: String? = "main.go", indexing: Bool = false,
+        fileSystem: FileSystemModel = FileSystemModel()
+    ) throws {
+        AccessibilityProbe.enable(for: self)
+        let files = files.merging(["main.go": "func alpha() {}\n\n\nfunc beta() {}\n"]) { given, _ in given }
+        window = try MountedEditorWindow(files: files, fileSystem: fileSystem) { directory in
             // A trusted project's own `bin` is searched for servers first.
             let bin = directory.appendingPathComponent("bin")
             try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
@@ -134,8 +132,9 @@ final class OutlineRefreshTests: XCTestCase {
             WorkspaceTrustStore().setTrustLevel(.trusted, forProjectRoot: directory.path)
         }
         XCTAssertTrue(window.wait { self.window.services.conversation.projectRoot == self.window.directory.path })
+        guard let file else { return }
         window.settle(1)
-        window.open("main.go")
+        window.open(file)
     }
 
     private func indexingMarker(in directory: URL) -> URL {

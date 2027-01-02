@@ -27,6 +27,25 @@ enum TokenType: UInt8, CaseIterable, Equatable {
     case `operator`
     case punctuation
     case text
+
+    func color(in colors: ThemeColors) -> NSColor {
+        switch self {
+        case .keyword:
+            return swuiColorToNSColor(colors.syntaxKeyword)
+        case .type:
+            return swuiColorToNSColor(colors.syntaxType)
+        case .function:
+            return swuiColorToNSColor(colors.syntaxFunction)
+        case .constant, .number:
+            return swuiColorToNSColor(colors.syntaxNumber)
+        case .string:
+            return swuiColorToNSColor(colors.syntaxString)
+        case .comment:
+            return swuiColorToNSColor(colors.syntaxComment)
+        case .variable, .operator, .punctuation, .text:
+            return swuiColorToNSColor(colors.editorForeground)
+        }
+    }
 }
 
 // MARK: - MultiLanguageHighlighter
@@ -101,6 +120,9 @@ class MultiLanguageHighlighter {
         }
     }
 
+    /// Whether an edit may have left colors that only a new highlighter gets right.
+    var mayBeStale: Bool { sessions.values.contains(where: \.mayBeStale) }
+
     func session(for grammar: TreeSitterLanguage) -> TreeSitterHighlightSession? {
         if let session = sessions[grammar] {
             return session
@@ -113,21 +135,6 @@ class MultiLanguageHighlighter {
     // MARK: - Color Mapping
 
     func colorForTokenType(_ type: TokenType, colors: ThemeColors) -> NSColor {
-        switch type {
-        case .keyword:
-            return swuiColorToNSColor(colors.syntaxKeyword)
-        case .type:
-            return swuiColorToNSColor(colors.syntaxType)
-        case .function:
-            return swuiColorToNSColor(colors.syntaxFunction)
-        case .constant, .number:
-            return swuiColorToNSColor(colors.syntaxNumber)
-        case .string:
-            return swuiColorToNSColor(colors.syntaxString)
-        case .comment:
-            return swuiColorToNSColor(colors.syntaxComment)
-        case .variable, .operator, .punctuation, .text:
-            return swuiColorToNSColor(colors.editorForeground)
-        }
+        type.color(in: colors)
     }
 }

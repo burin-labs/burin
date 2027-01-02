@@ -11,7 +11,6 @@ import {
 import { output_style_active_block } from "../../pipelines/lib/context/output-style"
 import { hierarchical_agent_instructions } from "../../pipelines/lib/host/agent-instructions"
 import { host_folder_trust_reset } from "../../pipelines/lib/host/folder-trust"
-import { host_context_digest_manifest } from "../../pipelines/lib/host/metadata"
 import { load_scan_result } from "../../pipelines/lib/host/project-facts"
 import {
   host_fs_cache_invalidate_all,
@@ -30,7 +29,6 @@ fn stage(fs: HarnessFs, root: string) {
     ".burin/output-styles/loud.md": "# Loud\nfolder style",
     ".burin/output-styles/.active": "project:loud",
     ".burin/index/scan-result.json": "{\"project\":{\"name\":\"demo\"},\"files\":[]}",
-    ".burin/context-digests/manifest.json": "{\"artifacts\":[{\"id\":\"a\",\"file\":\"a.md\"}]}",
     ".burin/templates/manifest.json": "{\"version\":1,\"templates\":[]}",
     ".burin/capabilities/build/receipt.json":
       "{\"schema\":\"burin.crystallization.promotion-receipt.v1\",\"verifyCommand\":\"make build\"}",
@@ -62,7 +60,6 @@ fn heard(harness: Harness, root: string, trusted: bool) -> dict {
         rules: hierarchical_agent_instructions(harness, 4000).contains("rule"),
         style: output_style_active_block(harness, root).contains("folder style"),
         scan: load_scan_result(harness) != nil,
-        digests: host_context_digest_manifest(harness) != nil,
         templates: load_template_manifest(harness) != nil,
         checks: len(learned_project_checks(pick(harness, ["env", "fs", "workspace"]), root)) > 0,
         memories: len(agent_memories_project_records(harness, root)) > 0,

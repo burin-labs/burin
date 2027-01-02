@@ -3,10 +3,8 @@
 //
 // One source of truth for "which Burin-bundled SKILL cards apply to this
 // project, and how do we render their short cards into the system
-// prompt." Both the unified-loop bootstrap (`lib/context/bootstrap.harn`)
-// and the legacy lane-composer system prompt
-// (`lib/context/builder-shards/system-prompt.harn`) flow through here so
-// fingerprint detection cannot drift between the two paths.
+// prompt." The project context of each turn (`lib/context/bootstrap.harn`)
+// gets its cards here.
 //
 // Harn-language guidance is not surfaced through this layer anymore:
 // the canonical `harn-language`, `harn-orchestration`,
@@ -28,8 +26,7 @@
 //
 // `merged_skill_registry()` lives here too because the unified-loop
 // `agent_loop({skills: registry})` arg needs the same merged surface
-// that activation filters against, and centralizing it lets us drop the
-// duplicate copy in `lib/runtime/workflow/task-rendering.harn`.
+// that activation filters against.
 import {
   bundled_skill_registry,
   runtime_skill_registry,

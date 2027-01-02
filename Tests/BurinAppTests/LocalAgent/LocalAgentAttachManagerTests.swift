@@ -56,6 +56,65 @@ final class LocalAgentAttachManagerTests: XCTestCase {
         XCTAssertEqual(manager.focusedSessionID, "sess-1")
     }
 
+    func testConnectingNeverDeletesOrReplacesASavedTokenByItself() async {
+        let store = TokenStore(saved: "fixture-old")
+        let manager = LocalAgentAttachManager(credentials: store, environment: [:])
+        await manager.loadSavedToken()
+        XCTAssertEqual(manager.tokenInput, "fixture-old")
+
+        manager.tokenInput = ""
+        await manager.saveTypedToken()
+        XCTAssertEqual(store.saved, "fixture-old", "An empty field is not a request to delete.")
+
+        manager.tokenInput = "fixture-new"
+        await manager.saveTypedToken()
+        XCTAssertEqual(store.saved, "fixture-old", "Asked first.")
+        await manager.keyGuard.question?.replace()
+        manager.keyGuard.question = nil
+        XCTAssertEqual(store.saved, "fixture-new")
+
+        manager.adoptLocator(LocalAgentSessionLocator(sessionID: "s", serverURL: nil, apiKey: "fixture-link"))
+        await manager.saveTypedToken()
+        XCTAssertNil(manager.keyGuard.question, "Nobody typed a link's token.")
+        XCTAssertEqual(store.saved, "fixture-new")
+
+        manager.tokenInput = "fixture-new"
+        await manager.removeSavedToken()
+        XCTAssertNil(store.saved)
+        XCTAssertEqual(manager.tokenInput, "")
+    }
+
+    func testATokenFromTheEnvironmentIsUsedButNeverStored() async throws {
+        let store = TokenStore(saved: "fixture-old")
+        let manager = LocalAgentAttachManager(
+            credentials: store, environment: [LocalAgentServerSettings.environmentTokenKey: "fixture-environment"]
+        )
+        await manager.loadSavedToken()
+        XCTAssertEqual(manager.tokenInput, "")
+        XCTAssertEqual(manager.tokenSource, .environment)
+        await manager.saveTypedToken()
+        XCTAssertEqual(store.saved, "fixture-old")
+
+        manager.baseURLInput = "http://127.0.0.1:8787"
+        let posted = expectation(forNotification: .attachLocalAgentSessionToConversation, object: nil) {
+            LocalAgentConversationAttachRequest(notification: $0)?.apiKey == "fixture-environment"
+        }
+        manager.attachToConversation(session: LocalAgentSession(id: "s", raw: .object(["id": .string("s")])))
+        await fulfillment(of: [posted], timeout: 1)
+    }
+
+    func testAKeyStoreThatDoesNotAnswerLeavesTheTokenAlone() async {
+        let store = TokenStore(saved: "fixture-old", answers: false)
+        let manager = LocalAgentAttachManager(credentials: store, environment: [:])
+        await manager.loadSavedToken()
+        XCTAssertEqual(manager.tokenSource, .unknown)
+        manager.tokenInput = "fixture-new"
+        await manager.saveTypedToken()
+        XCTAssertEqual(store.saved, "fixture-old")
+        XCTAssertNil(manager.keyGuard.question)
+        XCTAssertFalse(manager.canRemoveSavedToken)
+    }
+
     func testDisconnectClearsObservedState() {
         let manager = LocalAgentAttachManager()
         manager.focusedSessionID = "sess-2"
@@ -97,4 +156,22 @@ final class LocalAgentAttachManagerTests: XCTestCase {
         XCTAssertEqual(request.apiKey, "secret")
         XCTAssertEqual(manager.focusedSessionID, "sess-1")
     }
+}
+
+@MainActor
+private final class TokenStore: BurinCredentialProviding {
+    private(set) var saved: String?
+    private let answers: Bool
+
+    init(saved: String?, answers: Bool = true) {
+        self.saved = saved
+        self.answers = answers
+    }
+
+    func listAccounts() async -> [String] { [] }
+    func get(_ account: String) async -> String? { answers ? saved : nil }
+    func set(_ account: String, value: String) async { saved = value }
+    func setAndVerify(_ account: String, value: String) async -> Bool { saved = value; return true }
+    func delete(_ account: String) async { saved = nil }
+    func didLastReadTimeOut(for account: String) -> Bool { !answers }
 }

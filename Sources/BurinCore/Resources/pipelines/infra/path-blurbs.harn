@@ -7,7 +7,7 @@ import {
   path_blurb_record,
   refresh_repo_path_blurb,
 } from "../lib/context/path-blurbs"
-import { repo_hud_current_path_hash } from "../lib/context/repo-hud/path-facts"
+import { path_content_hash } from "../lib/context/path-content-hash"
 import { select_files_to_show, stored_path } from "../lib/host/file-access"
 import { host_process_exec } from "../lib/host/process"
 import { host_set_result } from "../lib/host/runtime"
@@ -155,7 +155,7 @@ pub fn directory_blurb_evidence(harness: Harness, path: string, sendable: dict? 
 
 /** The one freshness identity used by model captions and repo-pass restoration. */
 pub fn current_path_blurb_hash(harness: Harness, path: string, kind: string) -> string {
-  const path_hash = to_string(repo_hud_current_path_hash(harness, path, kind) ?? "")
+  const path_hash = to_string(path_content_hash(harness, path, kind) ?? "")
   if !path_hash {
     return ""
   }

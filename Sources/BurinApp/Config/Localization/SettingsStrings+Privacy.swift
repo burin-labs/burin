@@ -43,7 +43,7 @@ extension SettingsL10n {
         static let forgetConfirmationTitle = String(localized: "Forget this project’s history?")
         static let cancel = String(localized: "Cancel")
         static let forgetConfirmationButton = String(localized: "Forget history")
-        static let forgetConfirmationHelp = String(localized: "This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Replies still running in this project will be stopped.")
+        static let forgetConfirmationHelp = String(localized: "This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Recorded runs stay. Replies still running in this project will be stopped.")
 
         static let helperUnavailable = String(localized: "The local history helper is not available in this build.")
         static let operationFailed = String(localized: "The local history operation failed.")

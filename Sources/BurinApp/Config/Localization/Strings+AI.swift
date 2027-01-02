@@ -15,7 +15,7 @@ extension L10n {
         static let modelPicker = String(localized: "Agent model picker")
         static let sendSuggestedPromptHint = String(localized: "Send this suggested prompt to the agent")
         static let switchToIDELayoutHint = String(localized: "Switch to IDE layout")
-        static let clearConversationHint = String(localized: "Clear the current agent conversation and open artifacts")
+        static let clearConversationHint = String(localized: "Clear all messages in the current conversation")
         static let suggestionExplainArchitecture = String(localized: "Open the main config files and explain the architecture")
         static let suggestionFixTypeScript = String(localized: "Find and fix any TypeScript errors in the project")
         static let suggestionAddAuthTests = String(localized: "Add comprehensive test coverage for the auth module")
@@ -24,7 +24,6 @@ extension L10n {
         static let ideLayout = String(localized: "IDE")
         static let thinkingEllipsis = String(localized: "Thinking...")
         static let stop = String(localized: "Stop")
-        static let closeAll = String(localized: "Close All")
         /// Heartbeat label once the run has gone quiet, carrying the formatted
         /// quiet age (e.g. "24s" or "2:10"). There is no calm counterpart: while
         /// the agent is active the processing row already says so, and a second
@@ -190,16 +189,6 @@ extension L10n {
         static func noticeAccessibility(_ text: String) -> String {
             String(localized: "Notice: \(text)")
         }
-        static let goalMet = String(localized: "Goal met.")
-        static let goalPartlyMet = String(localized: "Goal partly met.")
-        static func goalPartlyMetCount(_ met: Int, of required: Int) -> String {
-            String(localized: "Goal partly met: \(met) of \(required) requirements.")
-        }
-        static let goalNotMet = String(localized: "Goal not met.")
-        static func goalNotMetCount(_ met: Int, of required: Int) -> String {
-            String(localized: "Goal not met: \(met) of \(required) requirements.")
-        }
-        static let goalUnclear = String(localized: "Burin could not tell whether the goal was met.")
         static func step(_ current: Int) -> String { String(localized: "Step \(current)") }
         static func fill(_ completed: Int, _ total: Int) -> String { String(localized: "Fill \(completed)/\(total)") }
         static func rejected(_ count: Int) -> String { String(localized: "\(count) rejected") }

@@ -1047,6 +1047,11 @@ mod tests {
             r#"{"rules":[{"id":"plan","action":"ask","match":{"path":"**/plan*"}}]}"#,
         )
         .unwrap();
+        let home = tempfile::tempdir().expect("home");
+        let _env = burin_tui_util::test_env::permission_policy(
+            &home.path().join("permission-policy.json"),
+            &home.path().join("workspace-trust.json"),
+        );
         let held_back = |trust| {
             let protected = super::protected_paths(root.to_str().unwrap(), Some(trust));
             ["plan.txt", "link.txt", ".env", "open.txt"].map(|path| protected.protects(path))

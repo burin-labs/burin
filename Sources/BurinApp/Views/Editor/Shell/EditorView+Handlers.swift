@@ -55,7 +55,7 @@ extension EditorView {
         }
         .onReceive(services.selection.outline.scopeChanged) { showCaretScope() }
         .onReceive(NotificationCenter.default.publisher(for: .modelChanged)) { _ in
-            Task { await configureConversation() }
+            configureConversation()
         }
         .onWindowCommand(.applyCodeCreateNewFile) { notification in
             guard let code = notification.userInfo?["code"] as? String else { return }
@@ -268,7 +268,7 @@ extension EditorView {
         }
         .onWindowCommand(.runLastBuildCommand, when: fileSystem.rootPath != nil) { _ in
             if fileSystem.rootPath != nil, canLaunchProjectCommand() {
-                conversation.sendMessage("Run the build command for this project and report any errors.")
+                conversation.sendMessage(EditorServices.buildRequest)
             }
         }
         .onWindowCommand(.editorSelectionResult) { notification in
@@ -371,13 +371,13 @@ extension EditorView {
             submitAutomationPromptOnProjectOpen(workspace)
         }
         .onChange(of: fileSystem.workspace) { oldWorkspace, newWorkspace in
-            Task { await handleWorkspaceChange(from: oldWorkspace, to: newWorkspace) }
+            Task { await handleWorkspaceChanged(oldWorkspace: oldWorkspace, newWorkspace: newWorkspace) }
         }
         .onChange(of: fileSystem.workspaceTrustLevel) { _, _ in
-            Task { await handleWorkspaceChange(from: fileSystem.workspace, to: fileSystem.workspace) }
+            Task { await handleWorkspaceTrustChanged() }
         }
-        .onChange(in: secrets, of: \.anthropicAPIKey) { _ in Task { await configureConversation() } }
-        .onChange(in: modelRegistry, of: \.selectedModelId) { _ in Task { await configureConversation() } }
+        .onChange(in: secrets, of: \.anthropicAPIKey) { _ in configureConversation() }
+        .onChange(in: modelRegistry, of: \.selectedModelId) { _ in configureConversation() }
         .task { await handleAgentModeAppear() }
     }
 
@@ -413,10 +413,7 @@ extension EditorView {
         let root = fileSystem.workspace?.primary.path
         if root != configuredConversationRoot {
             configuredConversationRoot = root
-            await configureConversation()
-        }
-        if let path = initialProjectPath, fileSystem.rootPath == nil {
-            fileSystem.openFolder(at: path)
+            configureConversation()
         }
         registerSystemIntegrationHandler()
     }

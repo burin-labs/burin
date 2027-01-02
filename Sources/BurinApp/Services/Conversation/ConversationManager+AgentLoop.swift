@@ -44,6 +44,9 @@ extension ConversationManager {
         var sessionStart = localAgentSessionStart()
         let historyContext = chatHistory.isFor(ownerRoot) ? chatHistory.bindingContext(for: savedChatID) : nil
         let modelRegistry = ModelRegistry.shared
+        // The reply writes to the store, which a clean-up keeps for itself.
+        await ProjectServices.existing(at: ownerRoot)?.chatHistory.cleanUp?.makeWay()
+        guard ownsTurn() else { return }
         let resolvedModel = await modelRegistry.beginTurnResolution()
         guard ownsTurn() else { return }
         guard resolvedModel else {
@@ -117,7 +120,8 @@ extension ConversationManager {
             providerName: provider.harnProviderName,
             modelName: provider.modelId,
             modelSource: modelSource,
-            projectRoot: ownerRoot
+            projectRoot: ownerRoot,
+            requestLimitSeconds: 180
         )
         guard ownsTurn() else { return }
 
@@ -188,6 +192,9 @@ extension ConversationManager {
             executionPlan: executionPlan
         )
         vmConfig.folderIsTrusted = trust.isTrusted
+        if executionPlan.mode == .live {
+            vmConfig.gitHubLoginLanguage = Bundle.main.preferredLocalizations.first ?? "en"
+        }
         guard let runtimeLauncher = HarnVMBridge.findRuntimeLauncher() else {
             // Same condition the bridge reports mid-turn, so it says the same
             // thing: one translator, not a preflight sentence that names a
@@ -552,7 +559,6 @@ extension ConversationManager {
             if HarnNaturalTurnEnd.finishedWork(terminalOutcome) {
                 monitorIdleTurnSettled(completed: true)
                 reportNaturalTurnWarning(naturalEnd, delegate: delegate)
-                delegate.noteGoalResult(receipt.goalOutcome)
                 let transcriptPath = persistedRunPath ?? currentRunRecordPath ?? ""
                 if let persistedRunPath, !persistedRunPath.isEmpty {
                     let inspector = HarnSessionInspector.shared

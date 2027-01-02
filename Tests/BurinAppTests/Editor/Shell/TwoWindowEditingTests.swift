@@ -61,6 +61,26 @@ final class TwoWindowEditingTests: XCTestCase {
         XCTAssertTrue(second.wait(5) { watched.string == lines.joined(separator: "\n") }, String(watched.string.prefix(40)))
     }
 
+    func testZoomingTakesOneStepHoweverManyWindowsAreOpen() throws {
+        let zoom = BurinZoom.shared
+        let (saved, defaults) = (zoom[.ui], zoom.defaults)
+        zoom.defaults = nil
+        defer { zoom[.ui] = saved; zoom.defaults = defaults }
+        zoom[.ui] = 0
+        let first = try MountedEditorWindow(files: ["shared.txt": "text"], opensProject: false)
+        windows = [first, try MountedEditorWindow(beside: first, opensProject: false)]
+        for window in windows { window.settle(1) }
+        func step(after command: Notification.Name) -> Int {
+            MenuCommand.perform(command, keyWindow: nil)
+            for window in windows { window.settle(0.2) }
+            return zoom[.ui]
+        }
+        XCTAssertEqual(step(after: .zoomIn), 1)
+        XCTAssertEqual(step(after: .zoomIn), 2)
+        XCTAssertEqual(step(after: .zoomOut), 1)
+        XCTAssertEqual(step(after: .zoomReset), 0)
+    }
+
     /// The second window opens files and changes tabs; the first one's unsaved
     /// text must keep its copy, also once its window has closed.
     func testAWindowKeepsTheCrashCopiesOfTheOther() throws {

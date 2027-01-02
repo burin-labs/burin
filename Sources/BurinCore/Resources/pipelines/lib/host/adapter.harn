@@ -4,8 +4,6 @@
 // Swift should expose raw capabilities; this module turns them into prompt sections
 // and runtime artifacts for Burin pipelines.
 import "std/context"
-import { render_grounded_file_context } from "../tools/result-format"
-import { burin_artifact } from "../types/artifact"
 import { as_dict, parse_json_or_nil } from "../types/coerce"
 import "../types/host-adapter"
 import { host_pipelines_root } from "./pipelines-root"
@@ -15,7 +13,7 @@ pub import {
   derived_test_filter_template,
   load_scan_result,
 } from "./project-facts"
-import { host_hook_stats, host_record_run, host_run_root } from "./runtime"
+import { host_hook_stats, host_record_run } from "./runtime"
 
 /**
  * Harn skill registries are intentionally keyed by independently authored
@@ -421,15 +419,10 @@ pub fn unresolved_skill_placeholders(body: string) -> list<string> {
   return found
 }
 
-fn stage_node_id(stage: unknown) -> string {
-  const record = as_dict(stage)
-  return to_string(record?.node_id ?? record?.name ?? record?.node ?? "")
-}
-
 fn count_repair_cycles(run: WorkflowRunRecord) -> int {
   let count = 0
-  for stage in run.stages ?? [] {
-    if stage_node_id(stage).contains("repair_local") {
+  for stage in run.stages {
+    if stage.node_id.contains("repair_local") {
       count = count + 1
     }
   }
@@ -438,99 +431,12 @@ fn count_repair_cycles(run: WorkflowRunRecord) -> int {
 
 fn count_repair_escalations(run: WorkflowRunRecord) -> int {
   let count = 0
-  for stage in run.stages ?? [] {
-    if stage_node_id(stage).contains("repair_escalation") || (stage.outcome ?? "") == "escalated" {
+  for stage in run.stages {
+    if stage.node_id.contains("repair_escalation") || stage.outcome == "escalated" {
       count = count + 1
     }
   }
   return count
-}
-
-/** Stable id for a persisted workflow run, derived from its run-record path. */
-pub fn checkpoint_run_id(harness: Harness, _clock: HarnessClock, raw_run: unknown) -> string {
-  const run = workflow_run_record_from_value(as_dict(raw_run))
-  const path = run.path ? run.path : run.persisted_path
-  if path {
-    const name = basename(path)
-    const ext = extname(name)
-    const stem = if ext {
-      name.replace(ext, "")
-    } else {
-      name
-    }
-    if stem {
-      return stem
-    }
-  }
-  const explicit = run.run_id ? run.run_id : run.id
-  if explicit {
-    return to_string(explicit)
-  }
-  return "run-${harness.elapsed()}"
-}
-
-/** Directory that holds canonical checkpoint artifacts for a run record. */
-pub fn checkpoint_directory(
-  _harness: Harness,
-  harness: {clock: HarnessClock, fs: HarnessFs},
-  raw_run: unknown,
-) -> string {
-  const run = workflow_run_record_from_value(as_dict(raw_run))
-  const run_id = checkpoint_run_id(_harness, harness.clock, raw_run)
-  const path = run.path ? run.path : run.persisted_path
-  if path {
-    return path_join(dirname(path) ?? host_run_root(harness.fs), run_id, "checkpoints")
-  }
-  return path_join(host_run_root(harness.fs), run_id, "checkpoints")
-}
-
-fn ensure_checkpoint_directory(fs: HarnessFs, path: string) -> nil {
-  const parent = dirname(path) ?? ""
-  if parent {
-    fs.mkdir(parent)
-  }
-  fs.mkdir(path)
-  return nil
-}
-
-/**
- * Write one canonical checkpoint artifact for a run.
- *
- * `name` is a file name such as `01-intake.json` or `05-context.md`.
- * Rewrites are intentional: checkpoint writes are idempotent and a later
- * stage snapshot replaces an earlier incomplete one for the same run id.
- */
-pub fn write_checkpoint(
-  _harness: Harness,
-  harness: {clock: HarnessClock, fs: HarnessFs},
-  name: string,
-  payload: unknown,
-  run: unknown = {},
-) -> string {
-  const filename = (name ?? "").trim()
-  guard filename && !filename.contains("/") && !filename.contains("..") else {
-    return ""
-  }
-  const directory = checkpoint_directory(_harness, harness, run)
-  guard directory else {
-    return ""
-  }
-  const content = try {
-    if type_of(payload) == "string" {
-      to_string(payload)
-    } else {
-      json_stringify(payload)
-    }
-  } catch {
-    ""
-  }
-  guard content else {
-    return ""
-  }
-  ensure_checkpoint_directory(harness.fs, directory)
-  const path = path_join(directory, filename)
-  harness.fs.write_text(path, content.ends_with("\n") ? content : "${content}\n")
-  return path
 }
 
 /** Record metadata about a completed workflow run. */
@@ -558,13 +464,12 @@ pub fn record_run_metadata(raw_run: unknown, workflow_name: string) -> bool {
   if metadata?.classification_mode {
     args = args + {classification_mode: metadata?.classification_mode}
   }
-  const stage_count = len(run.stages ?? [])
+  const stage_count = len(run.stages)
   if stage_count > 0 {
     args = args + {stage_count: stage_count}
   }
-  const artifact_count = len(run.artifacts ?? [])
-  if artifact_count > 0 {
-    args = args + {artifact_count: artifact_count}
+  if run.artifact_count > 0 {
+    args = args + {artifact_count: run.artifact_count}
   }
   const repair_cycles = count_repair_cycles(run)
   if repair_cycles > 0 {
@@ -584,58 +489,6 @@ pub fn record_run_metadata(raw_run: unknown, workflow_name: string) -> bool {
       }
   }
   return host_record_run(args) ?? false
-}
-
-@complexity(allow)
-/** Read workspace files by path and return normalized context artifacts. */
-pub fn host_context_artifacts(harness: Harness, paths: list) -> list<BurinArtifact> {
-  let artifacts: list<BurinArtifact> = []
-  let count: int = 0
-  for path in paths ?? [] {
-    if count >= 6 {
-      return artifacts
-    }
-    // `paths` routinely contains files that do not exist yet (e.g. a
-    // test target the agent is about to create). The native `read_file`
-    // builtin throws on ENOENT, so wrap it to skip cleanly instead of
-    // bubbling an uncaught error up through build_system_prompt.
-    const body = try {
-      harness.fs.read_text(path)
-    } catch {
-      nil
-    }
-    const text_body = body?.content ?? body
-    if !text_body || body?.is_error {
-      continue
-    }
-    const artifact_text = render_grounded_file_context(
-      harness,
-      path,
-      text_body,
-      "Attached workspace file",
-    )
-    const artifact_body = if artifact_text {
-      artifact_text
-    } else {
-      text_body
-    }
-    artifacts = artifacts
-      + [
-        burin_artifact(
-          {
-            kind: "workspace_file",
-            title: path,
-            text: artifact_body,
-            source: "workspace",
-            freshness: "live",
-            relevance: 0.9,
-            metadata: {path: path},
-          },
-        ),
-      ]
-    count = count + 1
-  }
-  return artifacts
 }
 
 /**

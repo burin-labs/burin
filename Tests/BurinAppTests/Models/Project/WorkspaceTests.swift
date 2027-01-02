@@ -11,10 +11,7 @@ import AcceptanceSupport
 final class WorkspaceTests: XCTestCase {
 
     func testWorkspaceCreationNormalizesPrimaryRoot() {
-        let workspace = Workspace(
-            id: UUID(uuidString: "00000000-0000-0000-0000-000000001130")!,
-            primaryPath: "/tmp/test/."
-        )
+        let workspace = Workspace(primaryPath: "/tmp/test/.")
 
         XCTAssertEqual(Workspace(primaryPath: "/tmp/test/.").id, Workspace(primaryPath: "/tmp/test").id)
         XCTAssertEqual(workspace.primary.path, "/tmp/test")

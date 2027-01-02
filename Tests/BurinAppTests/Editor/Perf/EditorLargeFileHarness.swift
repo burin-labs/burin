@@ -17,13 +17,13 @@ final class EditorLargeFileHarness {
     private let nsContent: NSString
     private let lineStarts: [Int]
 
-    init(content: String, language: String = "harn") {
+    init(content: String, language: String = "harn", syntax: DocumentSyntax = DocumentSyntax()) {
         self.content = content
         self.nsContent = content as NSString
         self.lineStarts = NativeEditorSelectionEngine.lineStarts(in: content as NSString)
 
         let gutterData = GutterData()
-        coordinator = NativeCodeEditorView.Coordinator(text: .constant(content), gutterData: gutterData)
+        coordinator = NativeCodeEditorView.Coordinator(text: .constant(content), gutterData: gutterData, syntax: syntax)
         coordinator.viewportRecoveryScheduler = { _, work in work() }
 
         scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 1280, height: 900))
@@ -352,17 +352,19 @@ final class EditorLargeFileHarness {
         return first
     }
 
-    /// Runs the main loop until the whole file is laid out. A slow machine
-    /// needs far longer than a fast one, so this waits for it to happen.
-    func finishLayout(timeout: TimeInterval = 60, file: StaticString = #filePath, line: UInt = #line, _ check: () -> Void = {}) {
+    /// Runs the main loop until the whole file is laid out and has its final
+    /// height. It waits for the next part, however many there are: a slow
+    /// machine needs far longer for all of them than a fast one.
+    func finishLayout(file: StaticString = #filePath, line: UInt = #line, _ check: () -> Void = {}) {
         let start = Date()
-        let deadline = start.addingTimeInterval(timeout)
-        while unlaidCharacter != nil, Date() < deadline {
-            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
-            check()
+        TestWait.until("the layout started", file: file, line: line) { documentView.isFillingLayout || unlaidCharacter == nil }
+        while documentView.isFillingLayout {
+            let reached = unlaidCharacter
+            guard TestWait.until("more of the file laid out", file: file, line: line, lastSeen: "\(reached ?? -1)", {
+                check()
+                return !documentView.isFillingLayout || unlaidCharacter != reached
+            }) else { return }
         }
-        // The last slice still has to give the document its final height.
-        TestWait.steady("the document's height", file: file, line: line) { documentHeight }
         print("Layout of \(nsContent.length) characters finished after \(String(format: "%.2f", -start.timeIntervalSinceNow)) s")
         XCTAssertNil(unlaidCharacter, "the file was never fully laid out", file: file, line: line)
     }

@@ -319,8 +319,11 @@ open class CoreToolExecutor {
         return Self.validateResolvedPath(resolved, roots: allRoots)
     }
 
-    static func validateResolvedPath(_ resolved: String, roots: [String]) -> String? {
-        roots.contains { pathIsContained(resolved, inRoot: $0) } ? nil : outsideMessage(resolved, roots: roots)
+    static func validateResolvedPath(
+        _ resolved: String, roots: [String], ownFolders: [String] = CoreToolExecutor.ownFolders
+    ) -> String? {
+        if let refusal = ownFolderRefusal(resolved, roots: roots, ownFolders: ownFolders) { return refusal }
+        return roots.contains { pathIsContained(resolved, inRoot: $0) } ? nil : outsideMessage(resolved, roots: roots)
     }
 
     static func outsideMessage(_ path: String, roots: [String]) -> String {
@@ -331,6 +334,38 @@ open class CoreToolExecutor {
             return "Path '\(path)' is outside all project directories. File operations are restricted to: \(roots.joined(separator: ", "))."
         }
         return "Path '\(path)' is outside the project directory. File operations are restricted to the project root (\(root))."
+    }
+
+    static var ownFolders: [String] { [BurinPlatformPaths.burinDirectory, BurinPlatformPaths.userConfigDirectory] }
+
+    /// Takes the path as the call wrote it: once links are followed, its name is gone.
+    static func ownFolderRefusal(
+        _ path: String, roots: [String], ownFolders: [String] = CoreToolExecutor.ownFolders
+    ) -> String? {
+        guard ownFolders.contains(where: { linksInto($0, path: path, project: roots.first ?? "") }) else { return nil }
+        return "Path '\(path)' leads into Burin's own folder, which is closed to the assistant."
+    }
+
+    /// Whether `path` lies in one of Burin's folders under a name that doesn't say so,
+    /// or that names another entry of that folder.
+    ///
+    /// What may be read under its own name is decided in `lib/host/file-access.harn`,
+    /// which can't follow every link this process can.
+    private static func linksInto(_ folder: String, path: String, project: String) -> Bool {
+        func entry(_ path: String, in folder: String) -> String? {
+            let path = path.lowercased() + "/", folder = folder.lowercased() + "/"
+            return path.hasPrefix(folder) ? String(path.dropFirst(folder.count).prefix { $0 != "/" }) : nil
+        }
+        let place = canonicalPathForContainment(folder)
+        // Only the text: `standardizingPath` follows links when there is a `..`.
+        let asWritten = { URL(fileURLWithPath: $0).standardized.path }
+        let written = asWritten(path)
+        guard let found = entry(canonicalPathForContainment(path), in: place) else { return false }
+        let named = entry(written, in: asWritten(folder)) ?? entry(written, in: place)
+        // An opened project that Burin keeps in its folder stays open under any name.
+        let isInProject = entry(canonicalPathForContainment(project), in: place) != nil
+            && pathIsContained(path, inRoot: project)
+        return named != found && !isInProject
     }
 
     public static func pathIsContained(_ path: String, inRoot root: String) -> Bool {

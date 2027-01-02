@@ -33,7 +33,7 @@ while IFS= read -r name; do
     # The network rules under test must not depend on the person's shell.
     HARN_CONFIG_* | HARN_EGRESS_*) continue ;;
     # Temporary files of scripts/test-cross-process-metadata.sh.
-    BURIN_METADATA_INTEROP_*) ;;
+    BURIN_METADATA_INTEROP_ROOT | BURIN_METADATA_INTEROP_READY | BURIN_METADATA_INTEROP_START) ;;
     BURIN_*BIN | BURIN_*BINARY | BURIN_*SOURCE* | BURIN_*REPO* | BURIN_*CACHE* | HARN_BIN | HARN_BINARY | HARN_CACHE_DIR) ;;
     BURIN_* | HARN_*) case "${!name}" in */* | '~'*) continue ;; esac ;;
     PROPTEST_*) ;;

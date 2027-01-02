@@ -26,7 +26,6 @@ public enum TranscriptNoticeCode {
     public static let burinApproval = "BURIN-APPROVAL"
     public static let burinSteerAccepted = "BURIN-STEER-ACCEPTED"
     public static let burinTurnCancelled = "BURIN-TURN-CANCELLED"
-    public static let burinGoalOutcome = "BURIN-GOAL-OUTCOME"
 }
 
 /// The registry behind `TranscriptNoticeClass.classify`. Demotions may name any code;
@@ -72,11 +71,6 @@ public enum TranscriptNoticeClassRegistry {
             code: "BURIN-TURN-CANCELLED",
             noticeClass: .actionable,
             why: "the reader stopped the run. Hiding it leaves a stopped turn looking exactly like a finished one, because the work that would have followed is absent either way."
-        ),
-        TranscriptNoticeClassRow(
-            code: "BURIN-GOAL-OUTCOME",
-            noticeClass: .actionable,
-            why: "a reply can end normally with the goal unmet. Hiding the result leaves that looking like success."
         )
     ]
 }

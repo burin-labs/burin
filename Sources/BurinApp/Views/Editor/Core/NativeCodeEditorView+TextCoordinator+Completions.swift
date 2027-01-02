@@ -23,6 +23,7 @@ extension NativeCodeEditorView.Coordinator {
         if autocompletePopup.isInUse { autocompletePopup.dismiss() }
         cancelHoverTimer()
         cmdHoverDefinitionTask?.cancel()
+        hoverEvalController?.close()
         if let window = textView?.window { HoverTooltipWindow.dismiss(in: window) }
     }
 

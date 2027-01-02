@@ -31,6 +31,8 @@ public final class ToolPath {
         // An empty one would be the whole disk.
         let roots = roots.filter { !$0.isEmpty }
         let raw = path.hasPrefix("/") ? path : (roots.first ?? "") + "/" + path
+        // Here too, because the way to a project folder may go through a link.
+        if let refusal = CoreToolExecutor.ownFolderRefusal(raw, roots: roots) { throw ProjectFile.Failure.outside(refusal) }
         guard let names = Self.names(of: raw) else { throw Self.linkFailure(raw, roots: roots) }
         full = "/" + names.joined(separator: "/")
         // Found from the top down, so a path that is in no project folder, or

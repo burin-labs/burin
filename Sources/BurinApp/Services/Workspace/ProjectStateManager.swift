@@ -27,80 +27,13 @@ class ProjectStateManager: ObservableObject {
         return URL(fileURLWithPath: burinDir).appendingPathComponent("project-state.json")
     }
 
-    /// Paths the IDE is currently holding "dirty" markers on so a concurrent
-    /// agent run can read them out of `.burin/dirty-buffers.json` and avoid
-    /// stomping unsaved editor changes. Tracked here so we can publish a
-    /// fresh file every time the editor adds or removes a marker.
-    ///
-    /// Cross-process synchronisation used to live inside the Swift CodeIndex
-    /// agent registry; that module was deleted in #403 in favour of the
-    /// `code_index` hostlib state, which is owned by each Harn agent VM. The
-    /// IDE no longer shares an in-memory lock table with running agents, so
-    /// the contract is now file-based: the IDE writes the dirty list, the
-    /// agent pipeline reads it on each edit, and stale entries fall off
-    /// when buffers are saved.
-    private var dirtyPaths: Set<String> = []
-
     func configure(projectRoot: String) {
         self.projectRoot = projectRoot
         load()
-        persistDirtyBuffers()
-        // F5: keep the burin://assistive URL handler's project-scope cache
-        // in sync so it can refuse open-file URLs that escape the project.
-        AssistiveCommandRouterProjectRoot.shared.set(projectRoot)
     }
 
     func configure(workspace: Workspace) {
         configure(projectRoot: workspace.primary.path)
-    }
-
-    func tearDown() {
-        guard projectRoot != nil else { return }
-        dirtyPaths.removeAll()
-        persistDirtyBuffers()
-        // F5: clear assistive-router scope when the workspace closes.
-        AssistiveCommandRouterProjectRoot.shared.set(nil)
-    }
-
-    // MARK: - IDE dirty buffer markers
-
-    /// Mark a path as having unsaved IDE edits. Persists to
-    /// `.burin/dirty-buffers.json` so other Burin processes can skip it.
-    func lockDirtyPath(_ absolutePath: String) {
-        dirtyPaths.insert(absolutePath)
-        persistDirtyBuffers()
-    }
-
-    /// Drop the dirty marker for a path (buffer was saved or closed).
-    func releaseDirtyPath(_ absolutePath: String) {
-        dirtyPaths.remove(absolutePath)
-        persistDirtyBuffers()
-    }
-
-    private var dirtyBuffersURL: URL? {
-        guard let root = projectRoot else { return nil }
-        return URL(fileURLWithPath: root)
-            .appendingPathComponent(".burin", isDirectory: true)
-            .appendingPathComponent("dirty-buffers.json", isDirectory: false)
-    }
-
-    private func persistDirtyBuffers() {
-        guard let root = projectRoot, let url = dirtyBuffersURL else { return }
-        do {
-            let payload: [String: Any] = [
-                "version": 1,
-                "paths": dirtyPaths.sorted()
-            ]
-            let data = try JSONSerialization.data(
-                withJSONObject: payload,
-                options: [.sortedKeys, .prettyPrinted]
-            )
-            try ProjectHousekeeping.write(data, to: ".burin/\(url.lastPathComponent)", in: root)
-        } catch {
-            let path = url.path
-            let message = error.localizedDescription
-            logger.error("Failed to persist dirty buffers at \(path, privacy: .public): \(message, privacy: .public)")
-        }
     }
 
     // MARK: - Language Overrides

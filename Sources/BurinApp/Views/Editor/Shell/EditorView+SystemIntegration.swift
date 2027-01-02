@@ -13,22 +13,18 @@ extension EditorView {
         if workspace == nil || root != configuredConversationRoot || conversation.openingWorkspace != nil {
             conversation.openingWorkspace = workspace
         }
-        if let pending = conversation.pendingSystemIntegrationAction, !pending.belongs(to: root) {
-            conversation.pendingSystemIntegrationAction = nil
-            conversation.deferredProjectPromptID = nil
-        }
+        services.handOverRequests(notFor: root, because: "Its window switched to another project.")
     }
 
     func finishProjectBinding(_ workspace: Workspace?) {
         guard let workspace,
               fileSystem.workspace?.primary.path == workspace.primary.path,
-              conversation.projectRoot == workspace.primary.path,
-              conversation.chatHistory.isLoaded else { return }
+              conversation.projectRoot == workspace.primary.path else { return }
         conversation.openingWorkspace = nil
     }
 
     func registerSystemIntegrationHandler() {
-        SystemIntegrationActionHandler.shared.register { action in
+        services.startTakingRequests { action in
             handleSystemIntegrationAction(action)
         }
     }
@@ -43,17 +39,21 @@ extension EditorView {
         if let projectPath = action.requestedProjectPath,
            !projectPath.isEmpty,
            !isProjectReady(projectPath) {
+            if conversation.pendingSystemIntegrationAction?.isCurrent(generation: conversation.executionGeneration) == true {
+                return services.requests.append(action)
+            }
             conversation.pendingSystemIntegrationAction = PendingSystemIntegrationAction(
                 action: action, generation: conversation.executionGeneration
             )
             sayIfStillWaiting(action)
+            conversation.deferredProjectPromptID = nil
             if case .runAgentTask = action {
                 conversation.reserveProjectPrompt()
             }
             if !isCurrentProject(projectPath), !fileSystem.openFolder(at: projectPath) {
-                // The user stayed, so the request must not wait for that project.
+                // The folder is gone or may not be read, which a message says.
                 conversation.pendingSystemIntegrationAction = nil
-                if case .runAgentTask = action { conversation.deferredProjectPromptID = nil }
+                conversation.deferredProjectPromptID = nil
             }
             return
         }
@@ -73,11 +73,11 @@ extension EditorView {
     }
 
     func drainPendingSystemIntegrationAction() {
-        guard let pending = conversation.pendingSystemIntegrationAction else { return }
+        guard let pending = conversation.pendingSystemIntegrationAction else { return services.takeRequestsAgain() }
         guard pending.isCurrent(generation: conversation.executionGeneration) else {
             conversation.pendingSystemIntegrationAction = nil
             conversation.deferredProjectPromptID = nil
-            return
+            return services.takeRequestsAgain()
         }
         if let projectPath = pending.action.requestedProjectPath,
            !projectPath.isEmpty,
@@ -86,21 +86,15 @@ extension EditorView {
         }
         conversation.pendingSystemIntegrationAction = nil
         performSystemIntegrationAction(pending.action)
+        services.takeRequestsAgain()
     }
 
     private func performSystemIntegrationAction(_ action: SystemIntegrationAction) {
         switch action {
         case .openProject(let path):
-            fileSystem.openFolder(at: path)
+            if !isCurrentProject(path) { fileSystem.openFolder(at: path) }
 
-        case .openFile(let path, let projectPath):
-            if !isCurrentProject(projectPath) {
-                conversation.pendingSystemIntegrationAction = PendingSystemIntegrationAction(
-                    action: action, generation: conversation.executionGeneration
-                )
-                fileSystem.openFolder(at: projectPath)
-                return
-            }
+        case .openFile(let path, _):
             let normalizedPath = (path as NSString).standardizingPath
             openFile(at: normalizedPath)
             openToType(normalizedPath)
@@ -110,21 +104,11 @@ extension EditorView {
         case .runAgentTask(let prompt, _, let access):
             performAgentTask(prompt: prompt, access: access)
 
+        case .fillMessageBox(let text, _):
+            services.fillMessageBox(text)
+
         case .openConversation(let id, _):
-            guard conversation.chatHistory.conversation(id: id) != nil else {
-                NotificationManager.shared.addNotification(
-                    .error("Conversation not found", detail: id.uuidString)
-                )
-                return
-            }
-            showLLMPanel = true
-            layoutPreference.showLLMPanel = true
-            DispatcherConversationController.restore(
-                conversation: conversation,
-                chatHistory: conversation.chatHistory,
-                id: id
-            )
-            NotificationCenter.default.post(name: .focusAIChatInput, object: services)
+            openConversation(id)
 
         case .openCanonicalSession(let sessionID, let projectPath):
             openCanonicalSession(sessionID, projectPath: action.requestedProjectPath ?? projectPath)
@@ -187,7 +171,27 @@ extension EditorView {
         isCurrentProject(path)
             && conversation.openingWorkspace == nil
             && conversation.projectRoot == path
-            && conversation.chatHistory.isLoaded
+    }
+
+    /// The one thing that needs the list of chats. The pane says that it is loading.
+    private func openConversation(_ id: UUID) {
+        showLLMPanel = true
+        layoutPreference.showLLMPanel = true
+        let history = conversation.chatHistory
+        Task { @MainActor in
+            if history.conversation(id: id) == nil { await history.load() }
+            guard history === conversation.chatHistory else { return }
+            guard history.conversation(id: id) != nil else {
+                // The pane already says so when the chats could not be loaded.
+                guard history.listState == .loaded else { return }
+                NotificationManager.shared.addNotification(
+                    .error("Conversation not found", detail: id.uuidString)
+                )
+                return
+            }
+            DispatcherConversationController.restore(conversation: conversation, chatHistory: history, id: id)
+            NotificationCenter.default.post(name: .focusAIChatInput, object: services)
+        }
     }
 
     private func openCanonicalSession(_ sessionID: String, projectPath: String) {

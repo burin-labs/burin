@@ -380,31 +380,6 @@ extension DebugSidebarView {
         }
     }
 
-    // MARK: - No session
-
-    var noSessionView: some View {
-        VStack(spacing: 12) {
-            Spacer()
-
-            Image(systemName: "ant")
-                .font(.system(size: 32))
-                .foregroundColor(.secondary.opacity(0.3))
-
-            Text("No debug session")
-                .font(.burin(BurinFontSize.bodyLarge))
-                .foregroundColor(.secondary)
-
-            Text("Set breakpoints in the gutter,\nthen run a debug configuration")
-                .font(.burin(BurinFontSize.label))
-                .foregroundColor(.secondary.opacity(0.6))
-                .multilineTextAlignment(.center)
-
-            Spacer()
-        }
-        .frame(maxWidth: .infinity)
-        .padding()
-    }
-
     // MARK: - Helpers
 
     /// Single canonical section header. All sections (Locals / Watch /

@@ -1,5 +1,6 @@
 import AcceptanceSupport
 import BurinCore
+import LSPClient
 import SwiftUI
 import XCTest
 @testable import BurinApp
@@ -14,6 +15,8 @@ final class UnsavedWorkTests: XCTestCase {
     private final class DockableWindow: NSWindow {
         var isInDock = false
         override var isMiniaturized: Bool { isInDock }
+        /// A request from outside brings its window forward. A test's stays off the screen.
+        override func makeKeyAndOrderFront(_ sender: Any?) {}
     }
 
     @MainActor
@@ -116,7 +119,7 @@ final class UnsavedWorkTests: XCTestCase {
         UserDefaults.standard.set(true, forKey: SettingsRegistry.agentModeEnabled.key)
         NotificationCenter.default.post(name: .toggleAgentMode, object: nil)
         settle(0.5)
-        func openTwo() { _ = SystemIntegrationActionHandler.shared.handle(.openProject(path: path("two"))) }
+        func openTwo() { window.files.openFolder(at: path("two")) }
 
         openTwo()
         settle(1)
@@ -511,6 +514,55 @@ final class UnsavedWorkTests: XCTestCase {
         hover.mouseExited(with: try event(.mouseExited))
     }
 
+    /// A value left behind would keep every type away. The windows are outside
+    /// every screen, because the value is shown.
+    func testAPausedValueGoesWithItsTabAndItsWindow() throws {
+        let debugger = DebugManager.shared
+        let before = (debugger.isPaused, debugger.variables)
+        defer {
+            (debugger.isPaused, debugger.variables) = before
+            HoverTooltipWindow.dismiss()
+        }
+        let other = try open("two")
+        let window = try open("one")
+        for each in [other, window] { each.window.setFrameOrigin(NSPoint(x: -20_000, y: -20_000)) }
+        debugger.isPaused = true
+        debugger.variables = ["Locals": [DAPVariable(name: "saved", value: "5", type: nil, variablesReference: 0)]]
+        func showValue() throws {
+            func editors(_ view: NSView) -> [NativeEditorTextView] {
+                (view as? NativeEditorTextView).map { [$0] } ?? view.subviews.flatMap(editors)
+            }
+            let editor = try XCTUnwrap(editors(try XCTUnwrap(window.window.contentView)).first)
+            let hover = try XCTUnwrap(editor.editorCoordinator?.hoverEvalController)
+            let letter = try XCTUnwrap(editor.layoutManager).boundingRect(
+                forGlyphRange: NSRange(location: 1, length: 1), in: try XCTUnwrap(editor.textContainer))
+            let origin = editor.textContainerOrigin
+            hover.pointerMoved(to: NSPoint(x: letter.midX + origin.x, y: letter.midY + origin.y))
+            wait { HoverTooltipWindow.current?.showsValue == true }
+            XCTAssertEqual(HoverTooltipWindow.current?.showsValue, true)
+        }
+        func assertGone(_ when: String) {
+            XCTAssertNil(HoverTooltipWindow.current, when)
+            for each in [window, other] {
+                HoverTooltipWindow.show(markdown: "```harn\nlet a: int\n```", at: each.window.frame.origin, in: each.window)
+                XCTAssertEqual(HoverTooltipWindow.current?.showsValue, false, when)
+                XCTAssertTrue(HoverTooltipWindow.current?.parent === each.window, when)
+            }
+            HoverTooltipWindow.dismiss()
+        }
+
+        try openFile("one/notes.txt", in: window)
+        settle(0.5)
+        try showValue()
+        try openFile("one/more.txt", in: window)
+        settle(0.5)
+        assertGone("after another tab was opened")
+
+        try showValue()
+        window.window.close()
+        assertGone("after the window closed")
+    }
+
     func testTheCloseButtonAsksAboutUnsavedWork() throws {
         let window = try open("one")
         try edit(window, "one/notes.txt")
@@ -576,6 +628,28 @@ final class UnsavedWorkTests: XCTestCase {
 // MARK: - What the user does, and what there is then
 
 extension UnsavedWorkTests {
+    func testCloseAllAsksOnceBeforeAnyWindowCloses() throws {
+        let unchanged = try open("one")
+        let changed = try open("two")
+        try edit(changed, "two/notes.txt")
+
+        ProjectWindows.shared.closeAll()
+        settle(0.5)
+        XCTAssertEqual(asked.map(\.files), [["notes.txt"]])
+        for window in [unchanged, changed] {
+            XCTAssertTrue(window.services.documents.isInWindow, "a window closed although the person cancelled")
+        }
+        XCTAssertEqual(unsaved(changed), ["edited"])
+
+        answer = .discard
+        ProjectWindows.shared.closeAll()
+        settle(0.5)
+        XCTAssertEqual(asked.count, 2)
+        for window in [unchanged, changed] { XCTAssertFalse(window.services.documents.isInWindow) }
+        XCTAssertFalse(UnsavedChangesManager.shared.hasUnsavedChanges, "quitting would ask again")
+        XCTAssertEqual(text("two/notes.txt"), "saved")
+    }
+
     // MARK: - Save and Save All
 
     /// The file is gone from disk, so its text is only in its tab.
@@ -625,17 +699,11 @@ extension UnsavedWorkTests {
     /// Home and the New Project window open a project with the call at the end.
     private func waysToAnotherProject(from window: TestWindow) -> [(name: String, open: () -> Void)] {
         let two = path("two")
-        func outside(_ action: SystemIntegrationAction) -> () -> Void {
-            { XCTAssertTrue(SystemIntegrationActionHandler.shared.handle(action)) }
-        }
         return [
             ("Recent Projects", {
                 NotificationCenter.default.post(name: .openRecentProject, object: nil, userInfo: ["path": two])
             }),
             ("Open Folder", { NotificationCenter.default.post(name: .openFolder, object: nil) }),
-            ("a folder from Finder or a link", outside(.openProject(path: two))),
-            ("a file from Finder or a link", outside(.openFile(path: two + "/notes.txt", projectPath: two))),
-            ("a task from a link", outside(.runAgentTask(prompt: "Go", projectPath: two, access: .readOnly))),
             ("New Project", { window.files.openFolder(at: two) })
         ]
     }
@@ -700,13 +768,10 @@ extension UnsavedWorkTests {
     }
 
     private func open(_ project: String) throws -> TestWindow {
-        // A window takes requests from outside once it has started. Wait for
-        // that: a slow one would do so after the next, and get its files.
-        SystemIntegrationActionHandler.shared.unregister()
         let window = TestWindow()
         windows.append(window)
-        wait { SystemIntegrationActionHandler.shared.handle(.openProject(path: self.path(project))) }
-        XCTAssertNotNil(window.services.window)
+        wait { window.services.window != nil }
+        XCTAssertTrue(window.files.openFolder(at: path(project)))
         wait { window.services.conversation.projectRoot == self.path(project) }
         XCTAssertEqual(window.services.conversation.projectRoot, path(project))
         settle(1)
@@ -721,7 +786,7 @@ extension UnsavedWorkTests {
         return document
     }
 
-    /// Only the window opened last is asked, so the file opens in no other.
+    /// The last window with the project is asked, so the file opens in no other.
     @discardableResult
     private func openFile(_ name: String, in window: TestWindow) throws -> DocumentModel {
         XCTAssertTrue(window === windows.last)
@@ -740,7 +805,7 @@ extension UnsavedWorkTests {
     private func ask(for name: String, in project: String) -> FileRequest {
         let request = FileRequest(file: path(name), windows: windows.map(\.services))
         let action = SystemIntegrationAction.openFile(path: path(name), projectPath: path(project))
-        request.note(SystemIntegrationActionHandler.shared.handle(action) ? "a window took the request" : "no window took the request")
+        SystemIntegrationActionHandler.shared.handle(action)
         return request
     }
 

@@ -102,12 +102,11 @@ struct ChatEntryView: View {
                         onRevokePendingInject: onRevokePendingInject,
                         onPreviewTurnRewind: onPreviewTurnRewind
                     )
-                case .assistantText where entry.isClosingNotice:
-                    // One line, not a bubble: quiet, unless the goal was not met.
-                    let isQuiet = entry.notice?.level == .info
+                case .assistantText where entry.isUncheckedFinishNotice:
+                    // Done, but no test checked it: one quiet line, not a bubble.
                     Text(entry.text)
-                        .font(AgentTypography.font(isQuiet ? 10 : 12, minimum: isQuiet ? 9 : 11))
-                        .foregroundColor(isQuiet ? .secondary : .primary)
+                        .font(AgentTypography.font(10, minimum: 9))
+                        .foregroundColor(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.leading, BurinSpacing.xl)
                         .accessibilityLabel(L10n.Chat.noticeAccessibility(entry.text))

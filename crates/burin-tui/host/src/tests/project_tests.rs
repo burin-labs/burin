@@ -1,8 +1,8 @@
 //! `project.*` builtin tests: per-directory metadata, peer presence, the
-//! canonical project root, the file index, SKILL.md catalog, and MCP config.
+//! canonical project root, the file list, SKILL.md catalog, and MCP config.
 //! Mirrors `project_builtins.rs` (#6591).
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use burin_tui_protocol::{HostResponder, HostResponse, JSONRPC_INVALID_PARAMS};
 use serde_json::{json, Value};
@@ -370,7 +370,7 @@ fn project_root_returns_the_canonical_root() {
 }
 
 #[test]
-fn project_file_index_is_relative_sorted_and_gitignore_aware() {
+fn project_files_are_relative_sorted_and_gitignore_aware() {
     let dir = TempDir::new().unwrap();
     std::fs::create_dir_all(dir.path().join("src")).unwrap();
     std::fs::create_dir_all(dir.path().join("ignored")).unwrap();
@@ -387,20 +387,10 @@ fn project_file_index_is_relative_sorted_and_gitignore_aware() {
     std::fs::write(dir.path().join("ignored/generated.zig"), "unreachable\n").unwrap();
     std::fs::write(dir.path().join(".gitignore"), "ignored/\n").unwrap();
 
-    let r = responder(dir.path());
-    let entries = host_call(&r, "project.file_index", json!({}));
     assert_eq!(
-        entries,
-        json!([
-            { "path": "src/parser.zig" },
-            { "path": "src/root.zig" }
-        ])
+        crate::project_files(dir.path()),
+        ["src/parser.zig", "src/root.zig"]
     );
-    assert!(entries.as_array().unwrap().iter().all(|entry| {
-        entry["path"]
-            .as_str()
-            .is_some_and(|path| !Path::new(path).is_absolute())
-    }));
 }
 
 #[test]

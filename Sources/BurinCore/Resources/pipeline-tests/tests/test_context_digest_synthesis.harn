@@ -109,6 +109,7 @@ pipeline test_digest_preserves_concrete_verification_facts_without_agent_policy(
   assert(body.contains("## Verification facts"), "verification commands remain labeled as facts")
   assert(body.contains("- Build: `python -m build`"), "build command remains projected")
   assert(!body.contains("- Test:"), "the scanned test command stays with lib/project/checks.harn")
+  assert(!body.contains("- Fast check:"), "a catalog default is not a fact about this project")
   assert(body.contains("- Lint: `ruff check src`"), "lint command remains projected")
   assert(!body.contains("Agent loop:"), "digest contains no generic loop order")
   assert(!body.contains("Dependency rule:"), "digest contains no generic dependency order")

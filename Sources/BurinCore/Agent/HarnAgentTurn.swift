@@ -110,21 +110,17 @@ public final class HarnAgentTurn: Sendable {
         public let hostResult: HarnValue?
         public let promptStopReason: String?
         public let canonicalRecap: HarnSessionRecapAvailability?
-        /// Harn's assessment of the goal. A turn can end naturally without meeting it.
-        public let goalOutcome: HarnACPValue?
 
         public init(
             terminal: HarnAgentTerminalOutcome?, exitCode: Int32,
             hostResult: HarnValue? = nil, promptStopReason: String? = nil,
-            canonicalRecap: HarnSessionRecapAvailability? = nil,
-            goalOutcome: HarnACPValue? = nil
+            canonicalRecap: HarnSessionRecapAvailability? = nil
         ) {
             self.terminal = terminal
             self.exitCode = exitCode
             self.hostResult = hostResult
             self.promptStopReason = promptStopReason
             self.canonicalRecap = canonicalRecap
-            self.goalOutcome = goalOutcome
         }
 
         public var completedNaturally: Bool { terminal?.kind == .natural }
@@ -267,7 +263,6 @@ public final class HarnAgentTurn: Sendable {
         await bridge.awaitDeliveredTurns()
         await finishPrompt(request)
         let terminal = bridge.promptResult?._meta?.harn.terminal
-        let goalOutcome = bridge.promptResult?._meta?.harn.goal_outcome
         if bridge.keepsRuntimeAlive {
             // The prompt has ended; continuation persistence and recap are
             // observations of that boundary, not more agent execution.
@@ -290,8 +285,7 @@ public final class HarnAgentTurn: Sendable {
             // transport disposition; typed terminal facts still decide success.
             return Receipt(terminal: terminal, exitCode: 0,
                            hostResult: request.resultSettlement?.value,
-                           promptStopReason: bridge.promptResult?.stopReason, canonicalRecap: recap,
-                           goalOutcome: goalOutcome)
+                           promptStopReason: bridge.promptResult?.stopReason, canonicalRecap: recap)
         }
         // `session/prompt` is the turn boundary. The ACP server is otherwise
         // long-lived, so close this attempt's own bridge before awaiting exit.
@@ -301,8 +295,7 @@ public final class HarnAgentTurn: Sendable {
             exitCode: await bridge.waitForExit(timeout: 10),
             hostResult: request.resultSettlement?.value,
             promptStopReason: bridge.promptResult?.stopReason,
-            canonicalRecap: recap,
-            goalOutcome: goalOutcome
+            canonicalRecap: recap
         )
     }
 

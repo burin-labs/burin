@@ -1,4 +1,4 @@
-import { treatment_enabled, treatment_variant } from "./feature-flags"
+import { treatment_variant } from "./feature-flags"
 
 /**
  * The semantic write tools: each resolves a symbol or region through the code
@@ -16,11 +16,6 @@ pub const PRECISE_EDIT_TOOL_NAMES: list<string> = SEMANTIC_WRITE_TOOL_NAMES
   + ["find_references", "run_codemod"]
 
 pub const TEXT_ONLY_EDIT_ACTIONS: list = ["create", "append", "insert_after", "exact_patch"]
-
-/** Default-off description compression; edit arguments and dispatch stay unchanged. */
-pub fn precise_edit_schema_compact_enabled(harness: Harness) -> bool {
-  return treatment_enabled(harness, "agent.precise_edit_schema_compact")
-}
 
 /** Product default is the semantic edit surface; the text-only eval arm withholds it. */
 pub fn precise_edit_tools_enabled(harness: Harness) -> bool {

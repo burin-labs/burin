@@ -76,7 +76,7 @@ enum SettingsL10n {
         static let recoveryCopiesHelp = String(localized: "Keep unsaved changes for recovery. Save writes your original files.")
         static let keepRecoveryCopies = String(localized: "Keep recovery copies")
         static let saveTrigger = String(localized: "Update copies")
-        static let interval = String(localized: "Interval")
+        static let interval = String(localized: "Longest wait")
     }
 
     enum Formatter {

@@ -120,8 +120,19 @@ struct SingleTerminalView: View {
         }
     }
 
+    /// The editor's font and size. Until someone picks a font, one with the
+    /// symbols that shell prompts draw comes first.
+    private var font: NSFont {
+        let size = BurinZoom.shared.size(BurinFontSize.code, .editor)
+        let family = UserDefaults.standard.string(forKey: "editorFontFamily") ?? "Menlo"
+        let chosen = ["Menlo", "System Monospaced"].contains(family) ? nil : NSFont(name: family, size: size)
+        return chosen ?? FontManager.shared.terminalFont(size: size)
+    }
+
     var body: some View {
-        PTYTerminalViewRepresentable(session: session, terminal: session.terminal, isDarkTheme: isDarkTerminal)
+        PTYTerminalViewRepresentable(
+            session: session, terminal: session.terminal, isDarkTheme: isDarkTerminal, font: font
+        )
     }
 }
 

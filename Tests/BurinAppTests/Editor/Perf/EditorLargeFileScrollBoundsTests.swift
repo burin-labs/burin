@@ -268,6 +268,22 @@ final class EditorLargeFileScrollBoundsTests: XCTestCase {
         XCTAssertLessThanOrEqual(harness.lastLineGapToVisibleBottom, 48)
     }
 
+    /// TextKit lays out text by itself when the Mac is idle. The document's
+    /// height is then still a guess until the editor's next turn.
+    func testTheEndOfTheScrollBarIsTheEndOfTheFileOnceLayoutIsDone() {
+        for isScrolledFirst in [false, true] {
+            let harness = EditorLargeFileHarness(content: Self.wrappedContent)
+            harness.renderFirstScreen()
+            XCTAssertNotNil(harness.unlaidCharacter)
+            if isScrolledFirst { harness.setScrollOffsetY(harness.maxScrollOffsetY) }
+            harness.layOutWholeFile()
+            if !isScrolledFirst { harness.setScrollOffsetY(harness.maxScrollOffsetY) }
+            harness.finishLayout()
+            XCTAssertEqual(harness.visibleLines.upperBound, Self.wrappedLineCount, "scrolled first: \(isScrolledFirst)")
+            XCTAssertLessThanOrEqual(harness.lastLineGapToVisibleBottom, 48)
+        }
+    }
+
     /// A jump scrolls to where TextKit guesses the text is. Laying out the
     /// screen there can move the last lines up and leave empty space below.
     func testAJumpToTheEndLeavesNoEmptySpaceBelowTheText() {

@@ -63,7 +63,7 @@ final class SettingsScrollLifetimeTests: XCTestCase {
     // MARK: - Driving the page
 
     private func mount(_ category: SettingCategory) {
-        AccessibilityProbe.enable()
+        AccessibilityProbe.enable(for: self)
         let page = SettingDescriptor(
             key: "", category: category, title: "", valueType: .bool, defaultValue: .bool(false))
         window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 900, height: 480),

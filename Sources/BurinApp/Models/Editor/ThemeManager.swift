@@ -91,24 +91,6 @@ class ThemeManager: ObservableObject {
         }
     }
 
-    @Published var fontSizeAdjustment: Int = 0 {
-        didSet {
-            userDefaults.set(fontSizeAdjustment, forKey: "fontSizeAdjustment")
-        }
-    }
-
-    @Published var editorFontSizeAdjustment: Int = 0 {
-        didSet {
-            userDefaults.set(editorFontSizeAdjustment, forKey: BurinFontScaleArea.editor.defaultsKey)
-        }
-    }
-
-    @Published var agentTranscriptFontSizeAdjustment: Int = 0 {
-        didSet {
-            userDefaults.set(agentTranscriptFontSizeAdjustment, forKey: BurinFontScaleArea.agentTranscript.defaultsKey)
-        }
-    }
-
     @Published var editorFontFamily: String {
         didSet {
             userDefaults.set(editorFontFamily, forKey: "editorFontFamily")
@@ -585,25 +567,7 @@ class ThemeManager: ObservableObject {
         return String(format: "#%02X%02X%02X", clamp(r), clamp(g), clamp(b))
     }
 
-    var baseFontSize: CGFloat {
-        return 13 + CGFloat(editorFontSizeAdjustment)
-    }
-
-    func adjustAllFontScales(by delta: Int) {
-        fontSizeAdjustment += delta
-        editorFontSizeAdjustment += delta
-        agentTranscriptFontSizeAdjustment += delta
-    }
-
-    func setAllFontScales(to adjustment: Int) {
-        fontSizeAdjustment = adjustment
-        editorFontSizeAdjustment = adjustment
-        agentTranscriptFontSizeAdjustment = adjustment
-    }
-
-    func resetAllFontScales() {
-        setAllFontScales(to: 0)
-    }
+    var baseFontSize: CGFloat { BurinZoom.shared.size(BurinFontSize.code, .editor) }
 
     init(
         defaults: UserDefaults = .standard,
@@ -619,12 +583,6 @@ class ThemeManager: ObservableObject {
             .flatMap(BurinColorScheme.init(rawValue:)) ?? .defaultScheme
         self.themePack = defaults.string(forKey: ThemePreferenceKeys.pack)
             .flatMap(BurinThemePack.init(rawValue:)) ?? .defaultPack
-        self.fontSizeAdjustment = defaults.integer(forKey: "fontSizeAdjustment")
-        self.editorFontSizeAdjustment = BurinUIFontScale.integerAdjustment(for: .editor, defaults: defaults)
-        self.agentTranscriptFontSizeAdjustment = BurinUIFontScale.integerAdjustment(
-            for: .agentTranscript,
-            defaults: defaults
-        )
         self.editorFontFamily = defaults.string(forKey: "editorFontFamily") ?? "System Monospaced"
         self.uiFontFamily = defaults.string(forKey: "uiFontFamily") ?? "System Monospaced"
         self.selectedExtensionThemeId = defaults.string(forKey: "burin_extensionThemeId")
