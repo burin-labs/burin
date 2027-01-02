@@ -162,9 +162,7 @@ struct TranscriptView<
                     }
                 }
                 .padding(contentPadding)
-                .background(TranscriptScrollProbe(follower: follower) {
-                    if let newest = items.last?.id { proxy.scrollTo(newest) }
-                })
+                .background(TranscriptScrollProbe(follower: follower))
             }
             .overlay(alignment: .bottom) {
                 JumpToLatestButton(follower: follower)
@@ -188,7 +186,7 @@ struct TranscriptView<
                         Text(item.label),
                         id: item.id,
                         in: accessibilityRotorNamespace,
-                        prepare: { proxy.scrollTo(item.id) }
+                        prepare: { follower.hold { proxy.scrollTo(item.id) } }
                     )
                 }
             }

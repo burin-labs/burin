@@ -185,7 +185,8 @@ final class MountedAssistantPane {
 
     /// The jump the VoiceOver timeline makes.
     func jump(to entry: ChatEntry) throws {
-        try XCTUnwrap(jump)("entry-\(entry.id.uuidString)")
+        let jump = try XCTUnwrap(jump)
+        try follower().hold { jump("entry-\(entry.id.uuidString)") }
         settle()
     }
 
