@@ -73,7 +73,6 @@ enum SystemIntegrationURLRouter {
                   !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 return nil
             }
-            // Anyone can make a link, so it never sends.
             return .fillMessageBox(
                 text: prompt,
                 projectPath: queryValue(named: ["project", "projectPath", "path"], in: url)
