@@ -54,6 +54,7 @@ import {
   canonical_burin_tool_name,
   strip_burin_tool_namespace,
 } from "./tool-names"
+import { with_unread_message_hold } from "./unread-message-hold"
 
 // -------------------------------------------------------------------------------------------------
 // Sinks
@@ -1315,6 +1316,7 @@ fn burin_tool_caller_layers(harness: Harness, opts: dict) -> list {
   let layers: list = []
   layers = layers + [with_burin_tool_name_aliases(harness)]
   layers = layers + [with_no_change_instruction(harness)]
+  layers = layers + [with_unread_message_hold(harness)]
   // Typed run/verify envelope. Immediately inside the alias layer so
   // `call.tool_name` is already canonical, and outside every advisory/redaction
   // layer so the annotation survives onto the recorded result.
