@@ -35,6 +35,7 @@ final class TranscriptScrollFollower: ObservableObject {
     private static let old = ProcessInfo.processInfo.environment["BURIN_OLD_END"] != nil
     /// Goes to the message of the last jump again, until the reader moves.
     private var jump: (() -> Void)?
+    private var jumpedAt: TimeInterval = 0
 
     func attach(to scrollView: NSScrollView) {
         guard self.scrollView !== scrollView else { return }
@@ -70,6 +71,7 @@ final class TranscriptScrollFollower: ObservableObject {
     /// Goes to a message and holds it there when the list changes its height.
     func hold(_ jump: @escaping () -> Void) {
         self.jump = jump
+        jumpedAt = ProcessInfo.processInfo.systemUptime
         jump()
     }
 
@@ -125,9 +127,16 @@ final class TranscriptScrollFollower: ObservableObject {
         }
     }
 
+    /// A wheel without a gesture, a key or a click in the scroll bar. The app's
+    /// last event can be older than the jump.
+    private var isReaderActing: Bool {
+        guard let event = NSApp.currentEvent, event.timestamp > jumpedAt else { return false }
+        return [.scrollWheel, .keyDown, .leftMouseDown, .leftMouseDragged].contains(event.type)
+    }
+
     private func offsetChanged() {
         guard !isPinning, let now = geometry() else { return }
-        if isReaderScrolling || NSApp.currentEvent?.type == .keyDown { jump = nil }
+        if jump != nil, isReaderScrolling || isReaderActing { jump = nil }
         let movedUp = now.offset < lastOffset - 0.5
         lastOffset = now.offset
         if now.end - now.offset <= Self.tolerance {
