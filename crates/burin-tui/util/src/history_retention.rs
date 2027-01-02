@@ -475,6 +475,17 @@ pub fn sweep_project(
     config: &HistoryRetentionConfig,
     now: SystemTime,
 ) -> RetentionReceipt {
+    sweep_project_keeping(project_root, config, now, &[])
+}
+
+/// [`sweep_project`], but the chats in `keep` stay however old they are: someone
+/// has them open.
+pub fn sweep_project_keeping(
+    project_root: &str,
+    config: &HistoryRetentionConfig,
+    now: SystemTime,
+    keep: &[String],
+) -> RetentionReceipt {
     let window = config.window();
     let cutoff = window.map(|window| now.checked_sub(window).unwrap_or(UNIX_EPOCH));
     let mut receipt = RetentionReceipt::new(
@@ -503,7 +514,8 @@ pub fn sweep_project(
                 return receipt;
             }
         };
-        if let Err(error) = sweep_session_store(project_root, &store, window, now, &mut receipt) {
+        let swept = sweep_session_store(project_root, &store, window, now, keep, &mut receipt);
+        if let Err(error) = swept {
             receipt.errors.push(format!("session store: {error}"));
         }
     }
@@ -741,6 +753,7 @@ fn sweep_session_store(
     store: &SqliteSessionStore,
     window: Option<Duration>,
     now: SystemTime,
+    keep: &[String],
     receipt: &mut RetentionReceipt,
 ) -> Result<(), String> {
     let now_ms = epoch_ms(now);
@@ -763,7 +776,7 @@ fn sweep_session_store(
         if live.is_empty()
             || !live
                 .iter()
-                .all(|session| is_unused(session, window, now_ms))
+                .all(|session| is_unused(session, window, now_ms) && !keep.contains(&session.id))
         {
             continue;
         }
@@ -1266,6 +1279,102 @@ mod tests {
         set_times(&root, &old, now, 4000, 4000);
         sweep_project(&root, &FOREVER, now);
         assert!(session_exists(&root, &old));
+    }
+
+    #[test]
+    fn a_chat_someone_has_open_stays_with_its_parts_however_old_it_is() {
+        let dir = tempdir();
+        let root = dir.to_string_lossy().into_owned();
+        let now = SystemTime::now();
+        let open = seed_session(&root);
+        let part = seed_sub_session(&root, &open);
+        let other = seed_session(&root);
+        for id in [&open, &part, &other] {
+            set_times(&root, id, now, 60, 60);
+        }
+        let config = HistoryRetentionConfig::default();
+        sweep_project_keeping(&root, &config, now, std::slice::from_ref(&open));
+        assert!(session_exists(&root, &open));
+        assert!(session_exists(&root, &part));
+        assert!(!session_exists(&root, &other));
+    }
+
+    /// Only does something in the process the next test starts.
+    #[test]
+    fn sweep_in_a_process_of_its_own() {
+        let Some(root) = std::env::var_os("BURIN_SWEEP_TEST_ROOT") else {
+            return;
+        };
+        let root = root.into_string().unwrap();
+        sweep_project(&root, &HistoryRetentionConfig::default(), SystemTime::now());
+    }
+
+    /// The Mac app ends the clean-up as soon as someone needs the store.
+    #[test]
+    fn a_clean_up_ended_halfway_leaves_every_other_chat_whole() {
+        const CHATS: i64 = 400;
+        let dir = tempdir();
+        let root = dir.to_string_lossy().into_owned();
+        let now = SystemTime::now();
+        for _ in 0..CHATS {
+            let id = seed_session(&root);
+            set_times(&root, &id, now, 60, 60);
+        }
+        let database = canonical_session_store_path(&root);
+        let count = |query: &str| -> i64 {
+            let store = rusqlite::Connection::open_with_flags(
+                &database,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .unwrap();
+            store.busy_timeout(Duration::from_secs(5)).unwrap();
+            store.query_row(query, [], |row| row.get(0)).unwrap()
+        };
+        let chats = || count("SELECT count(*) FROM sessions");
+        assert_eq!(chats(), CHATS);
+
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "history_retention::tests::sweep_in_a_process_of_its_own",
+            ])
+            .env("BURIN_SWEEP_TEST_ROOT", &root)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        while chats() == CHATS {
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "the clean-up never began"
+            );
+        }
+        child.kill().unwrap();
+        child.wait().unwrap();
+
+        let left = chats();
+        assert!(left > 0 && left < CHATS, "it was not ended halfway: {left}");
+        let store = rusqlite::Connection::open(&database).unwrap();
+        let state: String = store
+            .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(state, "ok");
+        drop(store);
+        assert_eq!(
+            count(
+                "SELECT count(*) FROM sessions WHERE id NOT IN (SELECT session_id FROM session_events)"
+            ),
+            0,
+            "a chat that stayed lost its messages"
+        );
+        assert_eq!(
+            count(
+                "SELECT count(*) FROM session_events WHERE session_id NOT IN (SELECT id FROM sessions)"
+            ),
+            0,
+            "messages of a deleted chat were left behind"
+        );
+        sweep(&root, now);
+        assert_eq!(chats(), 0, "the next clean-up did not finish the work");
     }
 
     #[test]

@@ -64,6 +64,33 @@ final class FrontWindowCommandTests: XCTestCase {
         XCTAssertEqual(one.services.documents.all[one.path("one.txt")]?.content, "not saved", "unsaved text was lost")
     }
 
+    /// The folder used to stay that of the project opened last, also when its
+    /// window was behind another or closed.
+    func testALinkOpensOnlyFilesOfTheProjectInFront() throws {
+        /// The app notes its project a moment after the window's chat does.
+        func open(_ name: String) throws -> MountedEditorWindow {
+            let window = try openProject(name)
+            XCTAssertTrue(window.wait(60) { ProjectStateManager.shared.projectRoot == window.directory.path }, "\(name) never opened")
+            return window
+        }
+        func mayOpen(_ window: MountedEditorWindow, _ name: String) -> Bool {
+            AssistiveCommandRouter.resolveProjectScopedPath(window.path(name)) != nil
+        }
+        let one = try open("one")
+        let two = try open("two")
+
+        one.bringToFront()
+        XCTAssertTrue(mayOpen(one, "one.txt"))
+        XCTAssertFalse(mayOpen(two, "two.txt"), "a link reached the project behind")
+
+        two.bringToFront()
+        XCTAssertTrue(mayOpen(two, "two.txt"))
+        two.closeKeepingViews()
+        XCTAssertFalse(mayOpen(two, "two.txt"), "a link reached a project whose window is closed")
+        one.closeKeepingViews()
+        XCTAssertFalse(mayOpen(one, "one.txt"), "a link reached a project with no window open")
+    }
+
     /// Explain and Edit with Assistant ask the editors for their selection.
     func testOnlyTheEditorInFrontAnswersForItsSelection() throws {
         for name in ["one", "two"] {
@@ -142,6 +169,24 @@ final class FrontWindowCommandTests: XCTestCase {
         for window in [one, two] { window.services.documents.all.values.forEach { $0.discardEdits() } }
         XCTAssertEqual(texts[0], "text of one", "the file behind was changed")
         XCTAssertTrue(texts[1].contains("new "), "the file in front was not changed")
+    }
+
+    /// Attach Agent has a window of its own. It used to attach to the project
+    /// opened last, wherever that was. No server answers here.
+    func testAnAgentSessionIsAttachedToTheProjectInFront() throws {
+        let one = try openProject("one")
+        let two = try openProject("two")
+        let request = try XCTUnwrap(LocalAgentConversationAttachRequest(
+            sessionID: "session", baseURL: try XCTUnwrap(URL(string: "http://127.0.0.1:1"))
+        ))
+        func notices(_ window: MountedEditorWindow) -> Int {
+            window.services.conversation.entries.count { $0.text.contains("local agent session") }
+        }
+        one.bringToFront()
+        NotificationCenter.default.post(name: .attachLocalAgentSessionToConversation, object: nil, userInfo: request.userInfo)
+        TestWait.until("an answer in a chat") { notices(one) + notices(two) > 0 }
+        XCTAssertGreaterThan(notices(one), 0, "the project in front was not asked")
+        XCTAssertEqual(notices(two), 0, "the project opened last was attached")
     }
 
     /// A split editor has one that was used last, and that one takes the code.

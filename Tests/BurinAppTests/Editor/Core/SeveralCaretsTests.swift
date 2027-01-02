@@ -1,0 +1,245 @@
+import AcceptanceSupport
+import AppKit
+import SwiftUI
+import XCTest
+@testable import BurinApp
+
+/// Typing at several places at once, in the real text view.
+/// The window is never shown; it only gives the text view a responder chain.
+@MainActor
+final class SeveralCaretsTests: XCTestCase {
+    private var window: NSWindow!
+    private var hosting: NSHostingView<NativeCodeEditorView>!
+    private var textView: NativeEditorTextView!
+    private var document: DocumentModel!
+
+    override func tearDown() async throws {
+        document?.stopWatching()
+        window?.close()
+        (window, hosting, textView) = (nil, nil, nil)
+        document = nil
+    }
+
+    func testEveryLetterGoesToEveryPlace() throws {
+        try open("foo one\nfoo two\nfoo three\n")
+        textView.setSelectedRange(NSRange(location: 1, length: 0))
+        perform(.selectAllOccurrences)
+        type("bar")
+        XCTAssertEqual(textView.string, "bar one\nbar two\nbar three\n")
+        XCTAssertEqual(document.content, textView.string)
+
+        textView.deleteBackward(nil)
+        textView.deleteBackward(nil)
+        XCTAssertEqual(textView.string, "b one\nb two\nb three\n")
+        textView.deleteForward(nil)
+        XCTAssertEqual(textView.string, "bone\nbtwo\nbthree\n")
+        textView.doCommand(by: #selector(NSResponder.insertTab(_:)))
+        XCTAssertEqual(textView.string, "b\tone\nb\ttwo\nb\tthree\n")
+        textView.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        XCTAssertEqual(textView.string, "b\t\none\nb\t\ntwo\nb\t\nthree\n")
+        XCTAssertEqual(carets, [3, 10, 17])
+        XCTAssertEqual(document.content, textView.string)
+
+        // Each key was one step.
+        let key = textView.string
+        textView.undo(nil)
+        XCTAssertEqual(textView.string, "b\tone\nb\ttwo\nb\tthree\n")
+        textView.redo(nil)
+        XCTAssertEqual(textView.string, key)
+    }
+
+    func testCaretsAboveAndBelow() throws {
+        try open("one\ntwo\nthree\n")
+        textView.setSelectedRange(NSRange(location: 5, length: 0))
+        perform(.addCursorBelow)
+        perform(.addCursorAbove)
+        XCTAssertEqual(carets, [1, 5, 9])
+        type("ab")
+        XCTAssertEqual(textView.string, "oabne\ntabwo\ntabhree\n")
+
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.setString("1\n2\n3", forType: .string)
+        XCTAssertEqual(textView.editorCoordinator?.pasteAtSelections(in: textView, from: pasteboard), true)
+        XCTAssertEqual(textView.string, "oab1ne\ntab2wo\ntab3hree\n")
+        pasteboard.clearContents()
+        pasteboard.setString("-", forType: .string)
+        XCTAssertEqual(textView.editorCoordinator?.pasteAtSelections(in: textView, from: pasteboard), true)
+        XCTAssertEqual(textView.string, "oab1-ne\ntab2-wo\ntab3-hree\n")
+    }
+
+    /// A caret that has nothing to delete stays where it is.
+    func testNoCaretIsLostWhileDeleting() throws {
+        try open("ab\n\nab\n")
+        textView.setBurinSelectedRanges([NSRange(location: 0, length: 2), NSRange(location: 3, length: 0), NSRange(location: 4, length: 2)])
+        textView.deleteBackward(nil)
+        XCTAssertEqual(textView.string, "\n\n\n")
+        type("xy")
+        XCTAssertEqual(textView.string, "xy\nxy\nxy\n")
+        textView.setBurinSelectedRanges([NSRange(location: 0, length: 0), NSRange(location: 4, length: 0)])
+        textView.deleteBackward(nil)
+        type("z")
+        XCTAssertEqual(textView.string, "zxy\nzy\nxy\n")
+    }
+
+    func testEscapeAClickAndAnArrowKeyLeaveOneCaret() throws {
+        try open("one\ntwo\nthree\n")
+        let escape = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53
+        ))
+        for (name, leave) in [
+            ("escape", { self.textView.keyDown(with: escape) }),
+            ("click", { self.textView.setSelectedRange(NSRange(location: 2, length: 0)) }),
+            ("arrow", { self.textView.moveRight(nil) })
+        ] as [(String, () -> Void)] {
+            textView.setBurinSelectedRanges([NSRange(location: 1, length: 0), NSRange(location: 5, length: 0)])
+            XCTAssertEqual(textView.extraCarets.count, 1, name)
+            leave()
+            XCTAssertEqual(carets.count, 1, name)
+            XCTAssertTrue(textView.extraCarets.isEmpty, name)
+            XCTAssertEqual(textView.subviews.filter { $0 is NSTextInsertionIndicator }.count, 0, name)
+        }
+    }
+
+    /// What works at one place only goes back to one caret first.
+    func testOtherCommandsChangeOnlyThePlaceThatStaysInUse() throws {
+        for (name, command, expected) in [
+            ("delete a word", { self.textView.doCommand(by: #selector(NSResponder.deleteWordBackward(_:))) }, " a\none b\nc\n"),
+            ("move a line", { self.perform(.moveLineDown) }, "one b\none a\nc\n"),
+            ("duplicate a line", { self.perform(.duplicateLine) }, "one a\none a\none b\nc\n")
+        ] as [(String, () -> Void, String)] {
+            for length in [0, 3] {
+                try open("one a\none b\nc\n")
+                textView.setBurinSelectedRanges([0, 6].map { NSRange(location: $0 + 3 - length, length: length) })
+                XCTAssertEqual(carets.count, 2)
+                command()
+                XCTAssertEqual(textView.string, expected, name)
+                XCTAssertEqual(carets.count, 1, name)
+                XCTAssertTrue(textView.extraCarets.isEmpty, name)
+            }
+        }
+    }
+
+    /// A suggestion would be accepted at one caret only.
+    func testNothingIsSuggestedAtSeveralCarets() throws {
+        let key = "enableGhostText"
+        let old = UserDefaults.standard.object(forKey: key)
+        UserDefaults.standard.set(true, forKey: key)
+        defer { UserDefaults.standard.set(old, forKey: key) }
+        try open("one\ntwo\n")
+        let coordinator = try XCTUnwrap(textView.editorCoordinator)
+        coordinator.enableGhostText = true
+        textView.setSelectedRange(NSRange(location: 3, length: 0))
+        type("a")
+        XCTAssertEqual(coordinator.ghostTextDebounceTimer?.isValid, true)
+        textView.setBurinSelectedRanges([NSRange(location: 4, length: 0), NSRange(location: 8, length: 0)])
+        type("b")
+        XCTAssertEqual(textView.string, "oneab\ntwob\n")
+        XCTAssertNotEqual(coordinator.ghostTextDebounceTimer?.isValid, true)
+        coordinator.autocompletePopup.cancelInFlightRequest()
+        coordinator.requestCompletions()
+        XCTAssertFalse(coordinator.autocompletePopup.isVisible)
+    }
+
+    func testAnInputMethodComposesInOnePlace() throws {
+        for selections in [[NSRange(location: 0, length: 3), NSRange(location: 4, length: 3)], [NSRange(location: 3, length: 0), NSRange(location: 7, length: 0)]] {
+            try open("one\ntwo\n")
+            textView.setBurinSelectedRanges(selections)
+            let whole = NSRange(location: NSNotFound, length: 0)
+            textView.setMarkedText("に", selectedRange: NSRange(location: 1, length: 0), replacementRange: whole)
+            textView.insertText("日", replacementRange: whole)
+            XCTAssertEqual(textView.string, selections[0].length > 0 ? "日\ntwo\n" : "one日\ntwo\n")
+            XCTAssertEqual(carets.count, 1)
+        }
+    }
+
+    func testAnOutsideChangeMovesEveryCaret() throws {
+        try open("one\ntwo\n")
+        textView.setBurinSelectedRanges([NSRange(location: 1, length: 0), NSRange(location: 5, length: 0)])
+        document.change(to: "new\none\nnew\ntwo\n", basedOn: document.content)
+        XCTAssertEqual(carets, [5, 13])
+        type("xy")
+        XCTAssertEqual(textView.string, "new\noxyne\nnew\ntxywo\n")
+    }
+
+    func testTheExtraCaretsAreWhereTheirTextIs() throws {
+        try open((0..<40).map { "line \($0) with enough words to need a second row" }.joined(separator: "\n"))
+        let places = [3, 130, 400]
+        textView.setBurinSelectedRanges(places.map { NSRange(location: $0, length: 0) })
+        func expectThere(_ message: String) throws {
+            XCTAssertEqual(textView.extraCarets.count, 2, message)
+            for (caret, place) in zip(textView.extraCarets, places.dropFirst()) {
+                let layout = try XCTUnwrap(textView.layoutManager), container = try XCTUnwrap(textView.textContainer)
+                let glyph = layout.glyphIndexForCharacter(at: place)
+                let letter = layout.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
+                XCTAssertEqual(caret.frame.minX, letter.minX + textView.textContainerOrigin.x, accuracy: 1, message)
+                XCTAssertEqual(caret.frame.minY, letter.minY + textView.textContainerOrigin.y, accuracy: 1, message)
+                XCTAssertEqual(caret.color, textView.insertionPointColor, message)
+                XCTAssertEqual(caret.displayMode, .hidden, "the window is not in use")
+            }
+        }
+        try expectThere("at first")
+        let first = textView.extraCarets[1].frame
+        hosting.rootView.font = .monospacedSystemFont(ofSize: 20, weight: .regular)
+        settle()
+        XCTAssertNotEqual(textView.extraCarets[1].frame, first)
+        try expectThere("larger text")
+        window.setContentSize(NSSize(width: 350, height: 400))
+        settle()
+        try expectThere("a narrow window")
+        hosting.rootView.textColor = .systemRed
+        settle()
+        XCTAssertEqual(textView.insertionPointColor, .systemRed)
+        try expectThere("another color")
+    }
+
+    // MARK: -
+
+    private var carets: [Int] { textView.burinSelectedRanges.map(\.location) }
+
+    private func type(_ letters: String) {
+        for letter in letters { textView.insertText(String(letter), replacementRange: NSRange(location: NSNotFound, length: 0)) }
+    }
+
+    private func perform(_ action: KeybindingAction) {
+        XCTAssertEqual(textView.editorCoordinator?.perform(action, in: textView), true)
+    }
+
+    private func open(_ text: String) throws {
+        document?.stopWatching()
+        window?.close()
+        document = DocumentModel(filePath: "/nonexistent/carets.txt")
+        document.change(to: text, basedOn: document.content)
+        hosting = NSHostingView(rootView: NativeCodeEditorView(
+            text: .constant(text),
+            document: document,
+            font: .monospacedSystemFont(ofSize: 13, weight: .regular),
+            textColor: .labelColor,
+            backgroundColor: .textBackgroundColor,
+            language: "txt",
+            diagnostics: [],
+            foldRanges: [],
+            foldedLines: [],
+            gutterData: GutterData()
+        ))
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400),
+                          styleMask: [.borderless], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = hosting
+        hosting.layoutSubtreeIfNeeded()
+        textView = try XCTUnwrap(Self.findTextView(in: hosting))
+        window.makeFirstResponder(textView)
+        settle()
+        XCTAssertEqual(textView.string, text)
+    }
+
+    private func settle() {
+        TestWait.steady("the text's size", turns: 30) { [textView.frame] + textView.extraCarets.map(\.frame) }
+    }
+
+    private static func findTextView(in view: NSView) -> NativeEditorTextView? {
+        if let match = view as? NativeEditorTextView { return match }
+        return view.subviews.lazy.compactMap { findTextView(in: $0) }.first
+    }
+}

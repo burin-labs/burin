@@ -60,7 +60,6 @@ struct EditorView: View {
     @State var tabCloseRequest: TabCloseRequest?
 
     // Crash recovery
-    @State var showRecoveryPrompt = false
     @State var recoverableFiles: [RecoverableFile] = []
 
     // Directory metadata enrichment

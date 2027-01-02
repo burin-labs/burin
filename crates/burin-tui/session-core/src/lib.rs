@@ -46,7 +46,7 @@ pub use stop_class::{
 };
 pub use stop_notice::{
     connection_failure_notice, key_rejected_notice, runtime_exit_notice, turn_stop_notice,
-    BudgetCeiling, BudgetCeilingFacts, KeyRejectionProvider, TurnStopNotice,
+    with_other_model, BudgetCeiling, BudgetCeilingFacts, KeyRejectionProvider, TurnStopNotice,
 };
 pub use terminal_stop::TerminalStop;
 mod work_done;

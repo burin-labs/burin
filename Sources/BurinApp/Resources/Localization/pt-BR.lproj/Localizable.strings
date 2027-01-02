@@ -36,7 +36,6 @@
 "$/run" = "$/run";
 "%@" = "%1$@";
 "%@\n\n%@\n\n%@" = "%1$@\n\n%2$@\n\n%3$@";
-"%@\n\nThis was raw model output, not a confirmed tool execution." = "%1$@\n\nEsta foi a saída bruta do modelo, não uma execução de ferramenta confirmada.";
 "%@\n%@" = "%1$@\n%2$@";
 "%@ %@" = "%1$@ %2$@";
 "%@ %@: %@" = "%1$@ %2$@: %3$@";
@@ -80,7 +79,6 @@
 "%@ publishes that it trains on API traffic." = "%1$@ publica que treina em tráfego de API.";
 "%@ saved" = "%1$@ salvos";
 "%@ setup: %@" = "Configuração de %1$@: %2$@";
-"%@ streaming" = "%1$@ transmitindo";
 "%@ token context" = "%1$@ contexto de tokens";
 "%@ tokens" = "%1$@ tokens";
 "%@ total" = "%1$@ no total";
@@ -1752,7 +1750,6 @@
 "Model call %lld" = "Chamada do modelo %1$lld";
 "Model call %lld, %@%@%@" = "Chamada do modelo %1$lld, %2$@%3$@%4$@";
 "Model calls avoided" = "Chamadas ao modelo evitadas";
-"Model draft" = "Rascunho do modelo";
 "Model history projected" = "Histórico do modelo projetado";
 "Model is pinned by the persona policy." = "O modelo está fixado pela política de persona.";
 "Model items per pass: %lld" = "Itens do modelo por passagem: %1$lld";
@@ -2274,7 +2271,6 @@
 "Plan step count" = "Contagem de etapas do plano";
 "Plan without executing" = "Planejar sem executar";
 "Plan-only" = "Apenas plano";
-"Planned action" = "Ação planejada";
 "Play a subtle system sound when an agent run completes, fails, or is cancelled." = "Reproduza um som de sistema sutil quando uma execução do agente for concluída, falhar ou for cancelada.";
 "Play sound" = "Reproduzir som";
 "Port" = "Porta";
@@ -3980,6 +3976,8 @@
 "%@ is read-only" = "%1$@ é somente leitura";
 "Overwrite it anyway? It stays read-only afterwards." = "Substituir mesmo assim? Ele continuará somente leitura.";
 "Overwrite" = "Substituir";
+"Loading chats…" = "Carregando conversas…";
+"Your saved chats could not be loaded. They are still on this Mac, and you can start a new one." = "Não foi possível carregar suas conversas salvas. Elas continuam neste Mac, e você pode começar uma nova.";
 "This chat’s messages could not be loaded. They are still saved on this Mac." = "Não foi possível carregar as mensagens desta conversa. Elas continuam salvas neste Mac.";
 "“%@” could not be deleted. It is still saved on this Mac." = "Não foi possível excluir “%@”. O item continua salvo neste Mac.";
 "“%@” could not be renamed." = "Não foi possível renomear “%@”.";
@@ -3997,9 +3995,3 @@
 "Stop Reply" = "Interromper resposta";
 "%@ is open with unsaved changes" = "%1$@ está aberto com alterações não salvas";
 "Choose another name or folder, or cancel and save that file first." = "Escolha outro nome ou pasta, ou cancele e salve esse arquivo primeiro.";
-"Burin could not tell whether the goal was met." = "O Burin não conseguiu saber se o objetivo foi cumprido.";
-"Goal met." = "Objetivo cumprido.";
-"Goal not met." = "Objetivo não cumprido.";
-"Goal not met: %lld of %lld requirements." = "Objetivo não cumprido: %1$lld de %2$lld requisitos.";
-"Goal partly met." = "Objetivo parcialmente cumprido.";
-"Goal partly met: %lld of %lld requirements." = "Objetivo parcialmente cumprido: %1$lld de %2$lld requisitos.";

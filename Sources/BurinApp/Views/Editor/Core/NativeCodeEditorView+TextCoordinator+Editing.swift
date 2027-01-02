@@ -25,10 +25,10 @@ extension NativeCodeEditorView.Coordinator {
     }
 
     @discardableResult
-    func pasteAtSelections(in textView: NSTextView) -> Bool {
+    func pasteAtSelections(in textView: NSTextView, from pasteboard: NSPasteboard = .general) -> Bool {
         let selections = textView.burinSelectedRanges
         guard selections.count > 1,
-              let paste = NSPasteboard.general.string(forType: .string)
+              let paste = pasteboard.string(forType: .string)
         else { return false }
         let replacements = replacementsForPaste(paste, selectionCount: selections.count)
         return replaceSelections(in: textView, replacements: replacements)

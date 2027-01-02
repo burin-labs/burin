@@ -683,6 +683,10 @@ pub fn completion_receipt_terminal_cause(
   if contains(completion_check_unmeasured_stop_reasons(), reason) {
     return nil
   }
+  // Harn's reason names the limit, such as `llm_tokens`. The kind covers them all.
+  if kind == "policy_budget" {
+    return "budget_exhausted_stop"
+  }
   if kind == "policy_stop" {
     return "hard_stop"
   }

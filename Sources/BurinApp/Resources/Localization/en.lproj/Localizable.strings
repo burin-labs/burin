@@ -36,7 +36,6 @@
 "$/run" = "$/run";
 "%@" = "%1$@";
 "%@\n\n%@\n\n%@" = "%1$@\n\n%2$@\n\n%3$@";
-"%@\n\nThis was raw model output, not a confirmed tool execution." = "%1$@\n\nThis was raw model output, not a confirmed tool execution.";
 "%@\n%@" = "%1$@\n%2$@";
 "%@ %@" = "%1$@ %2$@";
 "%@ %@: %@" = "%1$@ %2$@: %3$@";
@@ -80,7 +79,6 @@
 "%@ publishes that it trains on API traffic." = "%1$@ publishes that it trains on API traffic.";
 "%@ saved" = "%1$@ saved";
 "%@ setup: %@" = "%1$@ setup: %2$@";
-"%@ streaming" = "%1$@ streaming";
 "%@ token context" = "%1$@ token context";
 "%@ tokens" = "%1$@ tokens";
 "%@ total" = "%1$@ total";
@@ -1752,7 +1750,6 @@
 "Model call %lld" = "Model call %1$lld";
 "Model call %lld, %@%@%@" = "Model call %1$lld, %2$@%3$@%4$@";
 "Model calls avoided" = "Model calls avoided";
-"Model draft" = "Model draft";
 "Model history projected" = "Model history projected";
 "Model is pinned by the persona policy." = "Model is pinned by the persona policy.";
 "Model items per pass: %lld" = "Model items per pass: %1$lld";
@@ -2274,7 +2271,6 @@
 "Plan step count" = "Plan step count";
 "Plan without executing" = "Plan without executing";
 "Plan-only" = "Plan-only";
-"Planned action" = "Planned action";
 "Play a subtle system sound when an agent run completes, fails, or is cancelled." = "Play a subtle system sound when an agent run completes, fails, or is cancelled.";
 "Play sound" = "Play sound";
 "Port" = "Port";
@@ -3980,6 +3976,8 @@
 "%@ is read-only" = "%1$@ is read-only";
 "Overwrite it anyway? It stays read-only afterwards." = "Overwrite it anyway? It stays read-only afterwards.";
 "Overwrite" = "Overwrite";
+"Loading chats…" = "Loading chats…";
+"Your saved chats could not be loaded. They are still on this Mac, and you can start a new one." = "Your saved chats could not be loaded. They are still on this Mac, and you can start a new one.";
 "This chat’s messages could not be loaded. They are still saved on this Mac." = "This chat’s messages could not be loaded. They are still saved on this Mac.";
 "“%@” could not be deleted. It is still saved on this Mac." = "“%@” could not be deleted. It is still saved on this Mac.";
 "“%@” could not be renamed." = "“%@” could not be renamed.";
@@ -3997,9 +3995,3 @@
 "Stop Reply" = "Stop Reply";
 "%@ is open with unsaved changes" = "%1$@ is open with unsaved changes";
 "Choose another name or folder, or cancel and save that file first." = "Choose another name or folder, or cancel and save that file first.";
-"Burin could not tell whether the goal was met." = "Burin could not tell whether the goal was met.";
-"Goal met." = "Goal met.";
-"Goal not met." = "Goal not met.";
-"Goal not met: %lld of %lld requirements." = "Goal not met: %1$lld of %2$lld requirements.";
-"Goal partly met." = "Goal partly met.";
-"Goal partly met: %lld of %lld requirements." = "Goal partly met: %1$lld of %2$lld requirements.";

@@ -1,4 +1,5 @@
 import Foundation
+import AcceptanceSupport
 import XCTest
 import BurinCore
 @testable import BurinApp
@@ -246,13 +247,25 @@ final class ProjectBindingSubmissionTests: XCTestCase {
         XCTAssertFalse(queued.isCurrent(generation: afterStop))
     }
 
+    func testAProjectWithoutChatsBeginsOneForAllItsWindows() async {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+        let service = ChatHistoryService(projectRoot: root, canonicalSessionLoader: { _ in [] }, retentionSweeper: { _, _ in
+            throw NSError(domain: "unused-retention", code: 1)
+        })
+        service.loadInBackground()
+        service.loadInBackground()
+        await TestWait.until("the chat") { !service.conversations.isEmpty }
+        try? await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(service.conversations.map(\.id), [service.activeConversationId])
+    }
+
     func testRepeatedProjectConfigurationPreservesTheUnsavedFirstConversation() async {
         let reads = MutexBox(initialState: 0)
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
         let service = ChatHistoryService(projectRoot: root, canonicalSessionLoader: { _ in
             reads.withLock { $0 += 1 }
             return []
-        }, retentionSweeper: { _ in throw NSError(domain: "unused-retention", code: 1) })
+        }, retentionSweeper: { _, _ in throw NSError(domain: "unused-retention", code: 1) })
         await service.load()
         let draft = service.createConversation(title: "First prompt awaiting canonical admission")
 

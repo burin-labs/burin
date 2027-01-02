@@ -83,7 +83,9 @@ struct WorkspaceSearchNativeBackend: WorkspaceSearchBackend {
             else { continue }
             let fullPath = (dirPath as NSString).appendingPathComponent(entry)
             var isDir: ObjCBool = false
-            guard fileManager.fileExists(atPath: fullPath, isDirectory: &isDir) else { continue }
+            // As ripgrep does, a link is left alone.
+            guard !ProjectFile.isLink(fullPath),
+                  fileManager.fileExists(atPath: fullPath, isDirectory: &isDir) else { continue }
             if isDir.boolValue {
                 enumerate(fullPath, into: &out)
             } else {

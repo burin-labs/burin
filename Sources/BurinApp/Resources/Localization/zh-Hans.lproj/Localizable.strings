@@ -36,7 +36,6 @@
 "$/run" = "$/run";
 "%@" = "%1$@";
 "%@\n\n%@\n\n%@" = "%1$@\n\n%2$@\n\n%3$@";
-"%@\n\nThis was raw model output, not a confirmed tool execution." = "%1$@\n\n这只是原始模型输出，不是已确认的工具执行结果。";
 "%@\n%@" = "%1$@\n%2$@";
 "%@ %@" = "%1$@ %2$@";
 "%@ %@: %@" = "%1$@ %2$@: %3$@";
@@ -80,7 +79,6 @@
 "%@ publishes that it trains on API traffic." = "%1$@ 公布其会在 API 流量上训练。";
 "%@ saved" = "%1$@ 已保存";
 "%@ setup: %@" = "%1$@ 设置：%2$@";
-"%@ streaming" = "%1$@ 流式传输";
 "%@ token context" = "%1$@ 令牌上下文";
 "%@ tokens" = "%1$@ token";
 "%@ total" = "%1$@ 总计";
@@ -1752,7 +1750,6 @@
 "Model call %lld" = "模型调用 %1$lld";
 "Model call %lld, %@%@%@" = "模型调用 %1$lld，%2$@%3$@%4$@";
 "Model calls avoided" = "避免的模型调用";
-"Model draft" = "模型草稿";
 "Model history projected" = "模型历史预测";
 "Model is pinned by the persona policy." = "该模型已被 persona 策略固定。";
 "Model items per pass: %lld" = "每轮模型条目数：%1$lld";
@@ -2274,7 +2271,6 @@
 "Plan step count" = "计划步骤数";
 "Plan without executing" = "规划但不执行";
 "Plan-only" = "仅计划";
-"Planned action" = "计划中的操作";
 "Play a subtle system sound when an agent run completes, fails, or is cancelled." = "当代理运行完成、失败或被取消时播放轻微的系统声音。";
 "Play sound" = "播放声音";
 "Port" = "端口";
@@ -3980,6 +3976,8 @@
 "%@ is read-only" = "%1$@ 是只读文件";
 "Overwrite it anyway? It stays read-only afterwards." = "仍要覆盖吗？之后它仍为只读。";
 "Overwrite" = "覆盖";
+"Loading chats…" = "正在加载聊天…";
+"Your saved chats could not be loaded. They are still on this Mac, and you can start a new one." = "无法加载已保存的聊天。它们仍在这台 Mac 上，你可以开始新的聊天。";
 "This chat’s messages could not be loaded. They are still saved on this Mac." = "无法加载此聊天的消息。消息仍保存在这台 Mac 上。";
 "“%@” could not be deleted. It is still saved on this Mac." = "无法删除“%@”。它仍保存在这台 Mac 上。";
 "“%@” could not be renamed." = "无法重命名“%@”。";
@@ -3997,9 +3995,3 @@
 "Stop Reply" = "停止回复";
 "%@ is open with unsaved changes" = "%1$@ 已打开，且有未保存的更改";
 "Choose another name or folder, or cancel and save that file first." = "请选择其他名称或文件夹，或取消并先保存该文件。";
-"Burin could not tell whether the goal was met." = "Burin 无法判断目标是否达成。";
-"Goal met." = "目标已达成。";
-"Goal not met." = "目标未达成。";
-"Goal not met: %lld of %lld requirements." = "目标未达成：%2$lld 项要求中完成 %1$lld 项。";
-"Goal partly met." = "目标部分达成。";
-"Goal partly met: %lld of %lld requirements." = "目标部分达成：%2$lld 项要求中完成 %1$lld 项。";

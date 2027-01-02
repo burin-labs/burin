@@ -20,7 +20,7 @@ extension LLMPanelView {
             dispatcherIsRouting = true
             let decision = await DispatcherRouterService().route(
                 message: text,
-                activeConversationId: chatHistory.activeConversationId,
+                activeConversationId: conversation.savedChatID,
                 conversations: chatHistory.conversations,
                 projectRoot: conversation.projectRoot
             )
@@ -45,7 +45,7 @@ extension LLMPanelView {
 
     func refreshDispatcherSummaryIfNeeded() {
         guard dispatcherMode,
-              let activeId = chatHistory.activeConversationId,
+              let activeId = conversation.savedChatID,
               let saved = chatHistory.conversation(id: activeId)
         else {
             return
@@ -159,7 +159,7 @@ extension LLMPanelView {
         )
         entry.isInternalStep = false
         conversation.tree.append(entry: entry, parentId: nil)
-        if let id = chatHistory.activeConversationId {
+        if let id = conversation.savedChatID {
             chatHistory.updateDispatcherDecision(id: id, decision: decision)
         }
     }

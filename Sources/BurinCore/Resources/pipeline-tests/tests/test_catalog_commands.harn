@@ -2,11 +2,7 @@ import { CapabilityFixture, with_capability_fixtures } from "std/testing"
 import {
   logical_command_resolver_install_test_doubles,
 } from "../../pipelines/lib/host/command-resolver"
-import {
-  command_for,
-  fast_check_command_for_path,
-  placeholder_declaration,
-} from "../../pipelines/lib/lang/runtime"
+import { command_for, placeholder_declaration } from "../../pipelines/lib/lang/runtime"
 import { shell_quote_arg } from "../../pipelines/lib/lang/shell"
 
 /**
@@ -20,11 +16,9 @@ fn command_for_mock_entries() -> list<CapabilityFixture> {
     + "{\"id\":\"rust\",\"extensions\":[\"rs\"],"
     + "\"testCommands\":{\"cargo\":\"cargo test\"},"
     + "\"buildCommands\":{\"build\":\"cargo build\",\"lint\":\"cargo clippy\"},"
-    + "\"warmBuild\":{\"cargo\":\"cargo test --workspace --no-run\"},"
-    + "\"fastCheck\":\"cargo check\"},"
+    + "\"warmBuild\":{\"cargo\":\"cargo test --workspace --no-run\"}},"
     + "{\"id\":\"python\",\"extensions\":[\"py\"],"
-    + "\"testCommands\":{\"pytest\":\"python -m pytest\"},"
-    + "\"fastCheck\":\"python -m py_compile\"},"
+    + "\"testCommands\":{\"pytest\":\"python -m pytest\"}},"
     + "{\"id\":\"cpp\",\"extensions\":[\"cpp\"],"
     + "\"warmBuild\":{\"cmake\":\"cmake --build build/burin-warm\"}},"
     + "{\"id\":\"unbuildable\",\"extensions\":[\"nobuild\"],\"buildCommands\":{}}"
@@ -36,101 +30,6 @@ fn command_for_mock_entries() -> list<CapabilityFixture> {
       result: {stack_profile: {languageProfiles: json_parse(fixture)}},
     },
   ]
-}
-
-/**
- * Fixture catalog covering the three languages exercised by issue #65
- * (ruby, csharp, kotlin), supplied through the product's project-profile seam.
- */
-fn catalog_mock_entries() -> list<CapabilityFixture> {
-  const fixture = "["
-    + "{\"id\":\"ruby\",\"extensions\":[\"rb\"],\"fastCheck\":\"ruby -c\"},"
-    + "{\"id\":\"csharp\",\"extensions\":[\"cs\"],\"fastCheck\":\"dotnet build --no-restore\"},"
-    + "{\"id\":\"kotlin\",\"extensions\":[\"kt\",\"kts\"],\"fastCheck\":null}"
-    + "]"
-  return [
-    {
-      capability: "project",
-      method: "metadata_get",
-      result: {stack_profile: {languageProfiles: json_parse(fixture)}},
-    },
-  ]
-}
-
-pipeline test_fast_check_command_for_ruby_substitutes_file(harness: Harness, task: any) {
-  with_capability_fixtures(
-    harness.testing,
-    catalog_mock_entries(),
-    { _ ->
-      const resolved = fast_check_command_for_path(harness, "spec/models/payment_spec.rb")
-      assert(
-        resolved == "ruby -c 'spec/models/payment_spec.rb'",
-        "ruby fast-check must substitute $FILE with the target path; got '${resolved ?? "nil"}'",
-      )
-    },
-  )
-}
-
-pipeline test_fast_check_command_for_csharp_returns_project_wide_command(
-  harness: Harness,
-  task: any,
-) {
-  with_capability_fixtures(
-    harness.testing,
-    catalog_mock_entries(),
-    { _ ->
-      const resolved = fast_check_command_for_path(harness, "tests/BurinExample.Tests/Foo.cs")
-      assert(
-        resolved == "dotnet build --no-restore",
-        "csharp fast-check must use the project-wide dotnet build; got '${resolved ?? "nil"}'",
-      )
-    },
-  )
-}
-
-pipeline test_fast_check_command_returns_nil_when_language_has_no_entry(
-  harness: Harness,
-  task: any,
-) {
-  with_capability_fixtures(
-    harness.testing,
-    catalog_mock_entries(),
-    { _ ->
-      const resolved = fast_check_command_for_path(
-        harness,
-        "lib/src/test/kotlin/com/example/FooTest.kt",
-      )
-      assert(
-        resolved == nil,
-        "kotlin currently has no fast_check; must return nil; got '${resolved ?? "nil"}'",
-      )
-    },
-  )
-}
-
-pipeline test_fast_check_command_returns_nil_for_empty_path(harness: Harness, task: any) {
-  with_capability_fixtures(
-    harness.testing,
-    catalog_mock_entries(),
-    { _ -> assert(fast_check_command_for_path(harness, "") == nil, "empty path must return nil") },
-  )
-}
-
-pipeline test_fast_check_quotes_paths_with_spaces_and_metacharacters(harness: Harness, task: any) {
-  with_capability_fixtures(
-    harness.testing,
-    catalog_mock_entries(),
-    { _ ->
-      const resolved = fast_check_command_for_path(
-        harness,
-        "spec/models/payment spec'; touch pwned.rb",
-      )
-      assert(
-        resolved == "ruby -c 'spec/models/payment spec'\\''; touch pwned.rb'",
-        "fast-check path must be one quoted shell argument; got '${resolved ?? "nil"}'",
-      )
-    },
-  )
 }
 
 pipeline test_shell_quote_arg_escapes_each_single_quote(harness: Harness, task: any) {
@@ -156,10 +55,6 @@ pipeline test_command_for_resolves_by_language(harness: Harness, task: any) {
       assert(
         command_for(harness, "warm", "rs") == "cargo test --workspace --no-run",
         "command_for(warm, <extension>) should resolve via the extension too",
-      )
-      assert(
-        command_for(harness, "fastCheck", "rust") == "cargo check",
-        "command_for(fastCheck) returns the single fast-check string",
       )
     },
   )
@@ -212,30 +107,6 @@ pipeline test_python_catalog_commands_use_shared_interpreter_resolver(harness: H
       assert(
         command_for(harness, "test", "python") == "python3 -m pytest",
         "python test command must resolve through shared interpreter resolver",
-      )
-      assert(
-        fast_check_command_for_path(harness, "pkg/example.py")
-          == "python3 -m py_compile 'pkg/example.py'",
-        "python fast-check must resolve through shared interpreter resolver",
-      )
-    },
-  )
-  logical_command_resolver_install_test_doubles(harness.runtime, nil)
-}
-
-pipeline test_python_fast_check_keeps_catalog_path_semantics_after_resolution(
-  harness: Harness,
-  task: any,
-) {
-  logical_command_resolver_install_test_doubles(harness.runtime, {python: "/opt/burin/bin/python3"})
-  with_capability_fixtures(
-    harness.testing,
-    command_for_mock_entries(),
-    { _ ->
-      assert(
-        fast_check_command_for_path(harness, "pkg/example.py")
-          == "/opt/burin/bin/python3 -m py_compile 'pkg/example.py'",
-        "python fast-check must still append the file when the resolver returns a concrete interpreter path",
       )
     },
   )

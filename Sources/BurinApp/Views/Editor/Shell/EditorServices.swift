@@ -61,6 +61,27 @@ final class EditorServices: ObservableObject {
         let count = commandViews[name, default: 0] + change
         commandViews[name] = count > 0 ? count : nil
         ProjectWindows.shared.updateCommands()
+        if name == .focusAIChatInput { insertWaitingTexts() }
+    }
+
+    /// Texts for the message box, which may not be on screen yet.
+    private var textsForMessageBox: [String] = []
+
+    /// Adds to what is in the message box. Only the person sends it.
+    func fillMessageBox(_ text: String) {
+        textsForMessageBox.append(text)
+        insertWaitingTexts()
+    }
+
+    private func insertWaitingTexts() {
+        DispatchQueue.main.async { [self] in
+            guard commandViews[.focusAIChatInput] != nil, !textsForMessageBox.isEmpty else { return }
+            let text = textsForMessageBox.joined(separator: "\n")
+            textsForMessageBox = []
+            NotificationCenter.default.post(
+                name: .focusAIChatInput, object: conversation, userInfo: [AssistiveCommandUserInfoKey.insertText: text]
+            )
+        }
     }
 
     /// The window's folder. Set with the window.

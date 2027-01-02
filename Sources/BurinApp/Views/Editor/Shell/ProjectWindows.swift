@@ -34,15 +34,24 @@ final class ProjectWindows: ObservableObject {
         return windows.last { !$0.isMiniaturized } ?? windows.last
     }
 
+    private var frontServices: EditorServices? {
+        guard let front else { return nil }
+        return entries.last { $0.window === front }?.services
+    }
+
+    /// The folder of the project in front; nil without a project window.
+    var frontProjectRoot: String? {
+        guard let root = frontServices?.conversation.projectRoot, !root.isEmpty else { return nil }
+        return root
+    }
+
     /// Waits for the views that come and go together, as when a file opens.
     func updateCommands() {
         guard !isUpdatingCommands else { return }
         isUpdatingCommands = true
         DispatchQueue.main.async { [self] in
             isUpdatingCommands = false
-            let inFront = front
-            let services = entries.last { $0.window != nil && $0.window === inFront }?.services
-            let now = Set((services?.commandViews ?? [:]).keys)
+            let now = Set((frontServices?.commandViews ?? [:]).keys)
             if now != commands { commands = now }
         }
     }
