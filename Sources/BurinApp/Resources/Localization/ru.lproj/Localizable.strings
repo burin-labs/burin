@@ -50,8 +50,9 @@
 "See what agents were allowed to do in this project." = "Посмотрите, что агентам было разрешено делать в этом проекте.";
 "Show in sidebar" = "Показать на боковой панели";
 "Show which files a rewind restores and ask first, or rewind straight away. A rewind that would keep a file or cannot undo something still asks." = "Показывать, какие файлы восстановит откат, и сначала спрашивать, или откатывать сразу. Если откат оставит файл как есть или не сможет что-то отменить, вопрос всё равно задаётся.";
+"GitHub access used your gh login" = "Для доступа к GitHub использован ваш вход в gh";
 "Use your GitHub login for gh commands" = "Использовать ваш вход в GitHub для команд gh";
-"Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats." = "Команды gh только для чтения, например вывод списка задач, смогут видеть ваши закрытые репозитории. Только в доверенных папках. Включение действует со следующего сообщения. Выключение действует сразу, в том числе в открытых чатах.";
+"Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats. With the sandbox off, gh uses its own login whatever you choose here." = "Команды gh только для чтения, например вывод списка задач, смогут видеть ваши закрытые репозитории. Только в доверенных папках. Включение действует со следующего сообщения. Выключение действует сразу, в том числе в открытых чатах. При выключенной песочнице gh использует собственный вход, что бы вы здесь ни выбрали.";
 "When you rewind to a message" = "Когда вы отматываете назад к сообщению";
 "\"Hello, \\(name)!\"" = "\"Привет, \\(name)!\"";
 "#%lld" = "#%1$lld";
