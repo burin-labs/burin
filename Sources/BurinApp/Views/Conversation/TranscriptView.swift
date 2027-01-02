@@ -3,9 +3,8 @@
 //  BurinApp
 //
 //  Shared transcript scaffolding for Agent mode and the IDE pair-programming
-//  chat panel. Each pane draws the blocks; the
-//  transcript timeline, tool-call grouping, trace/progress placement, and
-//  auto-scroll behavior live here.
+//  chat panel. Each pane draws the blocks; the transcript timeline, tool-call
+//  grouping, trace/progress placement, and auto-scroll behavior live here.
 //
 
 import BurinCore
@@ -189,7 +188,10 @@ struct TranscriptView<Content: View>: View {
             ))
         }
 
-        if isProcessing {
+        // While a question is open it is the person's turn, and nothing runs.
+        let newest = entries.last { $0.kind == .userMessage || $0.kind == .plannerQuestion }
+        let isAsking = newest?.kind == .plannerQuestion && newest?.toolResult == nil
+        if isProcessing, !isAsking {
             let anchorTime = items.last?.timestamp ?? Date()
             items.append(TranscriptDisplayItem(
                 id: "progress",

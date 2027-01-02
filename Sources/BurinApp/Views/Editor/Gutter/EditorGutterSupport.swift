@@ -26,6 +26,5 @@ final class GutterData: ObservableObject {
     var gitLineStatus: [Int: GitLineStatus] = [:]
     var foldableLines: Set<Int> = []
     var foldedLines: Set<Int> = []
-    var testLines: [Int: TestItem] = [:]
     var diffHighlightLines: [Int: DiffLineHighlight] = [:]
 }

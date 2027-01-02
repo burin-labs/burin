@@ -53,15 +53,7 @@ extension HarnHostServer {
         }
 
         let library = TemplateLibrary(projectRoot: environment.projectRoot)
-        let discovery = TemplateDiscovery(
-            projectRoot: environment.projectRoot,
-            provider: environment.provider
-        )
-        await discovery.discover(
-            scanResult: scanResult,
-            library: library,
-            mode: environment.provider == nil ? .deterministicOnly : .full
-        )
+        TemplateDiscovery(projectRoot: environment.projectRoot).discover(scanResult: scanResult, library: library)
         try? library.save()
         return .int(library.manifest.templates.count)
     }

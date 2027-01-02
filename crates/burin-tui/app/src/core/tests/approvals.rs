@@ -1263,8 +1263,8 @@ fn a_reply_stops_when_another_window_takes_trust_away() {
     assert!(format!("{sent:?}").contains("session/cancel"), "{sent:?}");
     assert!(!app.turn_in_flight());
     assert!(app.restart_harn_requested);
-    app.tell_reply_stopped_for_lost_trust();
-    app.tell_reply_stopped_for_lost_trust();
+    app.tell_why_reply_was_stopped();
+    app.tell_why_reply_was_stopped();
     assert!(!app.check_workspace_trust(&transport));
     let why = "Burin stopped this reply because the folder is no longer trusted.";
     assert_eq!(app.notice_text(), Some(why));

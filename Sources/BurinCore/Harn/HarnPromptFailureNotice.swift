@@ -111,13 +111,25 @@ public enum HarnPromptFailureNotice {
             // `reason` names the limit; the event only adds its numbers, and
             // only if it is about that limit.
             let stop = budgetStop.flatMap { [$0.limit, $0.budgetKind].contains(outcome.reason) ? $0 : nil }
+            let remedies: [TurnRemedy] = switch TurnStopNotices.budgetCeilingKinds[outcome.reason] {
+            case "spend": [.spendingLimit]
+            // The provider failed several times in a row; that is no limit of the run.
+            case nil: outcome.reason == "circuit_breaker" ? [.otherModel] : []
+            default: [.otherModel]
+            }
             return HarnTurnFailure(
-                message: TurnStopNotices.budgetCeilingSentence(kind: outcome.reason, stop: stop),
-                remedy: TurnStopNotices.budgetCeilingKinds[outcome.reason] == "spend" ? .spendingLimit : nil
+                message: TurnStopNotices.budgetCeilingSentence(kind: outcome.reason, stop: stop), remedies: remedies
             )
         }
-        return HarnTurnFailure(message: message(forKnownOutcome: outcome))
+        return HarnTurnFailure(
+            message: message(forKnownOutcome: outcome),
+            remedies: endsAnotherModelMayAvoid.contains(outcome.kind) ? [.otherModel] : []
+        )
     }
+
+    private static let endsAnotherModelMayAvoid: Set<HarnAgentTerminalKind> = [
+        .policyNoProgress, .policyThrash, .completionUnverified, .providerError
+    ]
 
     private static func message(forKnownOutcome outcome: HarnAgentTerminalOutcome) -> String {
         switch outcome.kind {
@@ -186,7 +198,10 @@ public enum HarnPromptFailureNotice {
         let notice = reason == .networkError
             ? TurnStopNotices.connectionFailure
             : TurnStopNotices.notice(for: terminalClass, sourceMessage: sourceMessage)
-        return presented(notice, route: routeLabel(provider: provider, model: model))
+        let failure = presented(notice, route: routeLabel(provider: provider, model: model))
+        // The sentence names no model, but one with a larger window helps.
+        return terminalClass == .contextOverflow
+            ? HarnTurnFailure(message: failure.message, remedies: [.otherModel]) : failure
     }
 
     private static func capturedProviderNotice(
@@ -202,7 +217,7 @@ public enum HarnPromptFailureNotice {
         return HarnTurnFailure(message: """
             The model provider could not finish this task. Check the provider \
             connection or switch models, then retry.
-            """)
+            """, remedies: [.otherModel])
     }
 
     private static func routeLabel(provider: String?, model: String?) -> String? {
@@ -214,24 +229,28 @@ public enum HarnPromptFailureNotice {
 
     private static func presented(_ notice: TurnStopNotice, route: String?) -> HarnTurnFailure {
         let message = notice.showRoute ? route.map { "\(notice.transcript) (\($0))" } : nil
-        return HarnTurnFailure(message: message ?? notice.transcript, remedy: notice.opensKeySettings ? .providerKeys : nil)
+        return HarnTurnFailure(
+            message: message ?? notice.transcript,
+            remedies: (notice.opensKeySettings ? [.providerKeys] : []) + (notice.offersModels ? [.otherModel] : [])
+        )
     }
 }
 
-/// The setting that removes what ended a turn.
-public enum TurnRemedySetting: Sendable, Equatable {
+/// What a person can do about what ended a turn.
+public enum TurnRemedy: Sendable, Equatable {
     case providerKeys
     case spendingLimit
+    case otherModel
 }
 
-/// How a failed turn reads, and the setting that fixes it, so a surface can
-/// offer that step as a control.
+/// How a failed turn reads, and what helps, so a surface can offer those steps
+/// as controls.
 public struct HarnTurnFailure: Sendable, Equatable {
     public let message: String
-    public let remedy: TurnRemedySetting?
+    public let remedies: [TurnRemedy]
 
-    public init(message: String, remedy: TurnRemedySetting? = nil) {
+    public init(message: String, remedies: [TurnRemedy] = []) {
         self.message = message
-        self.remedy = remedy
+        self.remedies = remedies
     }
 }

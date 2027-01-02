@@ -1,4 +1,5 @@
 import XCTest
+import AcceptanceSupport
 @testable import BurinApp
 @testable import BurinCore
 
@@ -72,6 +73,29 @@ final class AgentValidationTests: XCTestCase {
         let manager = ConversationManager()
         // Should not crash with empty tree
         manager.finalizeAgentRun()
+    }
+
+    /// Reads what the naming run would be given. Nothing is started.
+    func testTheFinishedTurnsModelNamesTheChatAfterThePickerMoves() async throws {
+        let registry = ModelRegistry.shared
+        await NotebookProbe.preserveModelSelection(in: self)
+        let manager = ConversationManager()
+        manager.projectRoot = try makeTemporaryDirectory(prefix: "chat-name").path
+        manager.savedChatID = UUID()
+        manager.tree.append(entry: ChatEntry(kind: .userMessage, text: "Explain the parser"), parentId: nil)
+        var inputs: [[String: HarnValue]?] = []
+        manager.requestChatName = { inputs.append($0.pipelineInput); return nil }
+
+        XCTAssertTrue(registry.selectProvider(.openai))
+        await registry.waitForSelection()
+        XCTAssertEqual(registry.selectedModel.provider, .openai)
+        manager.finalizeAgentRun(ranOn: SessionTitleService.SessionRoute(provider: "mlx", model: "chat-model"))
+
+        await TestWait.until("the request for a name") { !inputs.isEmpty }
+        XCTAssertEqual(inputs.count, 1)
+        let input = try XCTUnwrap(inputs.first ?? nil)
+        XCTAssertEqual(input["session_provider"], .string("mlx"))
+        XCTAssertEqual(input["session_model"], .string("chat-model"))
     }
 
     func testFinalizeAgentRunWithOnlyUserMessage() {

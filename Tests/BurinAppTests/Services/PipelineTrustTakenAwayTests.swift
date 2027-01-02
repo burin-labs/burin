@@ -1,3 +1,4 @@
+import AcceptanceSupport
 @testable import BurinCore
 import XCTest
 @testable import BurinApp
@@ -48,7 +49,7 @@ final class PipelineTrustTakenAwayTests: XCTestCase {
         if method == "session/prompt":
             note("pipeline.txt", sys.argv[-1])
             program = subprocess.Popen(
-                ["/bin/sh", "-c", "trap '' TERM HUP INT; while :; do sleep 0.05; done"],
+                ["/bin/sh", "-c", "trap '' TERM HUP INT; while \(StandInProgram.testIsRunning); do sleep 0.05; done"],
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, start_new_session=True)
             threading.Thread(target=program.wait, daemon=True).start()
             note("programs.txt", os.getpid())
@@ -133,7 +134,9 @@ final class PipelineTrustTakenAwayTests: XCTestCase {
         let documents = OpenDocuments(), split = EditorSplitState()
         let document = try documents.open(url.path)
         defer { documents.closeAll() }
-        let service = InlineEditService(documents: documents, split: split)
+        let service = InlineEditService(documents: documents, split: split) {
+            try await InlineEditService.askModel($0, filePath: $1, openProject: self.project.path)
+        }
         service.request(
             .init(instruction: "Remove it", code: "text", range: NSRange(location: 0, length: 4)),
             in: split.focusedPane, of: document

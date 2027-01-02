@@ -178,7 +178,7 @@ fn malformed_privacy_settings_cannot_be_cycled_into_consent() {
 }
 
 #[test]
-fn privacy_edit_withdraws_queued_and_parked_work_before_late_checkpoint_result() {
+fn privacy_edit_hands_back_queued_and_parked_work_before_late_checkpoint_result() {
     let root = crate::core::tests::canonical_tempdir().unwrap();
     let guard = EnvGuard::new(&["BURIN_HOME"]);
     guard.set("BURIN_HOME", root.path());
@@ -191,18 +191,25 @@ fn privacy_edit_withdraws_queued_and_parked_work_before_late_checkpoint_result()
         blocks: vec![json!({"type":"text", "text":"queued before consent changed"})],
         target_session_id: Some("privacy-session".into()),
         echoed_message_id: "queued-before-consent".into(),
+        mode: Default::default(),
     });
     app.pending_checkpoint_submission = Some(crate::core::PendingCheckpointSubmission {
         text: "parked before consent changed".into(),
         blocks: vec![json!({"type":"text", "text":"parked before consent changed"})],
-        typed_prompt: "parked before consent changed".into(),
         echoed_message_id: "parked-message".into(),
+        mode: Default::default(),
         ticket: 41,
     });
     app.open_overlay(Overlay::Settings);
     apply_action(&mut app, &transport, Action::SettingsAdjust(1)).unwrap();
     assert!(app.queued_prompts.is_empty());
     assert!(app.pending_checkpoint_submission.is_none());
+    for text in [
+        "queued before consent changed",
+        "parked before consent changed",
+    ] {
+        assert!(app.composer.text().contains(text), "{text} is not lost");
+    }
     super::super::actions::deliver_pending_checkpoint_submission(
         &mut app,
         &transport,

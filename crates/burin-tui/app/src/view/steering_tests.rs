@@ -28,6 +28,7 @@ fn accepted_steering_replaces_queued_status_on_the_same_terminal() {
             message_id: pending.message_id,
             delivery: burin_tui_protocol::PromptDelivery::Steer,
             text: "use auth_v2.go instead".to_string(),
+            mode: Default::default(),
             status: PendingSteeringStatus::Queued,
             turn_ended: false,
         });

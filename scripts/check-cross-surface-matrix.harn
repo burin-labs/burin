@@ -22,7 +22,7 @@ const STATUSES = ["supported", "partial", "non_goal", "planned"]
 
 const SURFACE_IDS = ["ide", "tui"]
 
-const OPENCODE_AUDIT_SURFACE_IDS = ["ide", "tui", "headless", "web", "extension", "cloud"]
+const OPENCODE_AUDIT_SURFACE_IDS = ["ide", "tui", "headless", "extension", "cloud"]
 
 const ISSUE_REF_PATTERN = "^([a-z0-9-]+)\\/([a-z0-9-]+)#(\\d+)$"
 
@@ -32,7 +32,7 @@ const DELETED_NODE_TUI_REFERENCE_PATTERN =
 // Bare .ts/.tsx filenames (no path prefix) in TUI/headless cells are rotted
 // references to deleted Node TUI modules (e.g. `screen-reader-app.tsx`,
 // `merge-captain.ts`). Path-qualified TypeScript references such as
-// `editor-extension/src/client.ts` are preceded by `/` and do not match.
+// `editor-extension/src/app.ts` are preceded by `/` and do not match.
 const BARE_NODE_TUI_FILENAME_PATTERN = "(^|[\\s(\"'`])[A-Za-z0-9._-]+\\.tsx?\\b"
 
 const TUI_HEADLESS_SEAM_PATTERN = "\\bburin\\s+headless\\s+([a-z][a-z0-9_-]*)"

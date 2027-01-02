@@ -171,9 +171,18 @@ fn enter_on_a_folder_unchecks_it_and_yes_saves_only_the_checked_ones() {
     assert_eq!(app.approval.as_ref().unwrap().state.selected(), 1);
     assert!(fx.consented().is_empty(), "toggling saves nothing");
 
+    let typed = vec![serde_json::json!({"type": "text", "text": "typed early"})];
+    app.enqueue_prompt(
+        "typed early",
+        typed,
+        None,
+        Default::default(),
+        crate::core::app::queued_prompts::PromptQueueOrigin::New,
+    );
     select(&mut app, &transport, 2);
     apply_action(&mut app, &transport, Action::ModalConfirm).unwrap();
     assert!(app.approval.is_none());
+    assert_eq!(app.composer.text(), "typed early", "handed back, not lost");
     assert_eq!(fx.consented(), vec![fx.home.join("projects/app")]);
     assert!(
         app.restart_harn_requested,

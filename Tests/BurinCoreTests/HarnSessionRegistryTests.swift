@@ -101,6 +101,23 @@ final class HarnSessionRegistryTests: XCTestCase {
         }
     }
 
+    func testChatsCutOffWhenBurinEndedComeBackAsStopped() async {
+        await withRegistry { registry in
+            let states: [HarnSessionState] = [.starting, .running, .paused, .finished, .failed]
+            let entries = states.map { HarnSessionEntry(kind: .agentLoop, label: $0.rawValue, projectRoot: "/p", state: $0) }
+            let lastSaved = Date(timeIntervalSince1970: 1_700_000_100)
+            registry.rehydrate(from: .init(updatedAt: lastSaved, records: entries.map { $0.toPersistentRecord() }))
+            XCTAssertEqual(registry.entries.map(\.state), [.stopped, .stopped, .stopped, .finished, .failed])
+            XCTAssertEqual(registry.entries.map(\.endedAt), [lastSaved, lastSaved, lastSaved, nil, nil])
+
+            // Work of this launch is not touched.
+            registry.updateState(id: entries[0].id, state: .running)
+            registry.rehydrate(from: .init(updatedAt: lastSaved, records: [entries[0].toPersistentRecord()]))
+            XCTAssertEqual(registry.entries.count, 5)
+            XCTAssertEqual(registry.entry(id: entries[0].id)?.state, .running)
+        }
+    }
+
     func testConcurrentSessions() async {
         await withRegistry { registry in
             let a = HarnSessionEntry(kind: .agentLoop, label: "a", projectRoot: "/p")
@@ -159,13 +176,25 @@ final class HarnSessionRegistryTests: XCTestCase {
         }
     }
 
-    func testTerminateAll() async {
+    /// On quit. A chat still at work, in whichever window, did not finish. One
+    /// that had already ended keeps its state and its time.
+    func testTerminateAllStopsOnlyChatsStillAtWork() async {
         await withRegistry { registry in
-            let entry = HarnSessionEntry(kind: .agentLoop, label: "e", projectRoot: "/p")
-            registry.register(entry)
-            registry.updateState(id: entry.id, state: .running)
+            let states: [HarnSessionState] = [.starting, .running, .paused, .finished, .stopped, .failed]
+            let entries = states.map { state in
+                let entry = HarnSessionEntry(kind: .agentLoop, label: "\(state)", projectRoot: "/\(state)")
+                registry.register(entry)
+                registry.updateState(id: entry.id, state: state, failureReason: state == .failed ? "no" : nil)
+                return entry.id
+            }
+            let before = entries.map { registry.entry(id: $0)?.endedAt }
             registry.terminateAll()
-            XCTAssertEqual(registry.entry(id: entry.id)?.state, .finished)
+            XCTAssertEqual(
+                entries.map { registry.entry(id: $0)?.state },
+                [.stopped, .stopped, .stopped, .finished, .stopped, .failed]
+            )
+            XCTAssertEqual(entries[3...].map { registry.entry(id: $0)?.endedAt }, Array(before[3...]))
+            XCTAssertEqual(registry.entry(id: entries[5])?.failureReason, "no")
             XCTAssertEqual(registry.liveCount, 0)
         }
     }

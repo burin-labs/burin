@@ -75,6 +75,8 @@ final class ReviewBotConfigTests: XCTestCase {
         max_rounds = 2
         """.write(to: burinDir.appendingPathComponent("review-bot.toml"), atomically: true, encoding: .utf8)
 
+        XCTAssertEqual(ReviewBotConfigLoader.load(projectRoot: tempProject.path), .default)
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: tempProject.path)
         let config = ReviewBotConfigLoader.load(projectRoot: tempProject.path)
         XCTAssertTrue(config.enabled)
         XCTAssertFalse(config.gateOnBlocking)

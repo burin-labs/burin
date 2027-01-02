@@ -213,7 +213,7 @@ final class ChatHistoryReloadTests: XCTestCase {
     private func checkUnreadMessages(thenSends next: String?) async throws {
         try await open()
         try await chat("Say hello")
-        try await relaunch { _ in throw LocalAgentServerError.transport("no server") }
+        try await relaunch { _ in throw ProjectSessionError.transport("no server") }
         let chat = try XCTUnwrap(history.activeConversationId)
         try await waitUntil("the read to fail") { self.history.unreadChats[chat] == .failed }
         try await waitUntil("the pane to say so") {
@@ -270,7 +270,7 @@ final class ChatHistoryReloadTests: XCTestCase {
 
     /// Everything a new process starts without: the server and the list.
     private func relaunch(
-        server: @escaping @MainActor (String) async throws -> LocalAgentServerClient = CompanionWorkspaces.canonicalClient
+        server: @escaping @MainActor (String) async throws -> ProjectSessionClient = CompanionWorkspaces.canonicalClient
     ) async throws {
         await ProjectSessionServer.shared.stopAll()
         close()
@@ -651,7 +651,7 @@ extension ChatHistoryReloadTests {
             try await send("Say hello", in: manager)
             let side = panel(for: manager).makeBlankPane(index: 2).conversation
             try await send("Side question", in: side)
-            _ = try await CompanionWorkspaces.canonicalClient(projectRoot: shared.path).listSessions(limit: 1)
+            try await CompanionWorkspaces.canonicalClient(projectRoot: shared.path).openStore()
             try JSONEncoder().encode([manager.representedSessionID, side.representedSessionID]).write(to: record)
             // Each test process has its own settings, so these are carried over by hand.
             let settings = UserDefaults.standard.dictionary(forKey: "burin_lastOpenChatSessions") as? [String: String]

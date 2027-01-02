@@ -59,6 +59,26 @@ final class HarnCompletionReceiptVerdictTests: XCTestCase {
         XCTAssertFalse(HarnNaturalTurnEnd.finishedWork(denied))
     }
 
+    /// A run that gave up on a red check used to end as if nothing had checked it.
+    func testARunThatEndsOnARedCheckSaysSo() throws {
+        let terminal = HarnAgentTerminalOutcome(kind: .completionUnverified, reason: "veto_budget_exhausted", owner: .policy)
+        var receipt: [String: ACPValue] = [
+            "stop_decision": .object(["accepted": .bool(false)]),
+            "gate_passed": .bool(false),
+            "failed_check": .string("npm test"),
+            "product_session": .object(["any_verification_ran": .bool(true), "saw_write": .bool(true)])
+        ]
+        XCTAssertEqual(
+            HarnNaturalTurnEnd(terminal: terminal, receipt: try XCTUnwrap(HarnCompletionReceiptVerdict(receipt: receipt))),
+            .unverified(HarnNaturalTurnEnd.checksFailedMessage)
+        )
+        receipt["failed_check"] = .string("")
+        XCTAssertEqual(
+            HarnNaturalTurnEnd(terminal: terminal, receipt: try XCTUnwrap(HarnCompletionReceiptVerdict(receipt: receipt))),
+            .unchecked
+        )
+    }
+
     /// Negative control: a turn the gate never decided keeps today's completion.
     func testATurnWithNoReceiptStaysCompleted() {
         XCTAssertEqual(HarnNaturalTurnEnd(receipt: nil), .completed)

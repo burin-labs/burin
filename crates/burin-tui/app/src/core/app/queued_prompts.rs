@@ -14,6 +14,7 @@
 
 use anyhow::Result;
 use burin_tui_engine::AcpClientTransport;
+use burin_tui_util::privacy_profile;
 use serde_json::Value;
 
 use super::App;
@@ -26,6 +27,8 @@ pub struct QueuedPrompt {
     /// None while startup or a clear has not selected a conversation yet.
     pub target_session_id: Option<String>,
     pub echoed_message_id: String,
+    /// The mode shown when it was sent.
+    pub mode: burin_tui_state::AgentMode,
 }
 
 pub(super) enum PromptQueueOrigin {
@@ -55,8 +58,23 @@ impl App {
                 return id.to_owned();
             }
         }
-        self.timeline
-            .append_message(burin_tui_state::MessageRole::User, text)
+        let typed = self
+            .command_line
+            .clone()
+            .or_else(|| self.typed_for.remove(existing?));
+        if self.queued_prompts.is_empty()
+            && self.prompt_deliveries.is_empty()
+            && self.stopped_messages.is_empty()
+        {
+            self.typed_for.clear();
+        }
+        let id = self
+            .timeline
+            .append_message(burin_tui_state::MessageRole::User, text);
+        if let Some(typed) = typed {
+            self.typed_for.insert(id.clone(), typed);
+        }
+        id
     }
 
     pub(super) fn enqueue_prompt(
@@ -64,6 +82,7 @@ impl App {
         text: &str,
         blocks: Vec<Value>,
         existing: Option<String>,
+        mode: burin_tui_state::AgentMode,
         origin: PromptQueueOrigin,
     ) {
         let queued = QueuedPrompt {
@@ -71,11 +90,34 @@ impl App {
             blocks,
             target_session_id: self.queued_prompt_target(),
             echoed_message_id: self.ensure_prompt_echo(text, existing.as_deref()),
+            mode,
         };
         match origin {
             PromptQueueOrigin::New => self.queued_prompts.push(queued),
             PromptQueueOrigin::Retry => self.queued_prompts.insert(0, queued),
         }
+    }
+
+    /// Whether a message has to wait because the saved privacy limit is not the
+    /// one the engine started with. Asked before every message, so none depends
+    /// on [`App::check_workspace_trust`] having looked yet.
+    pub(super) fn privacy_holds_message(&mut self, transport: &dyn AcpClientTransport) -> bool {
+        let Some(started) = &self.engine_privacy else {
+            return false;
+        };
+        let saved = match privacy_profile::load() {
+            Ok(saved) => saved.unwrap_or_default(),
+            Err(error) => {
+                self.set_ui_notice_sticky(Some(error.to_string()));
+                return true;
+            }
+        };
+        // A reply that runs under the tighter limit may finish.
+        let holds = saved.is_tighter_than(started) || (saved != *started && !self.is_turn_active());
+        if holds {
+            self.follow_saved_privacy(transport);
+        }
+        holds
     }
 
     /// Send the oldest prompt for the active conversation after its turn ends.
@@ -122,12 +164,59 @@ impl App {
         Ok(true)
     }
 
+    /// Send a message nobody typed, so that no stop puts it in the message box.
+    pub(crate) fn send_as_burin<T>(&mut self, send: impl FnOnce(&mut Self) -> T) -> T {
+        let command = self.command_line.replace(String::new());
+        let sent = send(self);
+        self.command_line = command;
+        sent
+    }
+
+    /// Hand back everything not yet sent, for a stop or an engine restart: the
+    /// put-off command, the message waiting for its checkpoint, and the queued
+    /// ones. Each goes in front of the message box, so the newest goes first.
+    /// Returns whether one waited for its checkpoint, and what to say about
+    /// messages that could not be handed back.
+    pub(crate) fn hand_back_unsent(&mut self) -> (bool, String) {
+        self.put_back_deferred_conversation_command();
+        let parked = crate::core::actions::cancel_pending_checkpoint_submission(self);
+        self.put_back_queued_prompts();
+        let dropped = self.discard_queued_prompts();
+        let notice = Self::discarded_queued_prompts_notice(dropped);
+        (parked, notice.unwrap_or_default())
+    }
+
+    /// Put this conversation's messages back in the message box, oldest first.
+    /// Those for another conversation, or from Burin itself, stay here.
+    pub(crate) fn put_back_queued_prompts(&mut self) {
+        let next = self.queued_prompt_target();
+        let (here, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.queued_prompts)
+            .into_iter()
+            .partition(|prompt| {
+                let target = &prompt.target_session_id;
+                (target.is_none() || *target == next || *target == self.session_id)
+                    && self
+                        .typed_for
+                        .get(&prompt.echoed_message_id)
+                        .is_none_or(|typed| !typed.is_empty())
+            });
+        self.queued_prompts = rest;
+        for prompt in here.iter().rev() {
+            self.timeline.retract_message(&prompt.echoed_message_id);
+            crate::core::actions::put_back_in_composer(
+                self,
+                Some(&prompt.echoed_message_id),
+                &prompt.blocks,
+            );
+        }
+    }
+
     /// Discard everything still held here, naming how much was dropped.
     ///
     /// A cancel is the user withdrawing the work in flight, and silently
     /// running whatever they had lined up behind it would be the opposite of
-    /// stopping. Messages Harn holds are withdrawn by
-    /// [`App::withdraw_pending_deliveries`].
+    /// stopping. A stop first takes back this conversation's messages with
+    /// [`App::put_back_queued_prompts`].
     pub fn discard_queued_prompts(&mut self) -> usize {
         let dropped = self.queued_prompts.len();
         self.queued_prompts.clear();

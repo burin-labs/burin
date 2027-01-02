@@ -47,8 +47,6 @@ struct BreadcrumbsView: View {
                 result.append(BreadcrumbSegment(
                     kind: .folder,
                     label: folder,
-                    icon: "folder",
-                    iconColor: BurinColors.textMuted,
                     fullPath: currentPath
                 ))
             }
@@ -59,66 +57,82 @@ struct BreadcrumbsView: View {
             result.append(BreadcrumbSegment(
                 kind: .file,
                 label: fileName,
-                icon: iconForFile(fileName),
-                iconColor: colorForFile(fileName),
+                icon: Self.iconForFile(fileName),
+                iconColor: Self.colorForFile(fileName),
                 fullPath: filePath
-            ))
-        }
-
-        // Code scope (function, class, struct)
-        if let scope = currentScope, !scope.isEmpty {
-            result.append(BreadcrumbSegment(
-                kind: .scope,
-                label: scope,
-                icon: "chevron.left.forwardslash.chevron.right",
-                iconColor: BurinColors.reasoning
             ))
         }
 
         return result
     }
 
+    /// The file's name stays readable: its folders become one shortened part, and then go.
     var body: some View {
-        HStack(spacing: 0) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
-                    ForEach(Array(segments.enumerated()), id: \.element.id) { index, segment in
-                        if index > 0 {
-                            Text("\u{203A}")
-                                .font(.burin(BurinFontSize.body, weight: .regular))
-                                .foregroundColor(BurinColors.textDimmed)
-                                .padding(.horizontal, 6)
-                        }
-
-                        BreadcrumbSegmentView(
-                            segment: segment,
-                            isLast: index == segments.count - 1,
-                            isDropdownActive: activeDropdownSegmentID == segment.id,
-                            onTap: {
-                                onSegmentTap?(segment)
-                            },
-                            onToggleDropdown: {
-                                if activeDropdownSegmentID == segment.id {
-                                    activeDropdownSegmentID = nil
-                                } else {
-                                    activeDropdownSegmentID = segment.id
-                                }
-                            },
-                            siblingProvider: { siblingEntries(for: segment) },
-                            onSiblingSelected: { path in
-                                activeDropdownSegmentID = nil
-                                onSiblingSelected?(path)
-                            }
-                        )
-                    }
-                }
-                .padding(.horizontal, 10)
-            }
-            .horizontalStripScroll()
-            Spacer(minLength: 0)
+        let path = segments
+        let parents = path.filter { $0.kind != .file }
+        var parent = parents[parents.count - 1]
+        parent.label = parents.map(\.label).joined(separator: "/")
+        parent.isShortened = true
+        return ViewThatFits(in: .horizontal) {
+            row(path)
+            row([parent] + path.dropFirst(parents.count))
+            row(path.filter { $0.kind == .file })
         }
-        .frame(height: 24)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(height: BurinZoom.shared.size(24))
         .background(BurinColors.surfaceChrome)
+    }
+
+    private func row(_ path: [BreadcrumbSegment]) -> some View {
+        HStack(spacing: 0) {
+            HStack(spacing: BurinSpacing.xs) {
+                ForEach(Array(path.enumerated()), id: \.element.id) { index, segment in
+                    if index > 0 { separator }
+                    part(segment).layoutPriority(segment.kind == .file ? 1 : 0)
+                }
+            }
+            .layoutPriority(1)
+
+            // The function gets the room that is left and counts for nothing
+            // above, so moving the caret never changes the path.
+            if let currentScope, !currentScope.isEmpty {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: BurinSpacing.xs) {
+                        separator
+                        part(BreadcrumbSegment(
+                            kind: .scope, label: currentScope, isShortened: true
+                        ))
+                    }
+                    .padding(.leading, BurinSpacing.xs)
+                    Color.clear.frame(width: 0, height: 0)
+                }
+                .frame(minWidth: 0, idealWidth: 0, maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(.horizontal, BurinZoom.shared.size(10))
+    }
+
+    private var separator: some View {
+        Text("\u{203A}")
+            .font(.burin(BurinFontSize.body, weight: .regular))
+            .foregroundColor(BurinColors.textDimmed)
+            .padding(.horizontal, BurinSpacing.xsm)
+    }
+
+    private func part(_ segment: BreadcrumbSegment) -> some View {
+        BreadcrumbSegmentView(
+            segment: segment,
+            isDropdownActive: activeDropdownSegmentID == segment.id,
+            onTap: { onSegmentTap?(segment) },
+            onToggleDropdown: {
+                activeDropdownSegmentID = activeDropdownSegmentID == segment.id ? nil : segment.id
+            },
+            siblingProvider: { siblingEntries(for: segment) },
+            onSiblingSelected: { path in
+                activeDropdownSegmentID = nil
+                onSiblingSelected?(path)
+            }
+        )
     }
 
     // MARK: - Sibling directory entries
@@ -181,12 +195,12 @@ struct BreadcrumbsView: View {
         "bash": "terminal", "gitignore": "eye.slash"
     ]
 
-    private func iconForFile(_ name: String) -> String {
+    fileprivate static func iconForFile(_ name: String) -> String {
         let ext = (name as NSString).pathExtension.lowercased()
-        return Self.fileExtIcons[ext] ?? "doc"
+        return fileExtIcons[ext] ?? "doc"
     }
 
-    private func colorForFile(_ name: String) -> Color {
+    fileprivate static func colorForFile(_ name: String) -> Color {
         LanguageRegistry.shared.iconColor(forFileName: name)
     }
 }
@@ -201,11 +215,13 @@ struct BreadcrumbSegment: Identifiable {
         return "\(kind.idPrefix):\(label)"
     }
     let kind: Kind
-    let label: String
-    let icon: String
-    let iconColor: Color
+    var label: String
+    var icon = ""
+    var iconColor = Color.clear
     /// Full path to the folder/file this segment represents
     var fullPath: String?
+    /// As wide as there is room for, but left out below about ten characters.
+    var isShortened = false
 
     enum Kind {
         case project
@@ -238,7 +254,6 @@ struct SiblingEntry: Identifiable {
 
 private struct BreadcrumbSegmentView: View {
     let segment: BreadcrumbSegment
-    let isLast: Bool
     var isDropdownActive: Bool = false
     var onTap: (() -> Void)?
     var onToggleDropdown: (() -> Void)?
@@ -270,7 +285,7 @@ private struct BreadcrumbSegmentView: View {
                 onToggleDropdown?()
             }
         }, label: {
-            HStack(spacing: 3) {
+            HStack(spacing: BurinSpacing.xs) {
                 if (segment.kind == .file && documentPath == nil) || segment.kind == .project {
                     Image(systemName: segment.icon)
                         .font(.burin(BurinFontSize.caption))
@@ -280,13 +295,13 @@ private struct BreadcrumbSegmentView: View {
                 Text(segment.label)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                    .frame(maxWidth: 160)
+                    .frame(idealWidth: segment.isShortened ? BurinZoom.shared.size(70) : nil)
 
                 if segment.kind != .scope {
                     Image(systemName: "chevron.down")
-                        .font(.system(size: 7, weight: .semibold))
+                        .font(.burin(7, weight: .semibold))
                         .foregroundColor(BurinColors.textDimmed)
-                        .padding(.leading, 2)
+                        .padding(.leading, BurinSpacing.xxs)
                 }
             }
             .font(.burin(BurinFontSize.body))
@@ -299,6 +314,7 @@ private struct BreadcrumbSegmentView: View {
             )
         })
         .buttonStyle(.plain)
+        .help(segment.fullPath ?? segment.label)
         .accessibilityLabel(L10n.BreadcrumbsExt.segment(segment.label))
         .accessibilityHint(segment.kind == .scope ? L10n.BreadcrumbsExt.scopeHint : L10n.BreadcrumbsExt.siblingHint)
         .onHover { hovering in
@@ -341,7 +357,7 @@ struct DocumentIcon: View {
     var body: some View {
         Image(nsImage: NSWorkspace.shared.icon(forFile: path))
             .resizable()
-            .frame(width: 16, height: 16)
+            .frame(width: BurinZoom.shared.size(16), height: BurinZoom.shared.size(16))
             .onDrag { NSItemProvider(object: url as NSURL) }
             .contextMenu {
                 Button(L10n.FileTree.revealInFinder) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
@@ -379,11 +395,11 @@ private struct SiblingListView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(filtered) { entry in
                                                 Button(action: { onSelect(entry.path) }, label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: entry.isDirectory ? "folder" : fileIcon(entry.name))
+                            HStack(spacing: BurinSpacing.xsm) {
+                                Image(systemName: entry.isDirectory ? "folder" : BreadcrumbsView.iconForFile(entry.name))
                                     .font(.burin(BurinFontSize.label))
-                                    .foregroundColor(entry.isDirectory ? BurinColors.accent : fileColor(entry.name))
-                                    .frame(width: 14)
+                                    .foregroundColor(entry.isDirectory ? BurinColors.accent : BreadcrumbsView.colorForFile(entry.name))
+                                    .frame(width: BurinControlTokens.iconMinimumSide)
                                 Text(entry.name)
                                     .font(.burin(BurinFontSize.body))
                                     .foregroundColor(entry.isCurrent ? BurinColors.accent : .primary)
@@ -407,26 +423,9 @@ private struct SiblingListView: View {
                     }
                 }
             }
-            .frame(maxHeight: 300)
+            .frame(maxHeight: BurinZoom.shared.size(300))
         }
-        .frame(width: 220)
-    }
-
-    private func fileIcon(_ name: String) -> String {
-        let ext = (name as NSString).pathExtension.lowercased()
-        switch ext {
-        case "swift": return "swift"
-        case "ts", "tsx": return "t.square"
-        case "js", "jsx": return "j.square"
-        case "json": return "curlybraces"
-        case "md", "txt": return "doc.text"
-        case "py": return "p.square"
-        default: return "doc"
-        }
-    }
-
-    private func fileColor(_ name: String) -> Color {
-        LanguageRegistry.shared.iconColor(forFileName: name)
+        .frame(width: BurinZoom.shared.size(220))
     }
 }
 
@@ -447,6 +446,5 @@ struct BreadcrumbsView_Previews: PreviewProvider {
                 projectRoot: "/Users/dev/projects/burin-code"
             )
         }
-        .frame(width: 600)
     }
 }

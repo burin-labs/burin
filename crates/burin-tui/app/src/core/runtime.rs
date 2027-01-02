@@ -657,25 +657,11 @@ where
                 transport.respond_to_host(id.clone(), burin_tui_engine::HostResponse::Ok(reply))?;
                 return Ok(RenderRequest::None);
             }
-            // Session-scoped allowlist (burin#1460): if the user already chose
-            // "always allow this session" for this tool, auto-approve without
-            // re-prompting — reply on the wire with the canonical `selected`
-            // grant and keep the turn running, no modal, no re-render needed.
-            if app.is_tool_session_allowed(&request.tool_name) {
-                // The same row-authorisation owner the modal path uses. A
-                // standing rule is still an authorisation, and the person
-                // reading the transcript has no other way to see one.
-                app.timeline.authorize_tool_call(
-                    &fields.tool_call_id,
-                    burin_tui_state::ToolAuthorization::StandingRule,
-                );
-                let reply = burin_tui_render::permission_grant_response(&request)
-                    .unwrap_or_else(burin_tui_protocol::permission_cancelled_outcome);
-                transport.respond_to_host(id.clone(), burin_tui_engine::HostResponse::Ok(reply))?;
-                return Ok(RenderRequest::None);
-            }
-            let trust_prompt = match evaluate_session_approval(app, params, &request) {
+            let trust_prompt = match decide_permission(app, params, &request) {
                 SessionApprovalDecision::Approve => {
+                    // The same row-authorisation owner the modal path uses. A
+                    // standing rule is still an authorisation, and the person
+                    // reading the transcript has no other way to see one.
                     app.timeline.authorize_tool_call(
                         &fields.tool_call_id,
                         burin_tui_state::ToolAuthorization::StandingRule,
@@ -762,6 +748,14 @@ where
                     app.open_question(id.clone(), params.get("args").unwrap_or(&Value::Null));
                 }
                 return Ok(RenderRequest::Immediate);
+            }
+            if call_name == "permission.shows_card" {
+                let shows = permission_shows_card(app, params.get("args").unwrap_or(&Value::Null));
+                transport.respond_to_host(
+                    id.clone(),
+                    burin_tui_engine::HostResponse::Ok(json!(shows)),
+                )?;
+                return Ok(RenderRequest::None);
             }
             if call_name == "permission.request" {
                 let args = params.get("args").cloned().unwrap_or(Value::Null);
@@ -1141,6 +1135,37 @@ fn matched_untrusted_workspace(
             && rule.source.as_deref()
                 == Some(burin_tui_permissions::permission_policy::UNTRUSTED_WORKSPACE_RULE_SOURCE)
     })
+}
+
+/// Who answers a tool call's permission request: what the person chose for the
+/// tool in this session (burin#1460), then the rules and the remembered paths.
+fn decide_permission(
+    app: &App,
+    params: &Value,
+    request: &ApprovalRequest,
+) -> SessionApprovalDecision {
+    if app.is_tool_session_denied(&request.tool_name) {
+        return SessionApprovalDecision::Deny;
+    }
+    if app.is_tool_session_allowed(&request.tool_name) {
+        return SessionApprovalDecision::Approve;
+    }
+    evaluate_session_approval(app, params, request)
+}
+
+/// Whether the person would see a card about this very call. A card about
+/// trusting the folder is not one.
+fn permission_shows_card(app: &App, params: &Value) -> bool {
+    let tool_call = &params["toolCall"];
+    let paths = tool_call["locations"].as_array().into_iter().flatten();
+    let paths = paths.filter_map(|location| location["path"].as_str());
+    let tool_name = tool_call["title"].as_str().unwrap_or_default();
+    let request = ApprovalRequest::with_options("", tool_name, "", Vec::new())
+        .with_locations(paths.map(str::to_string).collect());
+    matches!(
+        decide_permission(app, params, &request),
+        SessionApprovalDecision::Prompt { trust: false }
+    )
 }
 
 fn evaluate_session_approval(

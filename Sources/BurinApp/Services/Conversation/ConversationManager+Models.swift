@@ -54,15 +54,6 @@ enum ChatEntryInjectState: String, Equatable, Codable {
     case revoked
 }
 
-struct ActiveLocalAgentSessionHandle {
-    let registryID = UUID()
-    let sessionID: String
-    let baseURL: URL
-    let apiKey: String?
-    let client: LocalAgentServerClient
-    var activeTaskID: String?
-}
-
 struct CanvasAgentContext {
     var canvasId: String
     var canvasName: String
@@ -205,6 +196,8 @@ struct ChatEntry: Identifiable {
     /// the diagnostic code the transcript density filter classifies on; an
     /// entry without one is not a notice and is never hidden by density.
     var notice: TranscriptNotice?
+    /// The model a stopped run used. A retry makes sense once another is chosen.
+    var stoppedModel: LLMModel?
     /// Typed agent-emitted artifact payload. Non-`nil` only when `kind`
     /// is `.artifact`; drives the chart / diagram / table renderer.
     var artifact: ArtifactEntry?
@@ -274,12 +267,13 @@ struct ChatEntry: Identifiable {
     /// a failed turn left only the collapsed trace card and no reason
     /// (bc#9981). The notice keeps it from counting as the model's reply.
     static func turnOutcomeNotice(
-        _ text: String, level: TranscriptNoticeLevel, remedy: TurnRemedySetting? = nil
+        _ text: String, level: TranscriptNoticeLevel, remedies: [TurnRemedy] = [], model: LLMModel? = nil
     ) -> ChatEntry {
         var entry = ChatEntry(kind: .assistantText, text: text)
         entry.origin = .system
         entry.stream = .conversation
-        entry.notice = TranscriptNotice(text: text, level: level, remedy: remedy)
+        entry.notice = TranscriptNotice(text: text, level: level, remedies: remedies)
+        entry.stoppedModel = model
         return entry
     }
 

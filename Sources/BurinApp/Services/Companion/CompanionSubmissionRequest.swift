@@ -168,8 +168,7 @@ struct CompanionSubmissionRequest: Sendable {
         }
         do {
             if !HarnCanonicalSessionStore(projectRoot: URL(fileURLWithPath: target.projectID)).exists {
-                let reader = try await CompanionWorkspaces.canonicalClient(projectRoot: target.projectID)
-                _ = try await reader.listSessions(limit: 1)
+                try await CompanionWorkspaces.canonicalClient(projectRoot: target.projectID).openStore()
             }
             if let saved = try await savedTarget() { return .saved(saved) }
         } catch {

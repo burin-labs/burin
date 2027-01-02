@@ -33,26 +33,13 @@ final class PersistentSessionRegistryTests: XCTestCase {
             projectRoot: "/repo",
             task: "describe X",
             startedAt: Date(timeIntervalSince1970: 1_700_000_000),
-            state: "running",
-            externalSessionID: "sess-abc",
-            externalRuntimeBaseURL: "http://127.0.0.1:28900"
+            state: "running"
         )
         try registry.saveSync([record])
 
         let reloaded = registry.load()
         XCTAssertEqual(reloaded.records.count, 1)
-        XCTAssertEqual(reloaded.records.first?.externalSessionID, "sess-abc")
-        XCTAssertEqual(reloaded.records.first?.externalRuntimeBaseURL, "http://127.0.0.1:28900")
-        XCTAssertEqual(reloaded.liveCount, 1)
-    }
-
-    func testClearRemovesStoreFile() throws {
-        let url = tempStore()
-        let registry = PersistentSessionRegistry(storeURL: url)
-        try registry.saveSync([])
-        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
-        registry.clear()
-        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        XCTAssertEqual(reloaded.records.first, record)
     }
 
     func testRehydrateRestoresEntriesIntoInMemoryRegistry() async throws {
@@ -82,7 +69,6 @@ final class PersistentSessionRegistryTests: XCTestCase {
         // avoid leaking state into HarnSessionRegistry.shared across tests.
         let snapshot = registry.load()
         XCTAssertEqual(snapshot.records.count, 2)
-        XCTAssertEqual(snapshot.liveCount, 1)
 
         let rehydratedA = HarnSessionEntry.from(persistent: recordA)
         XCTAssertEqual(rehydratedA?.label, "loop-a")
@@ -90,7 +76,7 @@ final class PersistentSessionRegistryTests: XCTestCase {
         XCTAssertEqual(rehydratedA?.state, .running)
     }
 
-    func testRoundTripPreservesExternalAnchorFields() throws {
+    func testRoundTripPreservesTheEntry() throws {
         let url = tempStore()
         let registry = PersistentSessionRegistry(storeURL: url)
         let id = UUID()
@@ -106,10 +92,7 @@ final class PersistentSessionRegistryTests: XCTestCase {
             startedAt: Date(timeIntervalSince1970: 1_700_000_000),
             state: .running
         )
-        let record = entry.toPersistentRecord(
-            externalSessionID: "sess-xyz",
-            externalRuntimeBaseURL: "http://127.0.0.1:28900"
-        )
+        let record = entry.toPersistentRecord()
         try registry.saveSync([record])
 
         let snapshot = registry.load()
@@ -119,7 +102,6 @@ final class PersistentSessionRegistryTests: XCTestCase {
         XCTAssertEqual(restored?.model, "or-gemini-flash")
         XCTAssertEqual(restored?.kind, .agentLoop)
         XCTAssertEqual(restored?.state, .running)
-        XCTAssertEqual(snapshot.records[0].externalSessionID, "sess-xyz")
     }
 
     func testDiskRoundTripPreservesFailurePresentationAndCompletionTime() throws {

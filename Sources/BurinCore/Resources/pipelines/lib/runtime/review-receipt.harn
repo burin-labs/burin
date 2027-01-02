@@ -878,9 +878,9 @@ pub fn review_context(harness: Harness) -> Result<ReviewContext, SchemaContractF
  * Build the receipt envelope.
  *
  * `mode` is stamped in deliberately. It is what lets the host prove the run it
- * asked for is the run that happened: `normalize_mode` falls back to `agent`
+ * asked for is the run that happened: `normalize_mode` falls back to `ask`
  * for any word it does not recognize, so a mistyped `--mode` would otherwise
- * run an ordinary agent turn and report success. A receipt that names its own
+ * run an ordinary question turn and report success. A receipt that names its own
  * mode turns that silent fallback into a failed assertion.
  *
  * Wall time is deliberately absent. The host already measures the turn it

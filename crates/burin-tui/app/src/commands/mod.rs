@@ -40,8 +40,6 @@
 //!   snapshot + transcript ACP methods
 //! - harnpack import (`/import-pack`) -> shared Harn workflow preview/run +
 //!   trust-file helper
-//! - local Agents API attach (`/attach`) -> shared attach inspect/task client,
-//!   with completion reported through background updates
 //! - Harn lifecycle (`/restart-harn`) -> in-process ACP supervisor restart +
 //!   current-session reload
 //! - ACP senders (`/fork`,`/side`,`/compact`) -> `transport.request(...)`
@@ -424,7 +422,7 @@ impl<'a> AppCommandContext<'a> {
 /// Shared `/cancel`/`/clear` stand-down wording. Warns gently when cancel could
 /// not reach harn instead of leaking the wire error.
 fn stand_down_prefix(outcome: &InterruptOutcome) -> String {
-    let mut notice = if outcome.parked_prompt_withdrawn && !outcome.turn_was_active {
+    if outcome.parked_prompt_withdrawn && !outcome.turn_was_active {
         burin_tui_util::localization::translate("Cancelled the message before it was sent.")
             .to_string()
     } else {
@@ -442,14 +440,7 @@ fn stand_down_prefix(outcome: &InterruptOutcome) -> String {
                     .to_string()
             }
         }
-    };
-    if let Some(command) = &outcome.discarded_deferred_command {
-        notice.push_str(&burin_tui_util::localized_format!(
-            " Discarded queued {command}.",
-            command = command
-        ));
     }
-    notice
 }
 
 fn format_custom_commands_help(

@@ -2,16 +2,10 @@
 //  PersistentSessionRegistry.swift
 //  BurinCore
 //
-//  Disk-backed snapshot of `HarnSessionRegistry`. The in-memory registry
-//  is the authoritative view of *live* sessions; this snapshot lets the
-//  IDE render "N agents running" instantly on launch — before the live
-//  HTTP attach to `harn serve api` completes — and lets us surface
-//  sessions the user kicked off in a previous launch that are still
-//  running outside the IDE.
-//
-//  The source of truth across launches remains the external server's own
-//  `/v1/sessions` listing; this cache is best-effort and is reconciled
-//  against the server on every successful attach.
+//  Disk-backed snapshot of `HarnSessionRegistry`, so the sessions of an
+//  earlier launch are listed when the editor restarts. The in-memory registry
+//  is the authoritative view of live sessions. No agent outlives Burin, so one
+//  that was still running in the snapshot comes back as stopped.
 //
 
 import Foundation
@@ -34,11 +28,6 @@ public struct PersistentSessionRecord: Codable, Sendable, Equatable {
     public let parentID: String?
     public let childIDs: [String]
     public let branchedAtEventIndex: Int?
-    /// Optional anchor to the external runtime that owns this session.
-    /// Lets re-launching clients reconnect even when the IDE has lost its
-    /// in-memory registry. nil for in-process bridges.
-    public let externalSessionID: String?
-    public let externalRuntimeBaseURL: String?
 
     public init(
         id: String,
@@ -56,8 +45,6 @@ public struct PersistentSessionRecord: Codable, Sendable, Equatable {
         parentID: String? = nil,
         childIDs: [String] = [],
         branchedAtEventIndex: Int? = nil,
-        externalSessionID: String? = nil,
-        externalRuntimeBaseURL: String? = nil,
         failureReason: String? = nil,
         failureAcknowledged: Bool = false
     ) {
@@ -78,12 +65,6 @@ public struct PersistentSessionRecord: Codable, Sendable, Equatable {
         self.parentID = parentID
         self.childIDs = childIDs
         self.branchedAtEventIndex = branchedAtEventIndex
-        self.externalSessionID = externalSessionID
-        self.externalRuntimeBaseURL = externalRuntimeBaseURL
-    }
-
-    public var isLive: Bool {
-        state == "running" || state == "paused" || state == "starting"
     }
 }
 
@@ -94,10 +75,6 @@ public struct PersistentSessionSnapshot: Codable, Sendable, Equatable {
     public init(updatedAt: Date, records: [PersistentSessionRecord]) {
         self.updatedAt = updatedAt
         self.records = records
-    }
-
-    public var liveCount: Int {
-        records.filter(\.isLive).count
     }
 }
 
@@ -159,14 +136,6 @@ public final class PersistentSessionRegistry: @unchecked Sendable {
         _ = semaphore.wait(timeout: .now() + timeout)
     }
 
-    /// Remove the on-disk cache; used by tests and by the
-    /// settings "Reset external runtime" action.
-    public func clear() {
-        try? FileManager.default.removeItem(at: storeURL)
-    }
-
-    public var storePath: String { storeURL.path }
-
     // MARK: - Codec
 
     private static let encoder: JSONEncoder = {
@@ -193,10 +162,7 @@ public final class PersistentSessionRegistry: @unchecked Sendable {
 // MARK: - Bridge to in-memory registry
 
 extension HarnSessionEntry {
-    public func toPersistentRecord(
-        externalSessionID: String? = nil,
-        externalRuntimeBaseURL: String? = nil
-    ) -> PersistentSessionRecord {
+    public func toPersistentRecord() -> PersistentSessionRecord {
         PersistentSessionRecord(
             id: id.uuidString,
             kind: kind.rawValue,
@@ -213,8 +179,6 @@ extension HarnSessionEntry {
             parentID: parentId,
             childIDs: childIds,
             branchedAtEventIndex: branchedAtEventIndex,
-            externalSessionID: externalSessionID,
-            externalRuntimeBaseURL: externalRuntimeBaseURL,
             failureReason: failureReason,
             failureAcknowledged: failureAcknowledged
         )

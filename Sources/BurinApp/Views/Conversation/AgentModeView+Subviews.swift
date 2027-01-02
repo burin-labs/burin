@@ -141,6 +141,7 @@ struct AgentModeView: View {
                 default:
                     agentCard(block)
                         .padding(.horizontal, 20)
+                        .transition(.opacity.animation(BurinMotion.standard))
                 }
             }
 
@@ -360,7 +361,9 @@ struct AgentModeView: View {
 
                 // Text input
                 TextField(
-                    "Ask anything... (@ to attach files, open files, edit code, run commands)",
+                    conversation.pendingPlannerQuestion != nil
+                        ? L10n.Chat.waitingForAnswer
+                        : "Ask anything... (@ to attach files, open files, edit code, run commands)",
                     text: composer.textBinding,
                     axis: .vertical
                 )
@@ -440,7 +443,8 @@ struct AgentModeView: View {
             deliverReadyProjectPrompt(expectedID: id)
             return
         }
-        if let inserted = notification.userInfo?[AssistiveCommandUserInfoKey.insertText] as? String {
+        if let inserted = notification.userInfo?[AssistiveCommandUserInfoKey.insertText] as? String,
+           inputText.isEmpty || notification.userInfo?[AssistiveCommandUserInfoKey.onlyIfEmpty] as? Bool != true {
             let append = notification.userInfo?[AssistiveCommandUserInfoKey.appendText] as? Bool ?? true
             inputText = append && !inputText.isEmpty ? inputText + "\n" + inserted : inserted
         }

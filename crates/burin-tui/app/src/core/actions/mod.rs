@@ -52,7 +52,7 @@ pub(in crate::core) use previews::{
 };
 pub(in crate::core) use submit::{
     cancel_pending_checkpoint_submission, deliver_pending_checkpoint_submission,
-    run_deferred_conversation_command, submit_held_prompt, submit_prompt,
+    put_back_in_composer, run_deferred_conversation_command, submit_held_prompt, submit_prompt,
 };
 #[cfg(test)]
 pub(in crate::core) use submit::{
@@ -940,8 +940,8 @@ pub(super) fn cycle_mode(app: &mut App) {
         AgentMode::Ask => AgentMode::Architect,
         AgentMode::Architect => AgentMode::Agent,
     };
-    app.runtime.set_mode(next);
-    app.set_ui_notice(Some(format!("Mode set to {}.", next.as_str())));
+    let notice = app.choose_mode(next);
+    app.set_ui_notice(Some(notice));
 }
 
 /// Apply an [`Action`] to the app, sending a `session/prompt` through

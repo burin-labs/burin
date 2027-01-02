@@ -52,6 +52,7 @@ enum NotificationSummaryService {
         sessionTitle: String,
         detail: String,
         model: String,
+        sessionRoute: SessionTitleService.SessionRoute? = nil,
         timeout: TimeInterval = 20
     ) async -> NotificationSummaryOutcome? {
         guard !projectRoot.isEmpty else { return nil }
@@ -67,11 +68,13 @@ enum NotificationSummaryService {
             let key = event == .needsInput ? "pending_question" : "last_message"
             input[key] = .string(String(trimmedDetail.prefix(maxDetailCharacters)))
         }
+        sessionRoute?.add(to: &input)
 
         let result = await HarnPipelineInvocation.runJSONData(
             pipeline: "oneshot/notification-summary",
             projectRoot: projectRoot,
             input: input,
+            route: sessionRoute,
             timeout: timeout
         )
         switch result {
