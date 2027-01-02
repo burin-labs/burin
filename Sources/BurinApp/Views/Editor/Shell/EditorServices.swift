@@ -142,7 +142,7 @@ final class EditorServices: ObservableObject {
     let selection = SelectedFile()
     let caret = EditorCaret()
     let codeDestination = CodeDestination()
-    private(set) lazy var inlineEdits = InlineEditService(documents: documents, split: splitState)
+    private(set) lazy var inlineEdits = InlineEditService(documents: documents, split: selection.splitState)
     let paneSizes = WorkbenchPaneSizes(LayoutPreference.load())
     let windowButtonSpace = WindowButtonSpace()
 

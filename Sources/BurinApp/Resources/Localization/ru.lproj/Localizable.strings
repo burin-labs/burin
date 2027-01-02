@@ -428,9 +428,6 @@
 "Anthropic" = "Anthropic";
 "Anthropic API key" = "API-ключ Anthropic";
 "Any configured hosted model" = "Любая настроенная размещённая модель";
-"Apache-2.0, ungated. Opt-in local encoder — fetched on install, never bundled." = "Apache-2.0, без ограничений. Локальный энкодер по желанию — загружается при установке, никогда не включается в поставку.";
-"Apache-2.0, ungated. Recommended default — no account or license gate." = "Apache-2.0, без ограничений. Рекомендуемый вариант по умолчанию — без учётной записи и без проверки лицензии.";
-"Apache-2.0, ungated. Recommended default; no account or license gate." = "Apache-2.0, без ограничений. Рекомендуемый вариант по умолчанию; без учётной записи и без проверки лицензии.";
 "App version" = "Версия приложения";
 "Appearance" = "Оформление";
 "Appearance mode" = "Режим оформления";
@@ -1191,7 +1188,7 @@
 "Event" = "Событие";
 "Event %@" = "Событие %1$@";
 "Events" = "События";
-"Everything in Spotlight, plus an on-device classifier that scores untrusted content for injection with a built-in heuristic. A flagged score also gates injection->write attacks." = "Всё из Spotlight, плюс классификатор на устройстве, который оценивает недоверенный контент на предмет инъекций встроенной эвристикой. Помеченная оценка также блокирует атаки injection->write.";
+"Everything in Spotlight, plus a check that looks for suspicious wording in outside content. When it finds some, the agent must also ask before changing files. It only knows common phrases, so it can miss things." = "Всё из Spotlight, плюс проверка, которая ищет подозрительные формулировки во внешнем контенте. Если они найдены, агент должен также спрашивать перед изменением файлов. Она знает только распространённые фразы, поэтому может что-то пропустить.";
 "Everything in Spotlight, plus per-line marking of untrusted content for the strongest framing." = "Всё из Spotlight, плюс пометка недоверенного контента по каждой строке для максимально строгого фрейминга.";
 "Evidence" = "Доказательства";
 "Evidence gap, %@" = "Разрыв в доказательствах, %1$@";
@@ -1417,7 +1414,6 @@
 "Governed by project configuration; implicit context caching is on by default in the serving region." = "Управляется конфигурацией проекта; неявное кэширование контекста по умолчанию включено в регионе обслуживания.";
 "Graph diff" = "Граф diff";
 "Grounded read-only investigation" = "Основанное на фактах только для чтения исследование";
-"Prompt-injection protection models" = "Модели защиты от внедрения промптов";
 "HEAD" = "HEAD";
 "HTML body" = "Тело HTML";
 "HTTP" = "HTTP";
@@ -1465,8 +1461,6 @@
 "Hide the inline diff preview" = "Скрыть встроенный предварительный просмотр diff";
 "Hide the replacement field" = "Скрыть поле замены";
 "High" = "Высокий";
-"Higher recall, but GATED — needs Hugging Face access + HF_TOKEN." = "Более высокая полнота, но доступ ограничен — нужен доступ к Hugging Face и HF_TOKEN.";
-"Higher recall, gated by Hugging Face access and HF_TOKEN." = "Более высокая полнота, доступ ограничен доступом к Hugging Face и HF_TOKEN.";
 "Hints" = "Подсказки";
 "Home" = "Главная";
 "Home / panel" = "Главная / панель";
@@ -1668,7 +1662,6 @@
 "Loading execution evidence…" = "Загрузка доказательств выполнения…";
 "Loading fixes..." = "Загрузка исправлений...";
 "Loading folder contents" = "Загрузка содержимого папки";
-"Loading guard catalog" = "Загрузка каталога guard";
 "Loading marketplace…" = "Загрузка маркетплейса…";
 "Loading models…" = "Загрузка моделей…";
 "Loading pull requests..." = "Загрузка pull request'ов...";
@@ -1678,7 +1671,7 @@
 "Loading widget..." = "Загрузка виджета...";
 "Loading…" = "Загрузка…";
 "Local" = "Локально";
-"Local ML" = "Локальный ML";
+"Word check" = "Проверка слов";
 "Local bundle" = "Локальный пакет";
 "Local endpoint. The API documents no retention or training control because no third party receives the request." = "Локальная конечная точка. В документации API не указаны хранение или контроль обучения, поскольку запрос не передаётся третьей стороне.";
 "Local history" = "Локальная история";
@@ -1701,7 +1694,6 @@
 "Manage Worktrees" = "Управление рабочими деревьями";
 "Manage Worktrees..." = "Управление рабочими деревьями...";
 "Manage personas..." = "Управление персонами...";
-"Chats don't use these models yet, so none can be installed here." = "Чаты пока не используют эти модели, поэтому установить их здесь нельзя.";
 "Manifest" = "Манифест";
 "Manifest default (%@)" = "Манифест по умолчанию (%1$@)";
 "Manifest file" = "Файл манифеста";
@@ -3580,8 +3572,6 @@
 "info" = "инфо";
 "install from lockfile" = "установить из lockfile";
 "installed" = "установлено";
-"installed, failed verification" = "установлено, проверка не пройдена";
-"installed, verified" = "установлено, проверка пройдена";
 "instructions from %@" = "инструкции от %1$@";
 "isolate per worktree" = "изолировать для каждого worktree";
 "kept" = "сохранено";
@@ -3613,7 +3603,6 @@
 "needs key" = "требуется ключ";
 "new value" = "новое значение";
 "not available" = "недоступно";
-"not installed" = "не установлено";
 "note" = "заметка";
 "note: %@" = "заметка: %1$@";
 "nothing new for %@" = "для %1$@ ничего нового";

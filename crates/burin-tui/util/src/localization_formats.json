@@ -291,8 +291,6 @@
   "Git checkpoint {} created. Revert with /checkpoint revert {}.",
   "Git checkpoints ({} newest first, {} on disk):",
   "Gracefully stopped subagent {handle}; typed handoff rendered in /subagents.",
-  "Guard: mode {mode}, model {model} saved for {saved_mode}.",
-  "Guard: mode {mode}, model {model}.",
   "Hard cancel requested for subagent {handle}.",
   "Hard {dimension} cap reached, ${spent_usd:.2} spent",
   "Harn search: {backend}",

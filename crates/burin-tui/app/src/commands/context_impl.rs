@@ -834,7 +834,6 @@ impl CommandContext for AppCommandContext<'_> {
                 )?,
             )),
             "/usage" => Ok(Some(run_usage_command(self.app, args)?)),
-            "/guard" => self.guard_action(args),
             "/workflow" => Ok(Some(run_workflow_command(&self.app.project_root, args)?)),
             "/workflows" => Ok(Some(run_workflows_command(&self.app.project_root, args)?)),
             "/inbox" => Ok(Some(run_inbox_command(&self.app.project_root, args)?)),

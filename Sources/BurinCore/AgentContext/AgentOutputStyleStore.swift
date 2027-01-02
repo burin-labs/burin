@@ -64,7 +64,9 @@ public final class AgentOutputStyleStore {
     public func listStyles(workspaceRoot: String) throws -> [AgentOutputStyleRecord] {
         let roots = try styleRoots(workspaceRoot: workspaceRoot)
         var records: [AgentOutputStyleRecord] = []
-        for scope in [AgentOutputStyleScope.project, .user] {
+        let scopes: [AgentOutputStyleScope] =
+            WorkspaceTrustStore.shared.allowsProjectPrograms(in: workspaceRoot) ? [.project, .user] : [.user]
+        for scope in scopes {
             guard let root = roots[scope] else { continue }
             records.append(contentsOf: readStyles(scope: scope, directory: root))
         }
@@ -199,7 +201,8 @@ public final class AgentOutputStyleStore {
 
     private func activeSelection(workspaceRoot: String) throws -> (scope: AgentOutputStyleScope, id: String)? {
         let roots = try styleRoots(workspaceRoot: workspaceRoot)
-        guard let projectRoot = roots[.project] else { return nil }
+        guard let projectRoot = roots[.project],
+              WorkspaceTrustStore.shared.allowsProjectPrograms(in: workspaceRoot) else { return nil }
         let path = projectRoot.appendingPathComponent(activeFileName)
         guard let raw = try? String(contentsOf: path, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
               !raw.isEmpty else {

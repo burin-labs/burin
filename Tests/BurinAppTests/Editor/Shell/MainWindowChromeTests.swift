@@ -69,6 +69,37 @@ final class MainWindowChromeTests: XCTestCase {
         XCTAssertEqual(window.toolbar?.isVisible, true)
     }
 
+    /// SwiftUI sets these itself, at moments of its own.
+    func testTheTitleBarStaysAsItIsWhenSomethingElseSetsIt() {
+        let window = NSWindow(
+            contentRect: CGRect(x: -9000, y: -9000, width: 600, height: 400),
+            styleMask: [.titled, .closable], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: chrome(nil, .red))
+        window.layoutIfNeeded()
+        func change(toolbar isVisible: Bool) {
+            window.title = "Burin Code"
+            window.titleVisibility = .visible
+            window.titlebarAppearsTransparent = false
+            window.toolbar?.isVisible = isVisible
+            XCTAssertEqual(window.title, "Project")
+            XCTAssertEqual(window.titleVisibility, .hidden)
+            XCTAssertTrue(window.titlebarAppearsTransparent)
+        }
+        change(toolbar: false)
+        XCTAssertEqual(window.toolbar?.isVisible, true)
+
+        // AppKit drops every event in the process between "will" and "did", so post both.
+        NotificationCenter.default.post(name: NSWindow.willEnterFullScreenNotification, object: window)
+        NotificationCenter.default.post(name: NSWindow.didEnterFullScreenNotification, object: window)
+        change(toolbar: true)
+        XCTAssertEqual(window.toolbar?.isVisible, false, "an empty toolbar covers the headers in full screen")
+        NotificationCenter.default.post(name: NSWindow.willExitFullScreenNotification, object: window)
+        NotificationCenter.default.post(name: NSWindow.didExitFullScreenNotification, object: window)
+        XCTAssertEqual(window.toolbar?.isVisible, true)
+    }
+
     /// The window is never shown, so SwiftUI ignores presses here; this checks
     /// which view gets one and what the empty space does with it.
     func testOnlyTheEmptyPartOfAHeaderMovesTheWindow() throws {

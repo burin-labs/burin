@@ -429,9 +429,6 @@
 "Anthropic" = "Anthropic";
 "Anthropic API key" = "Anthropic API key";
 "Any configured hosted model" = "Any configured hosted model";
-"Apache-2.0, ungated. Opt-in local encoder — fetched on install, never bundled." = "Apache-2.0, ungated. Opt-in local encoder — fetched on install, never bundled.";
-"Apache-2.0, ungated. Recommended default — no account or license gate." = "Apache-2.0, ungated. Recommended default — no account or license gate.";
-"Apache-2.0, ungated. Recommended default; no account or license gate." = "Apache-2.0, ungated. Recommended default; no account or license gate.";
 "App version" = "App version";
 "Appearance" = "Appearance";
 "Appearance mode" = "Appearance mode";
@@ -1192,7 +1189,7 @@
 "Event" = "Event";
 "Event %@" = "Event %1$@";
 "Events" = "Events";
-"Everything in Spotlight, plus an on-device classifier that scores untrusted content for injection with a built-in heuristic. A flagged score also gates injection->write attacks." = "Everything in Spotlight, plus an on-device classifier that scores untrusted content for injection with a built-in heuristic. A flagged score also gates injection->write attacks.";
+"Everything in Spotlight, plus a check that looks for suspicious wording in outside content. When it finds some, the agent must also ask before changing files. It only knows common phrases, so it can miss things." = "Everything in Spotlight, plus a check that looks for suspicious wording in outside content. When it finds some, the agent must also ask before changing files. It only knows common phrases, so it can miss things.";
 "Everything in Spotlight, plus per-line marking of untrusted content for the strongest framing." = "Everything in Spotlight, plus per-line marking of untrusted content for the strongest framing.";
 "Evidence" = "Evidence";
 "Evidence gap, %@" = "Evidence gap, %1$@";
@@ -1418,7 +1415,6 @@
 "Governed by project configuration; implicit context caching is on by default in the serving region." = "Governed by project configuration; implicit context caching is on by default in the serving region.";
 "Graph diff" = "Graph diff";
 "Grounded read-only investigation" = "Grounded read-only investigation";
-"Prompt-injection protection models" = "Prompt-injection protection models";
 "HEAD" = "HEAD";
 "HTML body" = "HTML body";
 "HTTP" = "HTTP";
@@ -1466,8 +1462,6 @@
 "Hide the inline diff preview" = "Hide the inline diff preview";
 "Hide the replacement field" = "Hide the replacement field";
 "High" = "High";
-"Higher recall, but GATED — needs Hugging Face access + HF_TOKEN." = "Higher recall, but GATED — needs Hugging Face access + HF_TOKEN.";
-"Higher recall, gated by Hugging Face access and HF_TOKEN." = "Higher recall, gated by Hugging Face access and HF_TOKEN.";
 "Hints" = "Hints";
 "Home" = "Home";
 "Home / panel" = "Home / panel";
@@ -1668,7 +1662,6 @@
 "Loading execution evidence…" = "Loading execution evidence…";
 "Loading fixes..." = "Loading fixes...";
 "Loading folder contents" = "Loading folder contents";
-"Loading guard catalog" = "Loading guard catalog";
 "Loading marketplace…" = "Loading marketplace…";
 "Loading models…" = "Loading models…";
 "Loading pull requests..." = "Loading pull requests...";
@@ -1678,7 +1671,7 @@
 "Loading widget..." = "Loading widget...";
 "Loading…" = "Loading…";
 "Local" = "Local";
-"Local ML" = "Local ML";
+"Word check" = "Word check";
 "Local bundle" = "Local bundle";
 "Local endpoint. The API documents no retention or training control because no third party receives the request." = "Local endpoint. The API documents no retention or training control because no third party receives the request.";
 "Local history" = "Local history";
@@ -1701,7 +1694,6 @@
 "Manage Worktrees" = "Manage Worktrees";
 "Manage Worktrees..." = "Manage Worktrees...";
 "Manage personas..." = "Manage personas...";
-"Chats don't use these models yet, so none can be installed here." = "Chats don't use these models yet, so none can be installed here.";
 "Manifest" = "Manifest";
 "Manifest default (%@)" = "Manifest default (%1$@)";
 "Manifest file" = "Manifest file";
@@ -3581,8 +3573,6 @@
 "info" = "info";
 "install from lockfile" = "install from lockfile";
 "installed" = "installed";
-"installed, failed verification" = "installed, failed verification";
-"installed, verified" = "installed, verified";
 "instructions from %@" = "instructions from %1$@";
 "isolate per worktree" = "isolate per worktree";
 "kept" = "kept";
@@ -3614,7 +3604,6 @@
 "needs key" = "needs key";
 "new value" = "new value";
 "not available" = "not available";
-"not installed" = "not installed";
 "note" = "note";
 "note: %@" = "note: %1$@";
 "nothing new for %@" = "nothing new for %1$@";

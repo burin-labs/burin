@@ -1,0 +1,55 @@
+// lib/host/folder-trust.harn
+//
+// Until a person trusts a folder, Burin can read it, but the folder does not
+// tell Burin what to do. Every reader of a folder's own instructions asks here
+// first: its rules, output styles, saved memories, saved scans and templates.
+import { GIT_READ_ONLY_VARIABLE } from "./process-policy"
+
+let _trusted_root: {v: string}? = nil
+
+let _started_read_only: {v: bool}? = nil
+
+/**
+ * Whether the person trusts this folder, as the host answers now. Scripts that
+ * a run starts with ask here, because Harn refuses them a host call of their own.
+ */
+pub fn host_folder_trusted(root: string) -> bool {
+  return try {
+    host_call("session.workspace_trusted", {root: root}) == true
+  } catch {
+    false
+  }
+}
+
+/** Whether the host started this runtime without trust in the folder. */
+pub fn host_started_read_only(env: HarnessEnv) -> bool {
+  return _started_read_only?.v ?? ((env.get(GIT_READ_ONLY_VARIABLE) ?? "") != "")
+}
+
+/**
+ * Whether `root` may instruct Burin. A host marks a runtime that started
+ * without trust, and answers live for trust given since.
+ */
+pub fn host_folder_is_trusted(env: HarnessEnv, root: string) -> bool {
+  if !host_started_read_only(env) {
+    return true
+  }
+  if _trusted_root?.v == root {
+    return true
+  }
+  const trusted = host_folder_trusted(root)
+  if trusted {
+    _trusted_root = {v: root}
+  }
+  return trusted
+}
+
+/** Forget what this module remembers. A test can also state how the host started. */
+pub fn host_folder_trust_reset(started_read_only: bool? = nil) -> nil {
+  _trusted_root = nil
+  _started_read_only = if started_read_only == nil {
+    nil
+  } else {
+    {v: started_read_only}
+  }
+}

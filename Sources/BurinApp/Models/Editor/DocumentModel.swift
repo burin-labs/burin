@@ -249,11 +249,18 @@ class DocumentModel: ObservableObject {
     /// `base` is the text the writer started from. If the document has moved on
     /// since, both changes are kept. An editor names itself, so that what is
     /// typed in it makes one undo step.
-    func change(to text: String, basedOn base: String, by editor: AnyObject? = nil) {
+    func change(
+        to text: String, basedOn base: String, by editor: AnyObject? = nil, at carets: DocumentHistory.SeveralCarets? = nil
+    ) {
         self.editor = editor
-        defer { self.editor = nil }
-        content = base.isSameText(as: content) ? text : TextMerge.merge(base: base, mine: text, theirs: content)
+        let isCurrent = base.isSameText(as: content)
+        history.carets = isCurrent ? carets : nil
+        defer { (self.editor, history.carets) = (nil, nil) }
+        content = isCurrent ? text : TextMerge.merge(base: base, mine: text, theirs: content)
     }
+
+    /// Where several carets go back to, while undo or redo changes `content`.
+    var restoredCarets: [NSRange]? { history.carets?.after }
 
     /// Formats the saved file. Where the person typed meanwhile, their text wins.
     func format(_ run: () async throws -> String?) async rethrows {

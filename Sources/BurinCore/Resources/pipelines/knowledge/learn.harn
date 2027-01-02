@@ -119,7 +119,7 @@ fn curator_project_context(harness: Harness, root: string) -> dict {
   )
     .map({ item -> pick(item, ["intent", "command", "cwd", "origin"]) })
     .to_list()
-  const installed = learned_project_checks(pick(harness, ["fs", "workspace"]), root).filter(
+  const installed = learned_project_checks(pick(harness, ["env", "fs", "workspace"]), root).filter(
     { item -> (item.command ?? "") != "" },
   )
     .map({ item -> {name: basename(dirname(item.origin)), verify_command: item.command} })

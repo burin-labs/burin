@@ -429,9 +429,6 @@
 "Anthropic" = "Anthropic";
 "Anthropic API key" = "Anthropic APIキー";
 "Any configured hosted model" = "設定済みの任意のホスト型モデル";
-"Apache-2.0, ungated. Opt-in local encoder — fetched on install, never bundled." = "Apache-2.0、制限なし。オプトインのローカルエンコーダー — インストール時に取得され、同梱はされません。";
-"Apache-2.0, ungated. Recommended default — no account or license gate." = "Apache-2.0、制限なし。推奨の既定値 — アカウントやライセンスの制限はありません。";
-"Apache-2.0, ungated. Recommended default; no account or license gate." = "Apache-2.0、制限なし。推奨の既定値。アカウントやライセンスの制限はありません。";
 "App version" = "アプリのバージョン";
 "Appearance" = "外観";
 "Appearance mode" = "外観モード";
@@ -1192,7 +1189,7 @@
 "Event" = "イベント";
 "Event %@" = "イベント %1$@";
 "Events" = "イベント";
-"Everything in Spotlight, plus an on-device classifier that scores untrusted content for injection with a built-in heuristic. A flagged score also gates injection->write attacks." = "Spotlight のすべてに加えて、未信頼のコンテンツを内蔵のヒューリスティックでインジェクションについて評価するオンデバイス分類器を備えています。フラグ付きスコアは injection->write 攻撃も制限します。";
+"Everything in Spotlight, plus a check that looks for suspicious wording in outside content. When it finds some, the agent must also ask before changing files. It only knows common phrases, so it can miss things." = "Spotlight のすべてに加えて、外部コンテンツに疑わしい文言がないか調べます。見つかった場合、エージェントはファイルを変更する前にも確認を求めます。よくある表現しか知らないため、見逃すことがあります。";
 "Everything in Spotlight, plus per-line marking of untrusted content for the strongest framing." = "Spotlight のすべてに加えて、最も強力なフレーミングのために未信頼のコンテンツを行ごとにマーキングします。";
 "Evidence" = "証拠";
 "Evidence gap, %@" = "証拠のギャップ、%1$@";
@@ -1418,7 +1415,6 @@
 "Governed by project configuration; implicit context caching is on by default in the serving region." = "プロジェクト設定によって管理されます。暗黙のコンテキストキャッシュは、提供リージョンで既定で有効です。";
 "Graph diff" = "グラフ差分";
 "Grounded read-only investigation" = "根拠に基づく読み取り専用の調査";
-"Prompt-injection protection models" = "プロンプトインジェクション保護モデル";
 "HEAD" = "HEAD";
 "HTML body" = "HTML 本文";
 "HTTP" = "HTTP";
@@ -1466,8 +1462,6 @@
 "Hide the inline diff preview" = "インライン差分プレビューを非表示";
 "Hide the replacement field" = "置換フィールドを隠す";
 "High" = "高";
-"Higher recall, but GATED — needs Hugging Face access + HF_TOKEN." = "再現率は高いですが、制限ありです — Hugging Face アクセスと HF_TOKEN が必要です。";
-"Higher recall, gated by Hugging Face access and HF_TOKEN." = "再現率は高いですが、Hugging Face アクセスと HF_TOKEN により制限されています。";
 "Hints" = "ヒント";
 "Home" = "ホーム";
 "Home / panel" = "ホーム / パネル";
@@ -1668,7 +1662,6 @@
 "Loading execution evidence…" = "実行証跡を読み込み中…";
 "Loading fixes..." = "修正を読み込み中...";
 "Loading folder contents" = "フォルダの内容を読み込み中";
-"Loading guard catalog" = "ガードカタログを読み込み中";
 "Loading marketplace…" = "マーケットプレイスを読み込み中…";
 "Loading models…" = "モデルを読み込み中…";
 "Loading pull requests..." = "プルリクエストを読み込み中...";
@@ -1678,7 +1671,7 @@
 "Loading widget..." = "ウィジェットを読み込んでいます...";
 "Loading…" = "読み込み中…";
 "Local" = "ローカル";
-"Local ML" = "ローカルML";
+"Word check" = "文言チェック";
 "Local bundle" = "ローカルバンドル";
 "Local endpoint. The API documents no retention or training control because no third party receives the request." = "ローカルエンドポイント。APIの文書では、第三者がリクエストを受け取らないため、保持や学習の制御については記載されていません。";
 "Local history" = "ローカル履歴";
@@ -1701,7 +1694,6 @@
 "Manage Worktrees" = "ワークツリーを管理";
 "Manage Worktrees..." = "ワークツリーを管理...";
 "Manage personas..." = "ペルソナを管理...";
-"Chats don't use these models yet, so none can be installed here." = "チャットはまだこれらのモデルを使用しないため、ここではインストールできません。";
 "Manifest" = "マニフェスト";
 "Manifest default (%@)" = "マニフェストのデフォルト (%1$@)";
 "Manifest file" = "マニフェストファイル";
@@ -3581,8 +3573,6 @@
 "info" = "情報";
 "install from lockfile" = "ロックファイルからインストール";
 "installed" = "インストール済み";
-"installed, failed verification" = "インストール済み、検証失敗";
-"installed, verified" = "インストール済み、検証済み";
 "instructions from %@" = "%1$@ からの指示";
 "isolate per worktree" = "各 worktree ごとに分離";
 "kept" = "保持された";
@@ -3614,7 +3604,6 @@
 "needs key" = "キーが必要です";
 "new value" = "新しい値";
 "not available" = "利用不可";
-"not installed" = "未インストール";
 "note" = "メモ";
 "note: %@" = "注意: %1$@";
 "nothing new for %@" = "%1$@ には新しい内容はありません";
