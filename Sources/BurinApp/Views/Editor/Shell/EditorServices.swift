@@ -66,36 +66,46 @@ final class EditorServices: ObservableObject {
     }
 
     /// What the message box gets with the keyboard. It may not be on screen yet.
-    private var waitingForMessageBox: (texts: [String], start: String, asked: Date)?
+    private struct MessageBoxRequest {
+        let texts: [String]
+        let start: String
+        let asked: Date
+    }
+    private var waitingForMessageBox: MessageBoxRequest?
+    var messageBoxTime: () -> Date = Date.init
 
     static let buildRequest = "Run the build command for this project and report any errors."
 
     /// Opens the chat and adds to what is in its message box. Only the person sends it.
     func fillMessageBox(_ text: String) {
-        waitingForMessageBox = ((waitingForMessageBox?.texts ?? []) + [text], "", .now)
+        waitingForMessageBox = MessageBoxRequest(
+            texts: (waitingForMessageBox?.texts ?? []) + [text], start: "", asked: messageBoxTime()
+        )
         NotificationCenter.default.post(name: .focusAIChat, object: self)
         updateMessageBox()
     }
 
     /// Gives the message box the keyboard. `start` goes only into an empty one.
     func focusMessageBox(start: String = "") {
-        waitingForMessageBox = (waitingForMessageBox?.texts ?? [], start, .now)
+        waitingForMessageBox = MessageBoxRequest(
+            texts: waitingForMessageBox?.texts ?? [], start: start, asked: messageBoxTime()
+        )
         updateMessageBox()
     }
 
     private func updateMessageBox() {
         DispatchQueue.main.async { [self] in
-            guard commandViews[.focusAIChatInput] != nil, let (texts, start, asked) = waitingForMessageBox else { return }
+            guard commandViews[.focusAIChatInput] != nil, let request = waitingForMessageBox else { return }
             waitingForMessageBox = nil
             // A box that comes much later must not take the keyboard. Texts stay.
-            guard !texts.isEmpty || asked.timeIntervalSinceNow > -5 else { return }
-            let text = texts.isEmpty ? start : texts.joined(separator: "\n")
+            guard !request.texts.isEmpty || messageBoxTime().timeIntervalSince(request.asked) < 5 else { return }
+            let text = request.texts.isEmpty ? request.start : request.texts.joined(separator: "\n")
             putCaretAtEndOfMessageBox()
             NotificationCenter.default.post(
                 name: .focusAIChatInput, object: text.isEmpty ? self : conversation,
                 userInfo: [
                     AssistiveCommandUserInfoKey.insertText: text,
-                    AssistiveCommandUserInfoKey.onlyIfEmpty: texts.isEmpty
+                    AssistiveCommandUserInfoKey.onlyIfEmpty: request.texts.isEmpty
                 ]
             )
         }
