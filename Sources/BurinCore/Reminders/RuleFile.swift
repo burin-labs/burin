@@ -634,8 +634,11 @@ public final class ReminderRuleStore: @unchecked Sendable {
         state.withLock { $0.snapshot = ReminderRulesSnapshot(projectRoot: projectRoot) }
     }
 
+    /// The folder's rules, or none until it is trusted.
     public func snapshot() -> ReminderRulesSnapshot {
-        state.withLock { $0.snapshot }
+        let current = state.withLock { $0.snapshot }
+        return WorkspaceTrustStore.shared.allowsProjectPrograms(in: current.projectRoot)
+            ? current : ReminderRulesSnapshot(projectRoot: current.projectRoot)
     }
 
     public func hostEvaluatedReminders(for request: HookExecutionRequest) -> [ReminderSpec] {

@@ -75,6 +75,22 @@ impl AgentMode {
             AgentMode::Architect => "architect",
         }
     }
+
+    /// This mode, unless `now` lets a turn do less or just as much. Agent
+    /// changes files and runs commands, Plan and Architect read and plan, Ask
+    /// only reads.
+    pub fn or_stricter(self, now: Self) -> Self {
+        let strictness = |mode| match mode {
+            AgentMode::Agent => 0,
+            AgentMode::Plan | AgentMode::Architect => 1,
+            AgentMode::Ask => 2,
+        };
+        if strictness(self) > strictness(now) {
+            self
+        } else {
+            now
+        }
+    }
 }
 
 /// A user-facing question the agent paused on. Light port of the TS

@@ -23,8 +23,8 @@ final class DocumentSyntax {
     /// The longest the main thread waits for colors: half a frame at 60 Hz.
     nonisolated static let longestWait: TimeInterval = 0.008
 
-    /// Sent when colors that took too long are ready. Ask again: the text or
-    /// the part on screen may have changed, and a late answer is never used.
+    /// Sent when colors that took too long are ready. Ask again to get them: the
+    /// text or the part on screen may have changed, and then they do not fit.
     let didCatchUp = PassthroughSubject<Void, Never>()
 
     private var isBehind = false
@@ -49,7 +49,12 @@ final class DocumentSyntax {
         self.hiddenTime = hiddenTime
         worker = Worker(fullParses: fullParses, pause: pause)
         worker.didStartOver = { [weak self] in
-            DispatchQueue.main.async { MainActor.assumeIsolated { self?.didCatchUp.send() } }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    self?.remembered = nil
+                    self?.didCatchUp.send()
+                }
+            }
         }
     }
 
@@ -69,7 +74,12 @@ final class DocumentSyntax {
         guard MultiLanguageHighlighter.hasHighlighting(for: language) else { return [] }
         viewers.add(viewer)
         hasTree = true
-        guard !isBehind else { return remembered?.spans(for: text, language: language, in: range) }
+        // Without a tree, an editor has just opened the file, and some colors are better than none.
+        let isNew = answered.isEmpty
+        let kept = remembered?.spans(for: text, language: language, in: range, needsAll: !isNew)
+        // Editors ask again after a late answer. They get that one, not another late one.
+        let isKnown = answered.contains(range, of: text)
+        guard !isBehind, !isKnown || kept == nil else { return kept }
         let answer = MutexBox<[SyntaxSpan]>(initialState: [])
         let time = MutexBox<TimeInterval>(initialState: 0)
         let job: @Sendable () -> Void = { [worker] in
@@ -81,24 +91,24 @@ final class DocumentSyntax {
         // Waiting for a work item lends it the main thread's priority.
         let work = DispatchWorkItem(block: job)
         worker.queue.async(execute: work)
+        let take: @MainActor (DocumentSyntax) -> [SyntaxSpan] = { syntax in
+            let spans = answer.withLock { $0 }
+            if !isKnown { syntax.lastTime = time.withLock { $0 } }
+            syntax.answered.add(range, of: text)
+            syntax.remembered = Remembered(text: text, language: language, parts: [(range, spans)])
+            return spans
+        }
         // Waiting is pointless with colors kept from before the tree was dropped,
         // and when the last answer took too long, unless this one is known.
-        let kept = remembered?.spans(for: text, language: language, in: range)
-        let isKnown = answered.contains(range, of: text)
-        if kept == nil, isKnown || lastTime <= longestWait, work.wait(timeout: .now() + longestWait) == .success {
-            if !isKnown { lastTime = time.withLock { $0 } }
-            remembered = nil
-            answered.add(range, of: text)
-            return answer.withLock { $0 }
+        if !isNew || kept == nil, isKnown || lastTime <= longestWait, work.wait(timeout: .now() + longestWait) == .success {
+            return take(self)
         }
         isBehind = true
         work.notify(queue: .main) { [weak self] in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.isBehind = false
-                self.remembered = nil
-                if !isKnown { self.lastTime = time.withLock { $0 } }
-                self.answered.add(range, of: text)
+                _ = take(self)
                 self.didCatchUp.send()
             }
         }
@@ -109,6 +119,7 @@ final class DocumentSyntax {
     private struct Answered {
         private var text = ""
         private var parts = IndexSet()
+        var isEmpty: Bool { parts.isEmpty }
 
         func contains(_ range: NSRange, of text: String) -> Bool {
             parts.contains(integersIn: range.location..<NSMaxRange(range)) && text.isSameText(as: self.text)
@@ -156,6 +167,7 @@ final class DocumentSyntax {
             // Another parse is under way, or an edit came in between.
             try? await Task.sleep(for: .milliseconds(5))
         }
+        remembered = nil
     }
 
     // MARK: - Memory
@@ -188,15 +200,18 @@ final class DocumentSyntax {
         let range: NSRange
     }
 
-    /// Colors of the first screen and of the last part shown.
+    /// Colors of the last part shown and, once the tree is dropped, of the first screen.
     private struct Remembered: Sendable {
         let text: String
         let language: String
         let parts: [(range: NSRange, spans: [SyntaxSpan])]
 
-        func spans(for text: String, language: String, in range: NSRange) -> [SyntaxSpan]? {
-            guard language == self.language, let part = parts.first(where: { NSIntersectionRange($0.range, range).length > 0 }),
-                  text.isSameText(as: self.text) else { return nil }
+        /// Nil for any other text. `needsAll` when a part of `range` is not enough.
+        func spans(for text: String, language: String, in range: NSRange, needsAll: Bool) -> [SyntaxSpan]? {
+            guard language == self.language, let part = parts.first(where: {
+                let common = NSIntersectionRange($0.range, range)
+                return needsAll ? common == range : common.length > 0
+            }), text.isSameText(as: self.text) else { return nil }
             return part.spans.compactMap { span in
                 let clipped = NSIntersectionRange(span.range, range)
                 return clipped.length > 0 ? SyntaxSpan(range: clipped, token: span.token) : nil

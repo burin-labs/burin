@@ -5,6 +5,7 @@
 //  Non-blocking readiness signal for project-local capabilities.
 //
 
+import BurinHostCoreBindings
 import Foundation
 
 /// Makes an untrusted folder visible before a turn silently loses its workspace
@@ -57,7 +58,7 @@ public struct WorkspaceTrustReadiness: ReadinessCheck {
         let workspaceID = WorkspaceTrustStore.workspaceID(for: normalizedRoot)
         return ReadinessConcern(
             cause: .workspaceTrustNotGranted,
-            summary: "This folder is read-only. Burin can read it but will not run commands or change files.",
+            summary: "This folder is read-only. \(BurinHostCoreBindings.readOnlyUntilTrusted())",
             remedy: "Trust this folder to allow commands and edits, and to turn on its hooks, extensions, "
                 + "connected services, skills, agents, pipelines, and permission rules.",
             diagnostic: "workspace_id=\(workspaceID) trust=untrusted workspace_permission_layer=suppressed"

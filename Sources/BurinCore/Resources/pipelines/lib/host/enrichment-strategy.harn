@@ -11,8 +11,9 @@ import {
 import { parse_json_or_nil } from "../types/coerce"
 import { ScanResult, scan_result_from_value } from "../types/host-adapter"
 import { select_files_to_show, text_to_show } from "./file-access"
+import { host_folder_is_trusted } from "./folder-trust"
 import { host_metadata_get } from "./metadata"
-import { host_list_entries, host_read_text } from "./workspace"
+import { host_list_entries, host_project_root, host_read_text } from "./workspace"
 
 // ── Enrichment targets ──────────────────────────────────────────────
 /** One bounded file excerpt used to ground enrichment. */
@@ -487,6 +488,9 @@ pub fn metadata_ready_state(store: dict) -> string {
 // ── Helpers ─────────────────────────────────────────────────────────
 /** Load and normalize the persisted scanner artifact at its owning boundary. */
 pub fn load_scan_result_for_enrichment(harness: Harness) -> ScanResult? {
+  if !host_folder_is_trusted(harness.env, host_project_root(harness)) {
+    return nil
+  }
   const text = host_read_text(harness, ".burin/index/scan-result.json")
   guard text else {
     return nil

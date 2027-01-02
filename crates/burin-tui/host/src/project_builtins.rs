@@ -34,6 +34,9 @@ impl BurinHostResponder {
             // learning loop on the eval surface: the pipeline round-trips
             // `host_metadata_get`/`host_metadata_set`, which were no-ops here
             // before (this arm fell through to the `Value::Null` catch-all).
+            //
+            // What a folder saved about itself counts once it is trusted.
+            "metadata_get" if !self.workspace_is_trusted() => HostResponse::Ok(Value::Null),
             "metadata_get" => directory_metadata::respond_get(&self.project_root, args),
             "metadata_set" => directory_metadata::respond_set(&self.project_root, args),
             // Every `metadata_set` has already saved its change.

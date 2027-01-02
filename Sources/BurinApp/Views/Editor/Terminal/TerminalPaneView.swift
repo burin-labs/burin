@@ -55,14 +55,23 @@ class TerminalTabManager: ObservableObject {
         defaultWorkingDirectory = dir
     }
 
-    func addSession() {
+    func addSession() { activeSessionId = newSession().id }
+
+    /// The chosen tab stays in front, so it is also the one left after the split.
+    func split(_ mode: SplitMode) {
+        splitMode = mode
+        splitSessionId = splitSessionId ?? (sessions.first { $0.id != activeSessionId } ?? newSession()).id
+        focusActiveTerminal()
+    }
+
+    private func newSession() -> TerminalSession {
         let index = sessions.count + 1
         let session = TerminalSession(
             name: String(localized: "Terminal \(index)"),
             workingDirectory: defaultWorkingDirectory
         )
         sessions.append(session)
-        activeSessionId = session.id
+        return session
     }
 
     /// Returns false when the request's folder may not run its code.
@@ -109,6 +118,7 @@ class TerminalTabManager: ObservableObject {
 
 struct SingleTerminalView: View {
     @ObservedObject var session: TerminalSession
+    let isInFront: Bool
     @Environment(\.colorScheme) private var colorScheme
 
     private var isDarkTerminal: Bool {
@@ -131,7 +141,7 @@ struct SingleTerminalView: View {
 
     var body: some View {
         PTYTerminalViewRepresentable(
-            session: session, terminal: session.terminal, isDarkTheme: isDarkTerminal, font: font
+            session: session, terminal: session.terminal, isInFront: isInFront, isDarkTheme: isDarkTerminal, font: font
         )
     }
 }
@@ -168,12 +178,12 @@ struct TerminalPaneView: View {
                             Label(L10n.Terminal.splitSingle, systemImage: "rectangle")
                         }
                         Button {
-                            enableSplit(.horizontal)
+                            tabManager.split(.horizontal)
                         } label: {
                             Label(L10n.Terminal.splitHorizontal, systemImage: "rectangle.split.1x2")
                         }
                         Button {
-                            enableSplit(.vertical)
+                            tabManager.split(.vertical)
                         } label: {
                             Label(L10n.Terminal.splitVertical, systemImage: "rectangle.split.2x1")
                         }
@@ -279,7 +289,9 @@ struct TerminalPaneView: View {
         let layout = tabManager.splitMode == .horizontal
             ? AnyLayout(VStackLayout(spacing: 1)) : AnyLayout(HStackLayout(spacing: 1))
         return layout {
-            ForEach(tabManager.shownSessions) { SingleTerminalView(session: $0) }
+            ForEach(tabManager.shownSessions) { session in
+                SingleTerminalView(session: session, isInFront: session.id == tabManager.activeSessionId)
+            }
         }
         .background(BurinColors.border)
     }
@@ -291,16 +303,6 @@ struct TerminalPaneView: View {
         case .single: return "rectangle"
         case .horizontal: return "rectangle.split.1x2"
         case .vertical: return "rectangle.split.2x1"
-        }
-    }
-
-    private func enableSplit(_ mode: SplitMode) {
-        tabManager.splitMode = mode
-        if tabManager.splitSessionId == nil {
-            if tabManager.sessions.count < 2 {
-                tabManager.addSession()
-            }
-            tabManager.splitSessionId = tabManager.sessions.first(where: { $0.id != tabManager.activeSessionId })?.id
         }
     }
 }
