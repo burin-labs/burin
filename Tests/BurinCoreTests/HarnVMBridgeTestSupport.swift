@@ -154,6 +154,16 @@ private func fakeHarnIngressHelpers() -> String {
 
 private func fakeHarnPromptIngressHelpers() -> String {
     """
+    # Harn sends a helper's steps on the chat's connection, marked with the helper's own session.
+    def emit_helper_steps(sid):
+        for session, update in [
+            (sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "from the chat"}}),
+            ("helper-session", {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "from the helper"}}),
+            ("helper-session", {"sessionUpdate": "tool_call_update", "toolCallId": "helper-call", "title": "helper-read", "status": "completed"}),
+        ]:
+            print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session,
+                "promptCorrelation": {"messageId": prompt_correlation}, "update": update}}), flush=True)
+
     def emit_old_prompt_ingress(sid):
         for offset, method in enumerate(["builtin_call", "skill/match", "session/request_permission", "host/capabilities"]):
             for seq, correlation in enumerate([{"messageId": previous_prompt_correlation}, None]):
@@ -277,6 +287,8 @@ private func fakeHarnScriptPromptHandlers() -> String {
                 previous_prompt_correlation, prompt_correlation = prompt_correlation, message["params"].get("messageId")
                 if os.environ.get("BURIN_FAKE_HARN_WARM_INGRESS") == "1":
                     emit_active_ingress(session_seq)
+                if os.environ.get("BURIN_FAKE_HARN_HELPER_STEPS") == "1":
+                    emit_helper_steps(session_identity(session_seq))
                 if session_seq > 1:
                     time.sleep(float(os.environ.get("BURIN_FAKE_HARN_SECOND_PROMPT_DELAY", "0")))
                 if os.environ.get("BURIN_FAKE_HARN_WARM_HOST") == "1":
