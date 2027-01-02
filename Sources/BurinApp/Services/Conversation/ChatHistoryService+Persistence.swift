@@ -168,7 +168,7 @@ extension ChatHistoryService {
     /// a chat without a session, so sending it again starts a new one.
     private func keepingUnsent(of row: SavedConversation) -> SavedConversation? {
         let unsent = row.messages.filter(\.isUnsent)
-        guard !unsent.isEmpty, !waitingDeletions.contains(where: { $0.chatID == row.id || $0.chatID == nil }) else { return nil }
+        guard !unsent.isEmpty, !waitingDeletions.contains(where: { $0.covers(row.id) }) else { return nil }
         var kept = row
         kept.messages = unsent
         kept.history = initialHistory(conversationId: row.id)
