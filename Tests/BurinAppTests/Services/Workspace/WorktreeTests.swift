@@ -136,6 +136,20 @@ final class GitServiceWorktreeParsingTests: XCTestCase {
         XCTAssertNil(ctx.mainRepoPath)
     }
 
+    func testASubmoduleIsNotAWorktree() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("submodule-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        // As git writes them: in a repository, and in one of its worktrees.
+        for place in ["../.git/modules/library", "../../main/.git/worktrees/feature/modules/library"] {
+            try Data("gitdir: \(place)\n".utf8).write(to: directory.appendingPathComponent(".git"))
+            let found = await GitService().detectWorktreeContext(at: directory.path)
+            XCTAssertFalse(found.isWorktree, place)
+            XCTAssertNil(found.mainRepoPath, place)
+        }
+    }
+
     func testDetectWorktreeContextLinkedWorktree() async {
         // Simulate a linked worktree: .git is a file pointing to main repo
         let tmpDir = NSTemporaryDirectory() + "burin-test-\(UUID().uuidString)"
