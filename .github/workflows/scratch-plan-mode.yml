@@ -68,8 +68,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - code: the traced change
+          - code: the change
             commit: HEAD
+            filter: TaskLinkTests
+            rounds: 1 2 3 4 5 6 7 8 9 10
+          - code: the old wait, which must fail
+            commit: 0b232efb
+            filter: TaskLinkTests/testAnEarlierCommandDoesNotEndTheWaitOfALaterOne
+            rounds: 1 2 3
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -115,11 +121,11 @@ jobs:
           BURIN_SKIP_KEYCHAIN: "1"
         run: |
           failed=0
-          for round in 1 2 3 4 5 6 7 8 9 10; do
+          for round in ${{ matrix.rounds }}; do
             echo "SCRATCH round $round"
             make -o host-core -o tui-binary swift-test \
-              ARGS='--skip-build --parallel --verbose --filter TaskLinkTests' \
+              ARGS='--skip-build --parallel --verbose --filter ${{ matrix.filter }}' \
               || failed=$((failed + 1))
           done
-          echo "SCRATCH rounds with a failure: $failed of 10"
+          echo "SCRATCH rounds with a failure: $failed"
           test "$failed" = 0

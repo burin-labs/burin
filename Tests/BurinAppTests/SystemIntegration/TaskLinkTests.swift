@@ -162,6 +162,18 @@ final class TaskLinkTests: XCTestCase {
         XCTAssertFalse(boxTexts.contains("/plan "), "an old command reached the box")
     }
 
+    /// Each command waits five seconds of its own for the box.
+    func testAnEarlierCommandDoesNotEndTheWaitOfALaterOne() throws {
+        try openProject()
+        try closePane()
+        window.services.focusMessageBox()
+        window.settle(3)
+        window.services.focusMessageBox(start: "/plan ")
+        window.settle(3)
+        NotificationCenter.default.post(name: .toggleSidebar, object: window.services)
+        assertBoxShows("/plan ")
+    }
+
     func testPlanModeStartsAPlanOnlyInAnEmptyBox() throws {
         try openProject()
         try closePane()
@@ -209,25 +221,8 @@ final class TaskLinkTests: XCTestCase {
         XCTAssertTrue(window.wait { wasSent }, "the task was not sent")
     }
 
-    private var trace: [Any] = []
-
     private func openProject() throws {
         window = try MountedEditorWindow(files: ["notes.txt": "notes"])
-        trace = [
-            NotificationCenter.default.addObserver(forName: NSTextView.didChangeSelectionNotification, object: nil, queue: nil) { note in
-                let view = note.object as? NSTextView
-                let from = Thread.callStackSymbols.dropFirst(2).prefix(22)
-                    .map { $0.split(separator: " ", omittingEmptySubsequences: true).dropFirst().filter { !$0.hasPrefix("0x") }.joined(separator: " ").prefix(110) }
-                    .joined(separator: " | ")
-                MainActor.assumeIsolated {
-                    guard let view, view.isFieldEditor else { return }
-                    print("TRACE \(Date().timeIntervalSinceReferenceDate) selection \(view.selectedRange()) in '\(view.string)' from \(from)")
-                }
-            },
-            try XCTUnwrap(window.hosting.window).observe(\.firstResponder, options: .new) { _, change in
-                print("TRACE \(Date().timeIntervalSinceReferenceDate) keyboard: \(type(of: change.newValue as Any)) \(String(describing: change.newValue).prefix(60))")
-            }
-        ]
         let conversation = window.services.conversation
         XCTAssertTrue(window.wait(60) {
             conversation.projectRoot == window.directory.path && conversation.openingWorkspace == nil && hasBox
@@ -249,7 +244,6 @@ final class TaskLinkTests: XCTestCase {
         }
         XCTAssertTrue(window.wait(10) { field != nil }, "the message box never got the keyboard", line: line)
         window.settle(0.2)
-        print("TRACE \(Date().timeIntervalSinceReferenceDate) typing '\(text)' over \(String(describing: field?.selectedRange())) in '\(field?.string ?? "")'")
         field?.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
     }
 
