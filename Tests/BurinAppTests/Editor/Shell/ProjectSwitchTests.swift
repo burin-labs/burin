@@ -95,6 +95,8 @@ final class ProjectSwitchTests: XCTestCase {
             return nil
         }))
         defer { ["first", "second"].forEach { search.letGo(path($0)) } }
+        // A held search keeps a thread of the pool they all share.
+        ["first", "second"].forEach { gate.letGo(path($0)) }
         for project in ["first", "second"] {
             WorkspaceStateManager.shared.clear(for: Workspace(primaryPath: path(project)))
             window.fileSystem.openFolder(at: path(project))
