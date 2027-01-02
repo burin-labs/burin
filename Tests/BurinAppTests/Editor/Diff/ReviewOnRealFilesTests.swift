@@ -413,7 +413,10 @@ final class ReviewOnRealFilesTests: XCTestCase {
     // MARK: - Helpers
 
     private var path: String { folder + "/a.txt" }
-    private var file: String? { try? String(contentsOfFile: path, encoding: .utf8) }
+    /// Reading with an encoding would drop a byte order mark.
+    private var file: String? {
+        (try? Data(contentsOf: URL(fileURLWithPath: path))).map { String(decoding: $0, as: UTF8.self) }
+    }
     private func write(_ text: String) throws { try text.write(toFile: path, atomically: true, encoding: .utf8) }
 
     /// What the bar above the editor does for the open file.
