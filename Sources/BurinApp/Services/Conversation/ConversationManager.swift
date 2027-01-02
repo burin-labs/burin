@@ -562,6 +562,7 @@ class ConversationManager: ObservableObject {
     }
     private var projectCancellables: Set<AnyCancellable> = []
     private var trustCancellable: AnyCancellable?
+    private var privacyCancellable: AnyCancellable?
     /// What the running reply was told about its folder.
     var replyTrust: ReplyTrust?
     // The observer tokens below are `nonisolated(unsafe)`: they are written
@@ -624,6 +625,9 @@ class ConversationManager: ObservableObject {
         followProject()
 
         trustCancellable = FolderTrustWatcher.shared.changes.sink { [weak self] in self?.stopIfTrustWasTakenAway() }
+        privacyCancellable = FolderTrustWatcher.shared.privacyChanges.sink { [weak self] profile in
+            self?.stopIfPrivacyTightened(to: profile)
+        }
 
         startObservingWorkerControlIntents()
         startObservingSubagentLifecycleControlIntents()

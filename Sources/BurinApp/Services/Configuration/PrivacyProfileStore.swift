@@ -38,6 +38,11 @@ final class PrivacyProfileStore: ObservableObject {
         notificationCenter.publisher(for: NSApplication.didBecomeActiveNotification)
             .sink { [weak self] _ in self?.reloadFromDisk() }
             .store(in: &subscriptions)
+        if configPath == PrivacyProfile.configPath() {
+            FolderTrustWatcher.shared.privacyChanges
+                .sink { [weak self] _ in self?.reloadFromDisk() }
+                .store(in: &subscriptions)
+        }
     }
 
     func setInferenceReach(_ value: InferenceReach) {

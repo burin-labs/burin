@@ -169,6 +169,9 @@ extension ConversationManager {
                 outcome = .unavailable
             }
             guard let self, self.draftConversationID == ownerDraft else { return }
+            if case .unavailable = outcome, self.executionGeneration == ownerGeneration, steer.bridge.savedPrivacyTightened {
+                self.stopForPrivacyChange()
+            }
             self.settleSteering(steer, outcome: outcome, stopped: self.executionGeneration != ownerGeneration)
         }
     }

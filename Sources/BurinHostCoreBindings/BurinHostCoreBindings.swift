@@ -2280,6 +2280,60 @@ public func FfiConverterTypeNativeMonitorBatch_lower(_ value: NativeMonitorBatch
 }
 
 
+public struct PrivacyProfile: Equatable, Hashable {
+    public let inferenceReach: InferenceReach
+    public let allowTrainingDiscounts: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(inferenceReach: InferenceReach, allowTrainingDiscounts: Bool) {
+        self.inferenceReach = inferenceReach
+        self.allowTrainingDiscounts = allowTrainingDiscounts
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension PrivacyProfile: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypePrivacyProfile: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> PrivacyProfile {
+        return
+            try PrivacyProfile(
+                inferenceReach: FfiConverterTypeInferenceReach.read(from: &buf), 
+                allowTrainingDiscounts: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: PrivacyProfile, into buf: inout [UInt8]) {
+        FfiConverterTypeInferenceReach.write(value.inferenceReach, into: &buf)
+        FfiConverterBool.write(value.allowTrainingDiscounts, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePrivacyProfile_lift(_ buf: RustBuffer) throws -> PrivacyProfile {
+    return try FfiConverterTypePrivacyProfile.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypePrivacyProfile_lower(_ value: PrivacyProfile) -> RustBuffer {
+    return FfiConverterTypePrivacyProfile.lower(value)
+}
+
+
 public struct ProviderInventoryEntry: Equatable, Hashable {
     public let provider: String
     public let inventory: ProviderInventory
@@ -5247,6 +5301,15 @@ public func prepareDefaultHarnStateDirectory(projectRoot: String) -> String  {
     )
 })
 }
+public func privacyTightened(saved: PrivacyProfile, launched: PrivacyProfile) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_burin_host_core_ffi_fn_func_privacy_tightened(
+        FfiConverterTypePrivacyProfile_lower(saved),
+        FfiConverterTypePrivacyProfile_lower(launched),uniffiCallStatus
+    )
+})
+}
 public func questionNoAnswer() -> String  {
     return try!  FfiConverterString.lift(try! rustCall() {
         uniffiCallStatus in
@@ -5453,6 +5516,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_burin_host_core_ffi_checksum_func_prepare_default_harn_state_directory() != 55466) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_burin_host_core_ffi_checksum_func_privacy_tightened() != 5985) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_burin_host_core_ffi_checksum_func_question_no_answer() != 7421) {

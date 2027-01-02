@@ -330,6 +330,47 @@ final class AgentModeComposerSteeringTests: XCTestCase {
         }
     }
 
+    func testPrivacyStopReturnsUnreadMessagesBeforeTheDraft() async throws {
+        try await checkPrivacyStop(betweenReplies: false)
+    }
+
+    func testPrivacyChangeBetweenRepliesReturnsTheMessageHarnStillHolds() async throws {
+        try await checkPrivacyStop(betweenReplies: true)
+    }
+
+    private func checkPrivacyStop(betweenReplies: Bool) async throws {
+        let directory = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let path = directory.appendingPathComponent("config.json").path
+        try PrivacyProfile.update(path: path) { $0.inferenceReach = .anyHosted }
+        try await withWaitingMessages(.agent, privacyPath: path) { fixture, vm, log in
+            let manager = fixture.manager
+            fixture.post(insert: "waiting", submit: true)
+            await TestWait.until("the steer reached the agent") { steerDeliveries(in: log).count == 1 }
+            if betweenReplies {
+                vm.sendNotification(method: "test/complete", params: nil)
+                await TestWait.until("Harn still holds a message between replies") { vm.isBetweenReplies }
+            }
+            let tighter = try PrivacyProfile.update(path: path) { $0.inferenceReach = .localOnly }
+            if betweenReplies {
+                XCTAssertTrue(manager.stopIfPrivacyTightened(to: tighter))
+            } else {
+                // The next send reaches the admission check before the watcher.
+                fixture.post(insert: "late", submit: true)
+                await TestWait.until("the blocked steer stops the reply") { !manager.isProcessing }
+            }
+            XCTAssertFalse(manager.isProcessing)
+            fixture.post(insert: "draft", submit: false)
+            vm.sendNotification(method: "test/release", params: nil)
+            let restored = await fixture.waitForDraft(betweenReplies ? "waiting\ndraft" : "waiting\nlate\ndraft")
+            XCTAssertTrue(restored)
+            XCTAssertTrue(manager.pendingSteeringEntries.isEmpty)
+            XCTAssertEqual(steerDeliveries(in: log).count, 1)
+            XCTAssertEqual(manager.entries.filter { $0.text.contains("privacy settings changed") }.count, betweenReplies ? 0 : 1)
+        }
+    }
+
     func testStopHonorsReplacementAndWithdrawal() async throws {
         try await withWaitingMessages(.agent) { fixture, vm, log in
             let manager = fixture.manager
@@ -411,6 +452,7 @@ final class AgentModeComposerSteeringTests: XCTestCase {
 
     private func withWaitingMessages(
         _ surface: AdmissionComposerFixture.Surface,
+        privacyPath: String = PrivacyProfile.configPath(),
         check: @MainActor (AdmissionComposerFixture, HarnVMBridge, URL) async throws -> Void
     ) async throws {
         let fixture = try AdmissionComposerFixture(surface: surface, window: .preparing)
@@ -421,7 +463,7 @@ final class AgentModeComposerSteeringTests: XCTestCase {
         let pipeline = root.appendingPathComponent("test.harn")
         try "pipeline test() { }\n".write(to: pipeline, atomically: true, encoding: .utf8)
         try steerFakeHarnScript().write(to: script, atomically: true, encoding: .utf8)
-        let vm = steerFakeHarnBridge(script: script, log: log)
+        let vm = steerFakeHarnBridge(script: script, log: log, privacyPath: privacyPath)
         defer { vm.close(); fixture.close() }
         manager.admittingTurn = false
         manager.isProcessing = true
@@ -523,7 +565,9 @@ private func steerFakeHarnScript() -> String {
     """
 }
 
-private func steerFakeHarnBridge(script: URL, log: URL, supportsSteer: Bool = true) -> HarnVMBridge {
+private func steerFakeHarnBridge(
+    script: URL, log: URL, supportsSteer: Bool = true, privacyPath: String = PrivacyProfile.configPath()
+) -> HarnVMBridge {
     HarnAgentTurn(
         binaryPath: "/usr/bin/python3",
         config: HarnVMConfig(
@@ -532,7 +576,8 @@ private func steerFakeHarnBridge(script: URL, log: URL, supportsSteer: Bool = tr
             extraEnvironment: [
                 "BURIN_APP_FAKE_HARN_LOG": log.path,
                 "BURIN_APP_FAKE_HARN_STEER": supportsSteer ? "1" : "0"
-            ]
+            ],
+            privacyProfilePath: privacyPath
         )
     ).bridge
 }

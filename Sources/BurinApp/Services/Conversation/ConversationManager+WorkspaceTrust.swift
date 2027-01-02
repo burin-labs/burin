@@ -71,15 +71,34 @@ extension ConversationManager {
         let isLost = replyTrust?.wasTrusted == true && isTrusted == false
         let stops = (isProcessing || admittingTurn) && (isLost || activeVMBridge?.outlivesFolderTrust == true)
         if stops {
-            let bridge = activeVMBridge
             let usedTools = entries.reversed().prefix { $0.kind != .userMessage }.contains { $0.kind == .toolCall }
-            cancelCurrentOperation()
-            bridge?.endPrograms()
-            workspaceRuntime.retire()
-            appendConversationSystemEntry(usedTools ? "\(Self.stoppedWithoutTrust) \(Self.serverMayStillRun)" : Self.stoppedWithoutTrust)
+            stopReply(notice: usedTools ? "\(Self.stoppedWithoutTrust) \(Self.serverMayStillRun)" : Self.stoppedWithoutTrust)
         }
         workspaceRuntime.retireIfTrustWasTakenAway()
         return stops
+    }
+
+    @discardableResult
+    func stopIfPrivacyTightened(to profile: PrivacyProfile?) -> Bool {
+        guard let bridge = activeVMBridge, bridge.privacyTightened(to: profile) else { return false }
+        return stopForPrivacyChange()
+    }
+
+    @discardableResult
+    func stopForPrivacyChange() -> Bool {
+        guard isProcessing || admittingTurn else { return false }
+        let notice = activeVMBridge?.isBetweenReplies == true
+            ? nil : String(localized: "Burin stopped this reply because your privacy settings changed.")
+        stopReply(notice: notice)
+        return true
+    }
+
+    private func stopReply(notice: String?) {
+        let bridge = activeVMBridge
+        cancelCurrentOperation()
+        bridge?.endPrograms()
+        workspaceRuntime.retire()
+        if let notice { appendConversationSystemEntry(notice) }
     }
 
     func appendConversationSystemEntry(_ text: String, level: TranscriptNoticeLevel = .info) {

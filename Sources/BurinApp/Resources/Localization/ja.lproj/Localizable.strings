@@ -3,6 +3,7 @@
 "Trust this folder to run its code." = "コードを実行するには、このフォルダを信頼してください。";
 "Burin stopped debugging because the folder is no longer trusted." = "フォルダが信頼されなくなったため、Burinはデバッグを停止しました。";
 "Burin stopped this reply because the folder is no longer trusted." = "フォルダが信頼済みではなくなったため、Burin はこの返信を停止しました。";
+"Burin stopped this reply because your privacy settings changed." = "プライバシー設定が変更されたため、Burin はこの返信を停止しました。";
 "The model returned no code for %@. Nothing was changed." = "モデルは %@ のコードを返しませんでした。何も変更されていません。";
 "Burin could not edit %@. Nothing was changed." = "Burin は %@ を編集できませんでした。何も変更されていません。";
 "The model gave no answer. Nothing was reviewed." = "モデルから回答がありませんでした。何もレビューされていません。";

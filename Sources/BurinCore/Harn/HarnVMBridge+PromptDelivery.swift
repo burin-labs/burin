@@ -31,6 +31,21 @@ struct PendingPromptDelivery: Sendable {
 }
 
 extension HarnVMBridge {
+    /// Compare with the profile in this process, even if a looser choice was
+    /// saved in the meantime. An unreadable profile cannot authorize a reply.
+    public func privacyTightened(to profile: PrivacyProfile?) -> Bool {
+        guard let launched = launchedPrivacy.withLock({ $0 }) else { return false }
+        return profile?.isTighter(than: launched) ?? true
+    }
+
+    public var savedPrivacyTightened: Bool {
+        privacyTightened(to: try? PrivacyProfile.loadValidated(path: config.privacyProfilePath))
+    }
+
+    public var isBetweenReplies: Bool {
+        serialQueue.sync { promptRequestIDIsClear && !deliveredTurnRunning && !pendingDeliveries.isEmpty }
+    }
+
     /// JSON-RPC code Harn answers a withdrawn delivery prompt with.
     static let requestCancelledCode: Int32 = -32800
 

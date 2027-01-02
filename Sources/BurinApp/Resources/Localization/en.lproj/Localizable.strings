@@ -3,6 +3,7 @@
 "Trust this folder to run its code." = "Trust this folder to run its code.";
 "Burin stopped debugging because the folder is no longer trusted." = "Burin stopped debugging because the folder is no longer trusted.";
 "Burin stopped this reply because the folder is no longer trusted." = "Burin stopped this reply because the folder is no longer trusted.";
+"Burin stopped this reply because your privacy settings changed." = "Burin stopped this reply because your privacy settings changed.";
 "The model returned no code for %@. Nothing was changed." = "The model returned no code for %@. Nothing was changed.";
 "Burin could not edit %@. Nothing was changed." = "Burin could not edit %@. Nothing was changed.";
 "The model gave no answer. Nothing was reviewed." = "The model gave no answer. Nothing was reviewed.";

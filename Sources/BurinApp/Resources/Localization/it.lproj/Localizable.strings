@@ -3,6 +3,7 @@
 "Trust this folder to run its code." = "Autorizza questa cartella per eseguirne il codice.";
 "Burin stopped debugging because the folder is no longer trusted." = "Burin ha interrotto il debug perché la cartella non è più attendibile.";
 "Burin stopped this reply because the folder is no longer trusted." = "Burin ha interrotto questa risposta perché la cartella non è più attendibile.";
+"Burin stopped this reply because your privacy settings changed." = "Burin ha interrotto questa risposta perché le tue impostazioni sulla privacy sono cambiate.";
 "The model returned no code for %@. Nothing was changed." = "Il modello non ha restituito codice per %@. Non è stato modificato nulla.";
 "Burin could not edit %@. Nothing was changed." = "Burin non è riuscito a modificare %@. Non è stato modificato nulla.";
 "The model gave no answer. Nothing was reviewed." = "Il modello non ha dato alcuna risposta. Non è stato revisionato nulla.";

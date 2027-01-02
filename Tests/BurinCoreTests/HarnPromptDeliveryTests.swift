@@ -3,6 +3,34 @@ import XCTest
 @testable import BurinCore
 
 final class HarnPromptDeliveryTests: XCTestCase {
+    func testTightenedPrivacyBlocksTheFirstPromptBeforeTheWatcherRuns() async throws {
+        let files = try makeFakeHarnFiles(for: self, prefix: "privacy-before-prompt-")
+        let path = files.directory.appendingPathComponent("config.json").path
+        try PrivacyProfile.update(path: path) { $0.inferenceReach = .anyHosted }
+        let vm = makeHarnTestBridge(binaryPath: "/usr/bin/python3", config: HarnVMConfig(
+            timeoutSeconds: 30, launchArgumentsPrefix: [files.script.path],
+            extraEnvironment: ["BURIN_FAKE_HARN_LOG": files.log.path],
+            privacyProfilePath: path
+        ))
+        defer { vm.close() }
+        do {
+            try await vm.start(
+                pipelinePath: files.pipeline.path, task: "first", projectRoot: files.directory.path,
+                onSessionReady: { _ in
+                    do {
+                        try PrivacyProfile.update(path: path) { $0.inferenceReach = .localOnly }
+                    } catch {
+                        XCTFail("could not save privacy settings")
+                    }
+                }
+            )
+            XCTFail("the first prompt ran under the old limit")
+        } catch HarnVMError.cancelled {}
+        let records = try readFakeHarnLog(in: files.log)
+        XCTAssertTrue(records.contains { $0["method"] as? String == "session/new" })
+        XCTAssertFalse(records.contains { $0["method"] as? String == "session/prompt" })
+    }
+
     func testInsertionRequiresMatchingNonemptyReceiptBeforeAdoptingDeliveryTurn() async throws {
         for mode in ["missing", "empty", "whitespace", "mismatched", "valid"] {
             let files = try makeFakeHarnFiles(for: self, prefix: "delivery-receipt-\(mode)-")

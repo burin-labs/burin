@@ -3,6 +3,7 @@
 "Trust this folder to run its code." = "Confie nesta pasta para executar o código dela.";
 "Burin stopped debugging because the folder is no longer trusted." = "O Burin interrompeu a depuração porque a pasta não é mais confiável.";
 "Burin stopped this reply because the folder is no longer trusted." = "O Burin interrompeu esta resposta porque a pasta não é mais confiável.";
+"Burin stopped this reply because your privacy settings changed." = "O Burin interrompeu esta resposta porque suas configurações de privacidade mudaram.";
 "The model returned no code for %@. Nothing was changed." = "O modelo não retornou código para %@. Nada foi alterado.";
 "Burin could not edit %@. Nothing was changed." = "O Burin não conseguiu editar %@. Nada foi alterado.";
 "The model gave no answer. Nothing was reviewed." = "O modelo não deu nenhuma resposta. Nada foi revisado.";
