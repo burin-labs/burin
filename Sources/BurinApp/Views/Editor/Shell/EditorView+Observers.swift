@@ -279,7 +279,9 @@ extension EditorView {
         .sheet(isPresented: $showWorktreeManager) {
             worktreeManagerSheet
         }
-        .sheet(isPresented: $showRecoveryPrompt) {
+        // Captured here: read only inside the sheet, the list was still empty
+        // when the sheet came up, and there was nothing to restore.
+        .sheet(isPresented: Binding { !recoverableFiles.isEmpty } set: { if !$0 { recoverableFiles = [] } }) { [recoverableFiles] in
             RecoveryPromptView(
                 files: recoverableFiles,
                 warning: { $0.warning(openDocuments: OpenDocuments.everywhere) },
@@ -290,7 +292,6 @@ extension EditorView {
         // Also when another window on this project has answered.
         .onReceive(CrashCopies.shared.answered) { answered in
             recoverableFiles.removeAll { answered.contains($0.copy) }
-            if recoverableFiles.isEmpty { showRecoveryPrompt = false }
         }
         .modifier(DiffReviewSheetModifier(reviewState: conversation.reviewState))
         .onWindowCommand(.openAgentReview) { _ in
