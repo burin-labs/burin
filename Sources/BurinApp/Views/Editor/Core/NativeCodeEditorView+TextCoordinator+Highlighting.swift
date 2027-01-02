@@ -118,6 +118,25 @@ extension NativeCodeEditorView.Coordinator {
         lastAppliedFoldedLines = foldedLines
     }
 
+    /// Folds stay with their blocks once `oldText` has become this editor's text.
+    func moveFolds(from oldText: String, by changes: [TextReplacement]? = nil) {
+        guard !shownFolds.isEmpty else { return }
+        let changes = changes ?? TextMerge.replacements(from: oldText, to: currentText)
+        shownFolds = shownFolds.compactMap { $0.moved(by: changes, from: oldText as NSString, to: currentText as NSString) }
+        let moved = shownFolds.map(\.range)
+        // The others are found again soon. Until then one can have the line of a moved one.
+        foldRanges = moved + foldRanges.filter { !foldedLines.contains($0.startLine) }
+        foldedLines = Set(moved.map(\.startLine))
+        onFoldsMoved?(foldRanges, foldedLines)
+    }
+
+    /// New text has to be laid out with its folds, or without those that opened.
+    func layOutFoldsOfNewText() {
+        guard !foldedLines.isEmpty || !lastAppliedFoldedLines.isEmpty else { return }
+        applyFoldVisuals()
+        lastAppliedFoldedLines = foldedLines
+    }
+
     var folds: [EditorPlace.Fold] {
         foldedLines.sorted().compactMap { startLine in
             guard let fold = foldRanges.first(where: { $0.startLine == startLine }) else { return nil }
@@ -128,7 +147,7 @@ extension NativeCodeEditorView.Coordinator {
     /// For an editor whose text is not laid out yet and whose fold lines are
     /// those of `place`.
     func begin(at place: EditorPlace) {
-        cachedHiddenRanges = place.folds.map(\.hidden)
+        shownFolds = place.folds
         lastAppliedFoldedLines = Set(place.folds.map(\.range.startLine))
         documentView?.top = place.top
     }
@@ -146,7 +165,7 @@ extension NativeCodeEditorView.Coordinator {
 
         // Update cached hidden ranges — the layout manager delegate reads these
         // to zero line fragment heights and suppress glyph drawing.
-        cachedHiddenRanges = folds.map(\.hidden)
+        shownFolds = folds
 
         // Reset text attributes to visible defaults (highlighting will re-apply colors).
         isUpdatingFromTextView = true
