@@ -126,6 +126,33 @@ final class NativeRewindAcceptanceTests: XCTestCase {
         XCTAssertFalse(review.hasPendingEdits)
     }
 
+    /// Someone who stops an answer wants to see what it has already changed.
+    func testTheReviewListsWhatAStoppedAnswerChanged() async throws {
+        try SubprocessIntegrationTestSupport.requireOptIn()
+        let project = try makeGitProject()
+        let manager = try await makeManager(project)
+        let review = PendingEditsManager.shared
+        review.pendingEdits = []
+        defer { manager.cancelCurrentOperation(); review.pendingEdits = [] }
+        let notes = project.appendingPathComponent("notes.txt")
+
+        try script(manager, project: project, rows: [
+            ["id": "write", "scope": "agent.main", "consume": "once", "match": "*", "text": "Writing.",
+             "tool_calls": [["name": "edit", "arguments": ["action": "create", "path": "notes.txt", "content": "half\n", "overwrite": true] as [String: Any]]]],
+            ["id": "wait", "scope": "agent.main", "consume": "sticky", "match": "*", "text": "Waiting.",
+             "tool_calls": [["name": "run", "arguments": ["command": "sleep 60"]]]]
+        ])
+        XCTAssertTrue(manager.startTurn("Write notes.txt", images: [], contentBlocks: []))
+        try await waitUntil("the next step") {
+            FileManager.default.fileExists(atPath: notes.path) && manager.entries.contains { $0.kind == .toolCall && $0.toolName == "run" }
+        }
+        XCTAssertTrue(manager.isProcessing)
+        manager.cancelCurrentOperation()
+        try await waitUntil("the review", timeout: 20) { review.hasPendingEdits }
+        review.rejectAll()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: notes.path))
+    }
+
     /// Wall time per phase; assertions between phases are excluded.
     private struct PhaseClock {
         private var start = ContinuousClock.now
