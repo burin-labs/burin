@@ -1113,6 +1113,7 @@ pipeline test_a_project_in_burins_folder_opens_only_itself(harness: Harness) {
     "own/workers/app/.runs",
     "own/studio",
     "own/studio/seeds/one",
+    "own/studio/runs/app/one",
   ] {
     with_own_folder(
       harness,
