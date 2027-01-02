@@ -107,20 +107,28 @@ impl Provider {
     }
 
     pub fn start_with_usage(invalid_classifier: bool, tokens: Option<(usize, usize)>) -> Self {
-        Self::start_with_dispatch(invalid_classifier, tokens, None)
+        Self::start_with_dispatch(invalid_classifier, tokens, Vec::new())
     }
 
     /// Decide from the actual request history, including any served prefix.
     #[allow(dead_code)]
     pub fn start_with_run(command: &str) -> Self {
-        assert!(!command.is_empty());
-        Self::start_with_dispatch(false, REPORTED_TOKENS, Some(command.to_string()))
+        Self::start_with_runs(&[command])
+    }
+
+    /// One command after the other. Asked to review a command, it approves all
+    /// but the last of several.
+    #[allow(dead_code)]
+    pub fn start_with_runs(commands: &[&str]) -> Self {
+        assert!(commands.iter().all(|command| !command.is_empty()));
+        let commands = commands.iter().map(|command| command.to_string()).collect();
+        Self::start_with_dispatch(false, REPORTED_TOKENS, commands)
     }
 
     fn start_with_dispatch(
         invalid_classifier: bool,
         tokens: Option<(usize, usize)>,
-        dispatch: Option<String>,
+        dispatch: Vec<String>,
     ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -146,7 +154,7 @@ impl Provider {
                         &request,
                         invalid.load(Ordering::Acquire),
                         tokens,
-                        dispatch.as_deref(),
+                        &dispatch,
                     )
                 } else {
                     (
@@ -255,20 +263,23 @@ fn reply(
     request: &Value,
     invalid_classifier: bool,
     tokens: Option<(usize, usize)>,
-    dispatch: Option<&str>,
+    dispatch: &[String],
 ) -> (&'static str, String) {
     let schema = request
         .pointer("/response_format/json_schema/schema")
         .or_else(|| request.pointer("/response_format/schema"));
     let properties = schema.and_then(|schema| schema.get("properties"));
-    let run = dispatch.filter(|_| {
+    let done = request["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|message| message["role"] == "tool")
+        .count();
+    let run = dispatch.get(done).filter(|_| {
         properties.is_none()
             && request["tools"]
                 .as_array()
                 .is_some_and(|tools| tools.iter().any(|tool| tool["function"]["name"] == "run"))
-            && !request["messages"]
-                .as_array()
-                .is_some_and(|messages| messages.iter().any(|message| message["role"] == "tool"))
     });
     let text = if properties.is_some_and(|properties| properties.get("deliverable").is_some()) {
         if invalid_classifier {
@@ -295,12 +306,23 @@ fn reply(
             verdict["goal_assessment"] = json!({"kind":"unknown", "evidence_refs":[]});
         }
         verdict.to_string()
+    } else if properties.is_some_and(|properties| properties.get("risk").is_some()) {
+        let refused = dispatch.len() > 1
+            && dispatch
+                .last()
+                .is_some_and(|command| request["messages"].to_string().contains(command));
+        let (risk, authorization) = if refused {
+            ("high", "low")
+        } else {
+            ("low", "high")
+        };
+        json!({"risk":risk, "authorization":authorization, "rationale":"fixture"}).to_string()
     } else {
         "<user_response>ready</user_response><done>##DONE##</done>".to_string()
     };
     let native_call = run.map(|command| {
         json!({
-            "id": "studio-run", "type": "function",
+            "id": format!("studio-run-{done}"), "type": "function",
             "function": {"name": "run", "arguments": json!({"command": command}).to_string()}
         })
     });

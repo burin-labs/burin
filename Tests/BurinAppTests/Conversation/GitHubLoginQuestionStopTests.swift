@@ -53,6 +53,52 @@ final class GitHubLoginQuestionStopTests: XCTestCase {
         }
     }
 
+    /// The program says so while it answers a message. A chat that has gone on
+    /// to another program doesn't show it.
+    func testAChatSaysThatTheLoginWasUsed() async throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("burin-login-used-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (script, pipeline) = (folder.appendingPathComponent("program.py"), folder.appendingPathComponent("test.harn"))
+        try """
+        import json, sys
+        def send(message):
+            print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
+        for line in sys.stdin:
+            message = json.loads(line)
+            method = message.get("method")
+            if method == "session/prompt":
+                send({"method": "$/githubLoginUsed", "params": {}})
+            if "id" in message:
+                send({"id": message["id"], "result": {"sessionId": "test"} if method == "session/new" else {}})
+        """.write(to: script, atomically: true, encoding: .utf8)
+        try "pipeline test() { }\n".write(to: pipeline, atomically: true, encoding: .utf8)
+
+        for isCurrent in [true, false] {
+            let manager = ConversationManager()
+            let bridge = HarnAgentTurn(
+                binaryPath: "/usr/bin/python3",
+                config: HarnVMConfig(turnLifetime: .interactive, launchArgumentsPrefix: [script.path]),
+                keepsRuntimeAlive: true
+            ).bridge
+            let environment = IDEAgentEnvironment(from: manager)
+            let host = HarnHostServer(
+                context: AgentContext(projectRoot: folder.path, task: "test"), environment: environment,
+                delegate: MinimalAgentDelegate(), pipelineBridge: HarnPipelineBridge(agentDelegate: nil)
+            )
+            let generation = UUID()
+            manager.activeVMGeneration = isCurrent ? generation : UUID()
+            manager.wireAgentLoopHostEvents(host, vmBridge: bridge, environment: environment, generation: generation)
+
+            _ = try await bridge.start(pipelinePath: pipeline.path, task: "test", projectRoot: folder.path)
+            func lines() -> [String] { manager.entries.filter { $0.origin == .system }.map(\.text) }
+            if isCurrent { await TestWait.until("the line") { !lines().isEmpty } }
+            XCTAssertEqual(lines(), isCurrent ? ["GitHub access used your gh login"] : [])
+            bridge.close()
+        }
+    }
+
     private func leaveTheQuestion(by leaving: (ConversationManager) -> Void) async throws {
         let folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("burin-login-stop-\(UUID().uuidString)")

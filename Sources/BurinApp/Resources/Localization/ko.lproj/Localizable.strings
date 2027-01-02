@@ -28,6 +28,7 @@
 "See what agents were allowed to do in this project." = "이 프로젝트에서 에이전트에 허용된 작업을 확인하세요.";
 "Show in sidebar" = "사이드바에 표시";
 "Show which files a rewind restores and ask first, or rewind straight away. A rewind that would keep a file or cannot undo something still asks." = "되감기로 복원되는 파일을 보여 주고 먼저 확인하거나, 바로 되감습니다. 파일이 그대로 남거나 되돌릴 수 없는 작업이 있으면 계속 확인합니다.";
+"GitHub access used your gh login" = "GitHub 접근에 gh 로그인을 사용했습니다";
 "Use your GitHub login for gh commands" = "gh 명령에 GitHub 로그인 사용";
 "Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats." = "이슈 목록 보기 같은 읽기 전용 gh 명령이 비공개 저장소를 볼 수 있게 됩니다. 신뢰하는 폴더에서만 적용됩니다. 켜면 다음 메시지부터 적용되고, 끄면 열려 있는 채팅에서도 즉시 중단됩니다.";
 "When you rewind to a message" = "메시지로 되감을 때";
