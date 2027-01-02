@@ -1,4 +1,5 @@
 import Combine
+import Foundation
 import Observation
 
 /// Which file the window shows, and its symbols.
@@ -11,6 +12,7 @@ final class SelectedFile {
     var path: String? {
         didSet {
             if keyboardRequest?.path != path { keyboardRequest = nil }
+            if jump?.path != path { jump = nil }
             outline.show(path)
         }
     }
@@ -23,9 +25,20 @@ final class SelectedFile {
         let isFromClosingField: Bool
     }
 
+    /// A line to go to as soon as its file's editor is on screen.
+    struct Jump {
+        let path: String
+        let line: Int
+        /// Whether the line lights up for a moment.
+        var isMarked = false
+        var selections: [NSRange] = []
+    }
+
     @ObservationIgnored private(set) var keyboardRequest: KeyboardRequest?
+    /// Gone when another file is shown instead, or this one can't be opened.
+    @ObservationIgnored private var jump: Jump?
     /// For an editor that is on screen already.
-    @ObservationIgnored let keyboardRequested = PassthroughSubject<Void, Never>()
+    @ObservationIgnored let requested = PassthroughSubject<Void, Never>()
 
     /// Shows a file because the person asked for it, so what they type next goes
     /// there. What an agent, a debugger or a restored window shows sets `path`
@@ -33,7 +46,14 @@ final class SelectedFile {
     func open(_ newPath: String?, isFromClosingField: Bool = false) {
         keyboardRequest = newPath.map { KeyboardRequest(path: $0, isFromClosingField: isFromClosingField) }
         if path != newPath { path = newPath }
-        if newPath != nil { keyboardRequested.send() }
+        if newPath != nil { requested.send() }
+    }
+
+    /// Shows the jump's file too.
+    func go(to newJump: Jump) {
+        if path != newJump.path { path = newJump.path }
+        jump = newJump
+        requested.send()
     }
 
     func takeKeyboardRequest(for path: String?) -> KeyboardRequest? {
@@ -42,10 +62,11 @@ final class SelectedFile {
         return request
     }
 
-    @ObservationIgnored let outline: DocumentOutline
-
-    init(outline: DocumentOutline = DocumentOutline()) {
-        self.outline = outline
-        outline.didJump = { [weak self] in self?.open($0) }
+    func takeJump(in path: String?) -> Jump? {
+        guard let taken = jump, taken.path == path else { return nil }
+        jump = nil
+        return taken
     }
+
+    @ObservationIgnored let outline = DocumentOutline()
 }

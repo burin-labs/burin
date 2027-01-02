@@ -49,32 +49,11 @@ extension EditorView {
         let openState = location.openState(filePath: resolvedPath, fileContents: fileContents)
 
         openFile(at: openState.filePath)
-        selectedFilePath = openState.filePath
-        if let line = openState.line {
-            caret.move(toLine: max(1, line), column: max(1, openState.column ?? 1), in: openState.filePath)
-        }
-
-        Task { @MainActor in
-            await Task.yield()
-            if let line = openState.line {
-                let payload: [String: Any] = [
-                    "filePath": openState.filePath,
-                    "line": max(1, line),
-                    "source": "handoff"
-                ]
-                NotificationCenter.default.post(name: .editorScrollToLine, object: nil, userInfo: payload)
-                NotificationCenter.default.post(name: .editorFlashLine, object: nil, userInfo: payload)
-            }
-            if !openState.selectionRanges.isEmpty {
-                NotificationCenter.default.post(
-                    name: .setEditorSelections,
-                    object: nil,
-                    userInfo: [
-                        "filePath": openState.filePath,
-                        "ranges": openState.selectionRanges
-                    ]
-                )
-            }
-        }
+        guard let line = openState.line.map({ max(1, $0) }) else { return selectedFilePath = openState.filePath }
+        caret.move(toLine: line, column: max(1, openState.column ?? 1), in: openState.filePath)
+        services.go(
+            to: .init(path: openState.filePath, line: line, isMarked: true, selections: openState.selectionRanges),
+            takesKeyboard: false
+        )
     }
 }

@@ -256,7 +256,7 @@ struct CodeEditorView: View {
                         StickyScrollOverlay(
                             viewportState: viewportState,
                             colors: colors,
-                            filePath: filePath
+                            onChooseLine: go(toLine:)
                         )
                     }
 
@@ -273,13 +273,7 @@ struct CodeEditorView: View {
                             language: language,
                             syntax: document.syntax,
                             totalLines: lineCount,
-                            onScrollToLine: { line in
-                                NotificationCenter.default.post(
-                                    name: .editorScrollToLine,
-                                    object: nil,
-                                    userInfo: ["line": line, "filePath": filePath]
-                                )
-                            }
+                            onScrollToLine: go(toLine:)
                         )
                     }
                 }
@@ -371,13 +365,13 @@ final class EditorViewportState: ObservableObject {
 private struct StickyScrollOverlay: View {
     @ObservedObject var viewportState: EditorViewportState
     let colors: ThemeColors
-    let filePath: String
+    let onChooseLine: (Int) -> Void
 
     var body: some View {
         StickyScrollView(
             headers: viewportState.stickyHeaders,
             colors: colors,
-            filePath: filePath
+            onChooseLine: onChooseLine
         )
     }
 }

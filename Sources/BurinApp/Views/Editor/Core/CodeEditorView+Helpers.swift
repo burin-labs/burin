@@ -161,18 +161,7 @@ extension CodeEditorView {
                     ForEach(Array(referencesResults.enumerated()), id: \.offset) { _, ref in
                         Button(action: {
                             showReferencesPanel = false
-                            let targetLine = ref.range.start.line + 1
-                            onNavigate?(ref.filePath, targetLine)
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                                NotificationCenter.default.post(
-                                    name: .editorFlashLine,
-                                    object: nil,
-                                    userInfo: [
-                                        "line": targetLine,
-                                        "filePath": ref.filePath
-                                    ]
-                                )
-                            }
+                            onNavigate?(ref.filePath, ref.range.start.line + 1)
                                                 }, label: {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(URL(fileURLWithPath: ref.filePath).lastPathComponent)
@@ -285,12 +274,13 @@ extension CodeEditorView {
         goToLine.isVisible = false
         goToLine.text = ""
 
-        // Post a notification with the target line so the native editor can scroll to it
-        NotificationCenter.default.post(
-            name: .editorScrollToLine,
-            object: nil,
-            userInfo: ["line": targetLine, "filePath": filePath]
-        )
+        go(toLine: targetLine)
+    }
+
+    /// In this pane, also while another one is in use.
+    func go(toLine line: Int) {
+        onFocus?()
+        projectWindow?.go(to: .init(path: filePath, line: line), takesKeyboard: false)
     }
 
     // MARK: - Sticky Scroll
@@ -448,13 +438,7 @@ extension CodeEditorView {
             let locations = await lspManager.gotoDefinition(path: path, line: line, character: character)
             await MainActor.run {
                 if let first = locations.first {
-                    let targetLine = first.range.start.line + 1
-                    let isOtherFile = first.filePath != filePath
-                    onNavigate?(first.filePath, targetLine)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + (isOtherFile ? 0.3 : 0.1)) {
-                        NotificationCenter.default.post(name: .editorFlashLine, object: nil,
-                            userInfo: ["line": targetLine, "filePath": first.filePath])
-                    }
+                    onNavigate?(first.filePath, first.range.start.line + 1)
                 } else {
                     HoverTooltipWindow.showAnswer(String(localized: "No definition found"))
                 }

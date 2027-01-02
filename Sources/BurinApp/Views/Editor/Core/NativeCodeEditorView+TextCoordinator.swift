@@ -127,11 +127,11 @@ extension NativeCodeEditorView {
         weak var selection: SelectedFile? {
             didSet {
                 guard selection !== oldValue else { return }
-                keyboardRequests = selection?.keyboardRequested.sink { [weak self] in self?.takeKeyboardSoon() }
-                if selection != nil { takeKeyboardSoon() }
+                requests = selection?.requested.sink { [weak self] in self?.takeRequestsSoon() }
+                if selection != nil { takeRequestsSoon() }
             }
         }
-        private var keyboardRequests: AnyCancellable?
+        private var requests: AnyCancellable?
         /// While undo or redo, chosen in this editor, changes the document.
         var isGoingThroughHistory = false
         /// While the text view takes a change made outside it.

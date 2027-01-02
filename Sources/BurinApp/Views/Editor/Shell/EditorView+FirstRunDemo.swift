@@ -14,7 +14,7 @@ extension EditorView {
 
         let parserPath = (request.projectPath as NSString).appendingPathComponent("parser.js")
         fileSystem.revealFile(path: parserPath)
-        selectedFilePath = parserPath
+        services.go(to: .init(path: parserPath, line: 26, isMarked: true), takesKeyboard: false)
 
         Task { @MainActor in
             await Task.yield()
@@ -28,9 +28,6 @@ extension EditorView {
                     AssistiveCommandUserInfoKey.submit: true
                 ]
             )
-            let location: [AnyHashable: Any] = ["filePath": parserPath, "line": 26]
-            NotificationCenter.default.post(name: .editorScrollToLine, object: nil, userInfo: location)
-            NotificationCenter.default.post(name: .editorFlashLine, object: nil, userInfo: location)
         }
     }
 }

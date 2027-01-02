@@ -167,14 +167,26 @@ extension NativeCodeEditorView.Coordinator {
     }
 
     /// Not now: SwiftUI may still be putting the editor on screen.
-    func takeKeyboardSoon() {
+    func takeRequestsSoon() {
         DispatchQueue.main.async { [weak self] in
-            guard let self, let textView, let window = textView.window,
-                  let request = selection?.takeKeyboardRequest(for: filePath) else { return }
+            guard let self, let textView, let window = textView.window else { return }
+            if let jump = selection?.takeJump(in: filePath) {
+                scrollToLine(jump.line, in: textView)
+                if jump.isMarked { flashLine(jump.line, in: textView) }
+                if !jump.selections.isEmpty { select(jump.selections, in: textView) }
+            }
+            guard let request = selection?.takeKeyboardRequest(for: filePath) else { return }
             if !request.isFromClosingField, let field = window.firstResponder as? NSTextView,
                !(field is NativeEditorTextView), field.isEditable, !field.string.isEmpty { return }
             textView.takeKeyboard()
         }
+    }
+
+    private func select(_ ranges: [NSRange], in textView: NativeEditorTextView) {
+        let selections = NativeEditorSelectionEngine.normalizedRanges(ranges, textLength: (textView.string as NSString).length)
+        textView.setBurinSelectedRanges(selections)
+        if let primary = selections.first { textView.scrollRangeToVisible(primary) }
+        updateEditorStateProvider(from: textView, selections: selections)
     }
 
     /// An editor that has just come on screen has a caret too, or the status
@@ -272,44 +284,6 @@ extension NativeCodeEditorView.Coordinator {
 
         notificationObservers.append(
             NotificationCenter.default.addObserver(
-                forName: .editorScrollToLine,
-                object: nil,
-                queue: .main
-            ) { [weak self] notification in
-                let line = notification.userInfo?["line"] as? Int
-                let targetPath = notification.userInfo?["filePath"] as? String
-                MainActor.assumeIsolated {
-                    guard let self,
-                          let textView = self.textView,
-                          let line
-                    else { return }
-                    if let targetPath, targetPath != self.filePath { return }
-                    self.scrollToLine(line, in: textView)
-                }
-            }
-        )
-
-        notificationObservers.append(
-            NotificationCenter.default.addObserver(
-                forName: .editorFlashLine,
-                object: nil,
-                queue: .main
-            ) { [weak self] notification in
-                let line = notification.userInfo?["line"] as? Int
-                let targetPath = notification.userInfo?["filePath"] as? String
-                MainActor.assumeIsolated {
-                    guard let self,
-                          let textView = self.textView,
-                          let line
-                    else { return }
-                    if let targetPath, targetPath != self.filePath { return }
-                    self.flashLine(line, in: textView)
-                }
-            }
-        )
-
-        notificationObservers.append(
-            NotificationCenter.default.addObserver(
                 forName: .scrollToFindMatch,
                 object: nil,
                 queue: .main
@@ -359,15 +333,7 @@ extension NativeCodeEditorView.Coordinator {
                           let ranges
                     else { return }
                     if let targetPath, targetPath != self.filePath { return }
-                    let selections = NativeEditorSelectionEngine.normalizedRanges(
-                        ranges,
-                        textLength: (textView.string as NSString).length
-                    )
-                    textView.setBurinSelectedRanges(selections)
-                    if let primary = selections.first {
-                        textView.scrollRangeToVisible(primary)
-                    }
-                    self.updateEditorStateProvider(from: textView, selections: selections)
+                    self.select(ranges, in: textView)
                 }
             }
         )

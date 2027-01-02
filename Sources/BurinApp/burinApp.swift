@@ -582,8 +582,6 @@ extension Notification.Name {
     static let scrollToFindMatch = Notification.Name("burin.scrollToFindMatch")
     static let setEditorSelections = Notification.Name("burin.setEditorSelections")
     static let editorSelectionsChanged = Notification.Name("burin.editorSelectionsChanged")
-    static let editorScrollToLine = Notification.Name("burin.editorScrollToLine")
-    static let editorFlashLine = Notification.Name("burin.editorFlashLine")
     static let editorPeekDefinition = Notification.Name("burin.editorPeekDefinition")
     static let editorCursorMoved = Notification.Name("burin.editorCursorMoved")
     static let editorVisibleRangeChanged = Notification.Name("burin.editorVisibleRangeChanged")

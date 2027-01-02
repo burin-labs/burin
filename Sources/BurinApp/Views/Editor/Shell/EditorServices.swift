@@ -203,6 +203,14 @@ final class EditorServices: ObservableObject {
     init(gitHubService: GitHubService = GitHubService(), sessionReadiness: BurinSessionReadiness = .shared) {
         (self.gitHubService, self.sessionReadiness) = (gitHubService, sessionReadiness)
         conversation.windowServices = self
+        selection.outline.didJump = { [weak self] in self?.go(to: $0) }
+    }
+
+    /// Goes to a line of a file, now or as soon as its editor is on screen.
+    func go(to jump: SelectedFile.Jump, takesKeyboard: Bool = true, isFromClosingField: Bool = false) {
+        if selection.path == jump.path { splitState.focusPane(showing: jump.path) }
+        if takesKeyboard { selection.open(jump.path, isFromClosingField: isFromClosingField) }
+        selection.go(to: jump)
     }
 }
 

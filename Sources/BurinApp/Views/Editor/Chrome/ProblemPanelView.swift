@@ -11,7 +11,7 @@ import LSPClient
 
 struct ProblemPanelView: View {
     @ObservedObject var diagnosticsManager: DiagnosticsManager
-    @Binding var selectedFilePath: String?
+    let onChoose: (SelectedFile.Jump) -> Void
 
     // MARK: - Filter State
 
@@ -374,12 +374,7 @@ struct ProblemPanelView: View {
     }
 
     private func navigateTo(entry: DiagnosticEntry) {
-        selectedFilePath = entry.filePath
-        NotificationCenter.default.post(
-            name: .editorScrollToLine,
-            object: nil,
-            userInfo: ["line": entry.line + 1, "filePath": entry.filePath]
-        )
+        onChoose(.init(path: entry.filePath, line: entry.line + 1))
     }
 
     private func diagnosticRowAccessibilityLabel(_ entry: DiagnosticEntry) -> String {

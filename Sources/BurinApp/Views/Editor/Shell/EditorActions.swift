@@ -651,13 +651,7 @@ extension EditorView {
             // Scroll the selected file to its saved cursor position
             if canSelect, let selected = selectedFilePath,
                let line = state.tabState(for: selected)?.cursorPosition {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                    NotificationCenter.default.post(
-                        name: .editorScrollToLine,
-                        object: nil,
-                        userInfo: ["line": line]
-                    )
-                }
+                services.go(to: .init(path: selected, line: line), takesKeyboard: false)
             }
         }
 

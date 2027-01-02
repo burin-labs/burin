@@ -25,17 +25,12 @@ extension EditorView {
                     if let current = selectedFilePath {
                         navigationHistory.push(NavigationLocation(filePath: current, line: caret.line))
                     }
-                    openToType(navPath)
-                    navigationHistory.push(NavigationLocation(filePath: navPath, line: navLine))
-                }
-                if let line = navLine {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                        NotificationCenter.default.post(
-                            name: .editorScrollToLine,
-                            object: nil,
-                            userInfo: ["line": line, "filePath": navPath]
-                        )
+                    if let navLine {
+                        services.go(to: .init(path: navPath, line: navLine, isMarked: true))
+                    } else {
+                        openToType(navPath)
                     }
+                    navigationHistory.push(NavigationLocation(filePath: navPath, line: navLine))
                 }
             },
             onFixWithAI: { filePath, line, diagnostic in
@@ -175,7 +170,7 @@ extension EditorView {
                     assistant: llmPanel,
                     center: centerColumn.background(colors.editorBackground),
                     debugSidebar: DebugSidebarView(
-                        debugManager: debugManager, runs: services.recordedRuns, fileSystem: fileSystem, selectedFilePath: chosenFile()
+                        debugManager: debugManager, runs: services.recordedRuns, fileSystem: fileSystem, onChooseLine: { services.go(to: $0) }
                     )
                         .background(colors.panelBackground),
                     sessions: AgentSessionsPane().background(colors.panelBackground)
@@ -254,7 +249,7 @@ extension EditorView {
             if showSymbolSearch {
                 SymbolSearchView(
                     isPresented: $showSymbolSearch,
-                    selectedFilePath: chosenFile(isFromClosingField: true)
+                    onChoose: { services.go(to: $0, isFromClosingField: true) }
                 )
             }
 

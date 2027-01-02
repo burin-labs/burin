@@ -153,6 +153,12 @@ class EditorSplitState: ObservableObject {
         paneFiles[focusedPane] = path
     }
 
+    /// For the selected file, which a click into another pane leaves selected.
+    func focusPane(showing path: String) {
+        guard file(for: focusedPane) != path else { return }
+        if let pane = root.allPanes.first(where: { file(for: $0) == path }) { focus(pane) } else { selectFile(path) }
+    }
+
     func editorPane(_ pane: PaneID) -> EditorPane {
         EditorPane(id: pane, splitFrom: origins[pane])
     }

@@ -282,12 +282,7 @@ extension EditorView {
         .onWindowCommand(.debugNavigateToLine) { notification in
             if let filePath = notification.userInfo?["filePath"] as? String,
                let line = notification.userInfo?["line"] as? Int {
-                selectedFilePath = filePath
-                NotificationCenter.default.post(
-                    name: .editorScrollToLine,
-                    object: nil,
-                    userInfo: ["line": line]
-                )
+                services.go(to: .init(path: filePath, line: line), takesKeyboard: false)
             }
         }
         .onWindowCommand(.startDebugging) { _ in

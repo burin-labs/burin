@@ -213,16 +213,7 @@ extension EditorView {
                     )
                     let resolved = resolveWorkspaceRelativePath(span.templateUri)
                     fileSystem.revealFile(path: resolved)
-                    openToType(resolved)
-                    // Let the document load before addressing its native editor.
-                    try? await Task.sleep(nanoseconds: 100_000_000)
-                    let location: [AnyHashable: Any] = [
-                        "filePath": resolved,
-                        "line": span.templateLine,
-                        "column": span.templateCol
-                    ]
-                    NotificationCenter.default.post(name: .editorScrollToLine, object: nil, userInfo: location)
-                    NotificationCenter.default.post(name: .editorFlashLine, object: nil, userInfo: location)
+                    services.go(to: .init(path: resolved, line: span.templateLine, isMarked: true))
                 } catch {
                     contentViewObserversLogger.warning(
                         "promptProvenance lookup failed: \(String(describing: error), privacy: .public)"
@@ -293,7 +284,14 @@ extension EditorView {
 
     /// Agents post the same notification, and must not take the keyboard.
     func show(_ path: String, askedBy notification: Notification) {
-        if notification.userInfo?[Notification.isFromPerson] as? Bool == true { openToType(path) } else { selectedFilePath = path }
+        let isFromPerson = notification.userInfo?[Notification.isFromPerson] as? Bool == true
+        if let line = notification.userInfo?["line"] as? Int {
+            services.go(to: .init(path: path, line: line, isMarked: true), takesKeyboard: isFromPerson)
+        } else if isFromPerson {
+            openToType(path)
+        } else {
+            selectedFilePath = path
+        }
     }
 
     func resolveWorkspaceRelativePath(_ path: String) -> String {
