@@ -15,6 +15,8 @@ final class UnsavedWorkTests: XCTestCase {
     private final class DockableWindow: NSWindow {
         var isInDock = false
         override var isMiniaturized: Bool { isInDock }
+        /// A question brings its window forward. A test's stays off the screen.
+        override func makeKeyAndOrderFront(_ sender: Any?) {}
     }
 
     @MainActor
@@ -649,6 +651,27 @@ extension UnsavedWorkTests {
     }
 
     // MARK: - Save and Save All
+
+    func testAWindowShowsTheFileItsSavePanelNames() throws {
+        let window = try open("one")
+        let first = try newFile(in: window)
+        NotificationCenter.default.post(name: .newFile, object: nil)
+        wait { window.services.documents.all.values.filter(\.isUntitledDraft).count == 2 }
+        let (untitled, inFront) = (first.filePath, window.services.selection.path)
+        XCTAssertNotEqual(inFront, untitled)
+
+        var shown: [String?] = []
+        var named: [String?] = []
+        LeaveProjectQuestion.chooseLocation = { [unowned self] draft in
+            shown.append(window.services.selection.path)
+            named.append(draft.filePath)
+            return draft === first ? URL(fileURLWithPath: path("one/chosen.txt")) : nil
+        }
+        NotificationCenter.default.post(name: .saveAllFiles, object: nil)
+        XCTAssertEqual(named, [untitled, inFront])
+        XCTAssertEqual(shown, named)
+        XCTAssertEqual(window.services.selection.path, inFront, "the file from before did not come back")
+    }
 
     /// The file is gone from disk, so its text is only in its tab.
     func testSavingANewFileNeverTakesThePlaceOfAnOpenFileDeletedOnDisk() throws {

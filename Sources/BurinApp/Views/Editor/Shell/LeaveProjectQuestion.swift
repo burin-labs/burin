@@ -1,7 +1,7 @@
 import AppKit
 
-/// Asked before a window lets go of its project: another folder replaces it,
-/// the window closes, or Burin quits. Nothing unsaved goes, and no reply stops,
+/// Asked before tabs close, or a window lets go of its project: another folder
+/// replaces it, the window closes, or Burin quits. Nothing unsaved goes, and no reply stops,
 /// without the user saying so.
 @MainActor
 enum LeaveProjectQuestion {
@@ -14,12 +14,15 @@ enum LeaveProjectQuestion {
 
     static func mayLeave(unsaved: [DocumentModel], stopsReply: Bool) -> Bool {
         guard !unsaved.isEmpty || stopsReply else { return true }
-        let files = names(of: unsaved)
-        switch ask(files, stopsReply) {
+        switch answer(for: unsaved, stopsReply: stopsReply) {
         case .cancel: return false
         case .discard: return true
         case .save: return save(unsaved)
         }
+    }
+
+    static func answer(for unsaved: [DocumentModel], stopsReply: Bool = false) -> Answer {
+        ask(names(of: unsaved), stopsReply)
     }
 
     /// False when a file was not written, so that its edits stay open.
@@ -31,7 +34,7 @@ enum LeaveProjectQuestion {
     /// Asks where an untitled file goes and saves it there. It never takes the
     /// place of an open file with unsaved edits: the user chooses again.
     static func saveUntitled(_ draft: DocumentModel) -> Bool {
-        while let location = chooseLocation(draft) {
+        while let location = choosePlace(for: draft) {
             // Found too when a link leads to it. Its own path is then the place,
             // so that its tab shows what was saved.
             let taken = OpenDocuments.document(at: location.path).flatMap { $0 === draft ? nil : $0 }
@@ -50,6 +53,16 @@ enum LeaveProjectQuestion {
             return true
         }
         return false
+    }
+
+    /// The window shows the file while the save panel asks for its place.
+    private static func choosePlace(for draft: DocumentModel) -> URL? {
+        let services = ProjectWindows.shared.open.last { $0.documents.all[draft.filePath] === draft }
+        let shown = services?.selection.path
+        services?.selection.path = draft.filePath
+        defer { services?.selection.path = shown }
+        services?.window?.makeKeyAndOrderFront(nil)
+        return chooseLocation(draft)
     }
 
     /// Each file's name, with as many folders as tell it from the others.
