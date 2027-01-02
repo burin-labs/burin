@@ -13,7 +13,7 @@ enum BurinAccessibilityAnnouncementCenter {
     static func announce(_ message: String) {
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        let element: Any = NSApp.keyWindow ?? NSApplication.shared
+        let element: Any = NSApplication.shared.keyWindow ?? NSApplication.shared
         NSAccessibility.post(
             element: element,
             notification: .announcementRequested,

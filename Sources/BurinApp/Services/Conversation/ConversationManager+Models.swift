@@ -365,13 +365,6 @@ enum ChatMode: String, CaseIterable {
     }
 }
 
-/// Represents a file edit that can be undone/redone
-struct FileEditRecord {
-    let path: String
-    let oldContent: String
-    let newContent: String
-}
-
 @MainActor
 final class ConversationRuntimeState: ObservableObject {
     var activeTranscriptHost: HarnHostServer?

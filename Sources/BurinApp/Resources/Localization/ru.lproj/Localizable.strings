@@ -3960,3 +3960,6 @@
 "%@ was not opened" = "Файл %1$@ не открыт";
 "It is in no open project. Open its folder first with File > Open Folder..." = "Его нет ни в одном открытом проекте. Сначала откройте его папку: «Файл» > «Открыть папку...».";
 "Choose another name or folder, or cancel and save that file first." = "Выберите другое имя или папку либо отмените и сначала сохраните этот файл.";
+"%@ has changed since. It was left alone." = "Файл %1$@ с тех пор изменился. Он оставлен без изменений.";
+"%@ is not text. It was left alone." = "Файл %1$@ не является текстовым. Он оставлен без изменений.";
+"Other files changed too: %@" = "Также изменены другие файлы: %1$@";

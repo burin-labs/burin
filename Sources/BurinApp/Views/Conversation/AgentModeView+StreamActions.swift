@@ -119,7 +119,7 @@ extension AgentModeView {
     /// Stop the running turn. This is the only cancel in agent mode; the
     /// composer's keyboard submit steers instead.
     func stopAgent() {
-        conversation.cancelCurrentOperation()
+        conversation.stopAndReview()
     }
 
     /// Fold the @-mention attachment text into the outgoing message and clear

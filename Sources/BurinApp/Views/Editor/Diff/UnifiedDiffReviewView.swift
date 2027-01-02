@@ -42,6 +42,7 @@ struct UnifiedDiffReviewView: View {
     var acceptedCount: Int { edits.filter { $0.status == .accepted }.count }
     var rejectedCount: Int { edits.filter { $0.status == .rejected }.count }
     var hasAnyPending: Bool { pendingCount > 0 }
+    private var hasOpenQuestion: Bool { edits.contains { $0.status == .pending && $0.refusal == nil } }
 
     private var totalAdditions: Int { edits.reduce(0) { $0 + $1.totalAdditions } }
     private var totalDeletions: Int { edits.reduce(0) { $0 + $1.totalDeletions } }
@@ -77,6 +78,11 @@ struct UnifiedDiffReviewView: View {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     if let changeset = editsManager.reviewChangeset {
                         ReviewChangesetSummaryView(changeset: changeset)
+                    }
+                    if !editsManager.otherPaths.isEmpty {
+                        Text(L10n.AgentDiff.otherFilesChanged(editsManager.otherPaths))
+                            .font(.burin(BurinFontSize.body))
+                            .foregroundColor(.secondary)
                     }
                     if edits.isEmpty {
                         emptyState
@@ -161,7 +167,7 @@ struct UnifiedDiffReviewView: View {
 
             Spacer()
 
-            if hasAnyPending {
+            if hasOpenQuestion {
                 headerButton(
                     title: L10n.AgentDiff.rejectAll,
                     systemImage: "xmark",
@@ -169,7 +175,7 @@ struct UnifiedDiffReviewView: View {
                     hint: String(localized: "Reject every pending change and close the review")
                 ) {
                     editsManager.rejectAll()
-                    dismiss()
+                    if !hasAnyPending { dismiss() }
                 }
                 headerButton(
                     title: L10n.AgentDiff.acceptAll,
@@ -178,7 +184,7 @@ struct UnifiedDiffReviewView: View {
                     hint: String(localized: "Accept every pending change and close the review")
                 ) {
                     editsManager.acceptAll()
-                    dismiss()
+                    if !hasAnyPending { dismiss() }
                 }
             } else {
                 Button(L10n.AgentDiff.done) { dismiss() }

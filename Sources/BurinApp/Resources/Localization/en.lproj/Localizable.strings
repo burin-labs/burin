@@ -3961,3 +3961,6 @@
 "%@ was not opened" = "%1$@ was not opened";
 "It is in no open project. Open its folder first with File > Open Folder..." = "It is in no open project. Open its folder first with File > Open Folder...";
 "Choose another name or folder, or cancel and save that file first." = "Choose another name or folder, or cancel and save that file first.";
+"%@ has changed since. It was left alone." = "%1$@ has changed since. It was left alone.";
+"%@ is not text. It was left alone." = "%1$@ is not text. It was left alone.";
+"Other files changed too: %@" = "Other files changed too: %1$@";

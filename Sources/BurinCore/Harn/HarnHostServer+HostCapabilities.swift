@@ -449,6 +449,7 @@ extension HarnHostServer {
             "search": { params in self.handleWorkspaceSearch(params: params) },
             "validate_structured": { params in self.handleWorkspaceValidateStructured(params: params) },
             "invalidate_caches": { params in self.handleWorkspaceInvalidateCaches(params: params) },
+            "keep_for_review": { params in self.handleWorkspaceKeepForReview(params: params) },
             "service_status": { _ in self.handleWorkspaceServiceStatus() },
             "service_stop": { _ in await self.handleWorkspaceServiceStop() },
             "metadata_summary": { _ in self.handleWorkspaceMetadataSummary() }

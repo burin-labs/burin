@@ -16,7 +16,7 @@ extension LLMPanelView {
                 submitHint: mentionManager.submitMode.sendShortcut,
                 sendAccentColor: conversation.chatMode.accentColor,
                 onSend: { sendMessage() },
-                onStop: { conversation.cancelCurrentOperation() }
+                onStop: { conversation.stopAndReview() }
             )
         }
     }
@@ -34,7 +34,7 @@ extension LLMPanelView {
             popupOwnsEscape: { mentionManager.isVisible && !mentionManager.results.isEmpty },
             isProcessing: { runtime.isProcessing || conversation.admittingTurn },
             composerIsEmpty: { inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty },
-            stopTurn: { conversation.cancelCurrentOperation() },
+            stopTurn: { conversation.stopAndReview() },
             openRewind: { isTurnRewindPickerPresented = conversation.canPresentTurnRewindPicker() }
         )
     }
