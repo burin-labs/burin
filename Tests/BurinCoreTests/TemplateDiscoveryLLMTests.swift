@@ -47,6 +47,23 @@ final class TemplateDiscoveryLLMTests: XCTestCase {
         XCTAssertEqual(placeholders, ["name", "value"])
     }
 
+    func testTemplateChecksWaitForTrust() throws {
+        let discovery = makeDiscovery()
+        let library = TemplateLibrary(projectRoot: discovery.projectRoot)
+        try library.add(template: Template(
+            id: "sh-script", label: "Script", description: "", category: "script",
+            language: "sh", scope: .file, fileName: "sh-script.tmpl"
+        ), content: "echo {name}")
+        let scan = ScanResult.empty(projectRoot: discovery.projectRoot)
+
+        discovery.validateAllTemplates(library: library, scanResult: scan)
+        XCTAssertEqual(library.manifest.templates.map(\.compilable), [false])
+
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: discovery.projectRoot)
+        discovery.validateAllTemplates(library: library, scanResult: scan)
+        XCTAssertEqual(library.manifest.templates.map(\.compilable), [true])
+    }
+
     private func makeDiscovery() -> TemplateDiscovery {
         let projectRoot = NSTemporaryDirectory() + "template-discovery-llm-\(UUID().uuidString)"
         try? FileManager.default.createDirectory(atPath: projectRoot, withIntermediateDirectories: true)

@@ -25,7 +25,6 @@ extension EditorView {
     }
 
     private func go(toPast location: NavigationLocation) {
-        suppressSelectionHistoryTracking = true
         guard let line = location.line else { return openToType(location.filePath) }
         services.go(to: .init(path: location.filePath, line: line))
     }

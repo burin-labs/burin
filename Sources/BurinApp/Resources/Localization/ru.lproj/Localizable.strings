@@ -49,8 +49,9 @@
 "See what agents were allowed to do in this project." = "Посмотрите, что агентам было разрешено делать в этом проекте.";
 "Show in sidebar" = "Показать на боковой панели";
 "Show which files a rewind restores and ask first, or rewind straight away. A rewind that would keep a file or cannot undo something still asks." = "Показывать, какие файлы восстановит откат, и сначала спрашивать, или откатывать сразу. Если откат оставит файл как есть или не сможет что-то отменить, вопрос всё равно задаётся.";
+"GitHub access used your gh login" = "Для доступа к GitHub использован ваш вход в gh";
 "Use your GitHub login for gh commands" = "Использовать ваш вход в GitHub для команд gh";
-"Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats." = "Команды gh только для чтения, например вывод списка задач, смогут видеть ваши закрытые репозитории. Только в доверенных папках. Включение действует со следующего сообщения. Выключение действует сразу, в том числе в открытых чатах.";
+"Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats. With the sandbox off, gh uses its own login whatever you choose here." = "Команды gh только для чтения, например вывод списка задач, смогут видеть ваши закрытые репозитории. Только в доверенных папках. Включение действует со следующего сообщения. Выключение действует сразу, в том числе в открытых чатах. При выключенной песочнице gh использует собственный вход, что бы вы здесь ни выбрали.";
 "When you rewind to a message" = "Когда вы отматываете назад к сообщению";
 "\"Hello, \\(name)!\"" = "\"Привет, \\(name)!\"";
 "#%lld" = "#%1$lld";
@@ -427,9 +428,6 @@
 "Anthropic" = "Anthropic";
 "Anthropic API key" = "API-ключ Anthropic";
 "Any configured hosted model" = "Любая настроенная размещённая модель";
-"Apache-2.0, ungated. Opt-in local encoder — fetched on install, never bundled." = "Apache-2.0, без ограничений. Локальный энкодер по желанию — загружается при установке, никогда не включается в поставку.";
-"Apache-2.0, ungated. Recommended default — no account or license gate." = "Apache-2.0, без ограничений. Рекомендуемый вариант по умолчанию — без учётной записи и без проверки лицензии.";
-"Apache-2.0, ungated. Recommended default; no account or license gate." = "Apache-2.0, без ограничений. Рекомендуемый вариант по умолчанию; без учётной записи и без проверки лицензии.";
 "App version" = "Версия приложения";
 "Appearance" = "Оформление";
 "Appearance mode" = "Режим оформления";
@@ -1190,7 +1188,7 @@
 "Event" = "Событие";
 "Event %@" = "Событие %1$@";
 "Events" = "События";
-"Everything in Spotlight, plus an on-device classifier that scores untrusted content for injection with a built-in heuristic. A flagged score also gates injection->write attacks." = "Всё из Spotlight, плюс классификатор на устройстве, который оценивает недоверенный контент на предмет инъекций встроенной эвристикой. Помеченная оценка также блокирует атаки injection->write.";
+"Everything in Spotlight, plus a check that looks for suspicious wording in outside content. When it finds some, the agent must also ask before changing files. It only knows common phrases, so it can miss things." = "Всё из Spotlight, плюс проверка, которая ищет подозрительные формулировки во внешнем контенте. Если они найдены, агент должен также спрашивать перед изменением файлов. Она знает только распространённые фразы, поэтому может что-то пропустить.";
 "Everything in Spotlight, plus per-line marking of untrusted content for the strongest framing." = "Всё из Spotlight, плюс пометка недоверенного контента по каждой строке для максимально строгого фрейминга.";
 "Evidence" = "Доказательства";
 "Evidence gap, %@" = "Разрыв в доказательствах, %1$@";
@@ -1416,7 +1414,6 @@
 "Governed by project configuration; implicit context caching is on by default in the serving region." = "Управляется конфигурацией проекта; неявное кэширование контекста по умолчанию включено в регионе обслуживания.";
 "Graph diff" = "Граф diff";
 "Grounded read-only investigation" = "Основанное на фактах только для чтения исследование";
-"Prompt-injection protection models" = "Модели защиты от внедрения промптов";
 "HEAD" = "HEAD";
 "HTML body" = "Тело HTML";
 "HTTP" = "HTTP";
@@ -1464,8 +1461,6 @@
 "Hide the inline diff preview" = "Скрыть встроенный предварительный просмотр diff";
 "Hide the replacement field" = "Скрыть поле замены";
 "High" = "Высокий";
-"Higher recall, but GATED — needs Hugging Face access + HF_TOKEN." = "Более высокая полнота, но доступ ограничен — нужен доступ к Hugging Face и HF_TOKEN.";
-"Higher recall, gated by Hugging Face access and HF_TOKEN." = "Более высокая полнота, доступ ограничен доступом к Hugging Face и HF_TOKEN.";
 "Hints" = "Подсказки";
 "Home" = "Главная";
 "Home / panel" = "Главная / панель";
@@ -1667,7 +1662,6 @@
 "Loading execution evidence…" = "Загрузка доказательств выполнения…";
 "Loading fixes..." = "Загрузка исправлений...";
 "Loading folder contents" = "Загрузка содержимого папки";
-"Loading guard catalog" = "Загрузка каталога guard";
 "Loading marketplace…" = "Загрузка маркетплейса…";
 "Loading models…" = "Загрузка моделей…";
 "Loading pull requests..." = "Загрузка pull request'ов...";
@@ -1677,7 +1671,7 @@
 "Loading widget..." = "Загрузка виджета...";
 "Loading…" = "Загрузка…";
 "Local" = "Локально";
-"Local ML" = "Локальный ML";
+"Word check" = "Проверка слов";
 "Local bundle" = "Локальный пакет";
 "Local endpoint. The API documents no retention or training control because no third party receives the request." = "Локальная конечная точка. В документации API не указаны хранение или контроль обучения, поскольку запрос не передаётся третьей стороне.";
 "Local history" = "Локальная история";
@@ -1700,7 +1694,6 @@
 "Manage Worktrees" = "Управление рабочими деревьями";
 "Manage Worktrees..." = "Управление рабочими деревьями...";
 "Manage personas..." = "Управление персонами...";
-"Chats don't use these models yet, so none can be installed here." = "Чаты пока не используют эти модели, поэтому установить их здесь нельзя.";
 "Manifest" = "Манифест";
 "Manifest default (%@)" = "Манифест по умолчанию (%1$@)";
 "Manifest file" = "Файл манифеста";
@@ -1838,7 +1831,6 @@
 "Next" = "Далее";
 "Next Tab" = "Следующая вкладка";
 "Next match" = "Следующее совпадение";
-"Next response variant" = "Следующий вариант ответа";
 "Next tab" = "Следующая вкладка";
 "Nitpick" = "Придирка";
 "No" = "Нет";
@@ -2006,6 +1998,7 @@
 "Not reported" = "Не сообщено";
 "Not selected" = "Не выбрано";
 "Not selected for restore" = "Не выбрано для восстановления";
+"Not sent" = "Не отправлено";
 "Not set" = "Не задано";
 "Notebook cell" = "Ячейка блокнота";
 "Notes" = "Заметки";
@@ -2303,7 +2296,6 @@
 "Preview unavailable." = "Предпросмотр недоступен.";
 "Previous Tab" = "Предыдущая вкладка";
 "Previous match" = "Предыдущее совпадение";
-"Previous response variant" = "Предыдущий вариант ответа";
 "Previous tab" = "Предыдущая вкладка";
 "Priority" = "Приоритет";
 "Privacy" = "Конфиденциальность";
@@ -2961,7 +2953,6 @@
 "Skill trust registry" = "Реестр доверия к навыкам";
 "Skills" = "Навыки";
 "Skip" = "Пропустить";
-"Skip / use default" = "Пропустить / использовать по умолчанию";
 "Skip secret sync" = "Пропустить синхронизацию секретов";
 "Skip setup" = "Пропустить настройку";
 "Skip the next match" = "Пропустить следующее совпадение";
@@ -3207,6 +3198,7 @@
 "Third-party extension — review its requested permissions before enabling." = "Стороннее расширение — перед включением проверьте запрошенные им разрешения.";
 "This call's prompts have staged edits. The recording itself is unchanged." = "У подсказок этого вызова есть подготовленные изменения. Сама запись не изменилась.";
 "This candidate was mined from repeated Code Mode composition runs." = "Этот кандидат был получен из повторяющихся запусков композиции в Code Mode.";
+"This chat was deleted in another window or app, so your message wasn't sent. Retry sends it in a new chat." = "Этот чат был удалён в другом окне или приложении, поэтому сообщение не отправлено. «Повторить» отправит его в новом чате.";
 "This clears all messages in the current conversation. This can't be undone." = "Это очистит все сообщения в текущем разговоре. Это нельзя отменить.";
 "This clears the whole transcript and any open artifacts. This can't be undone." = "Это очистит весь протокол и все открытые артефакты. Это нельзя отменить.";
 "This combination is unavailable" = "Эта комбинация недоступна";
@@ -3579,8 +3571,6 @@
 "info" = "инфо";
 "install from lockfile" = "установить из lockfile";
 "installed" = "установлено";
-"installed, failed verification" = "установлено, проверка не пройдена";
-"installed, verified" = "установлено, проверка пройдена";
 "instructions from %@" = "инструкции от %1$@";
 "isolate per worktree" = "изолировать для каждого worktree";
 "kept" = "сохранено";
@@ -3612,7 +3602,6 @@
 "needs key" = "требуется ключ";
 "new value" = "новое значение";
 "not available" = "недоступно";
-"not installed" = "не установлено";
 "note" = "заметка";
 "note: %@" = "заметка: %1$@";
 "nothing new for %@" = "для %1$@ ничего нового";
@@ -4004,4 +3993,6 @@
 "The reply being written now will stop." = "Ответ, который сейчас пишется, будет остановлен.";
 "Stop Reply" = "Остановить ответ";
 "%@ is open with unsaved changes" = "Файл %1$@ открыт и содержит несохранённые изменения";
+"%@ was not opened" = "Файл %1$@ не открыт";
+"It is in no open project. Open its folder first with File > Open Folder..." = "Его нет ни в одном открытом проекте. Сначала откройте его папку: «Файл» > «Открыть папку...».";
 "Choose another name or folder, or cancel and save that file first." = "Выберите другое имя или папку либо отмените и сначала сохраните этот файл.";

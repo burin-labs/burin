@@ -265,6 +265,25 @@ final class OutsideRequestTests: XCTestCase {
         expectProjects([one.directory, two.directory], front: one.directory, "a file")
     }
 
+    /// The window in front has a project the file is not part of.
+    func testAFileWithoutAProjectOpensInAWindowWithoutOne() throws {
+        let one = try open()
+        let folder = try makeFolder()
+        for name in ["first.txt", "second.txt"] {
+            let file = folder.appendingPathComponent(name)
+            try "text".write(to: file, atomically: true, encoding: .utf8)
+            SystemIntegrationActionHandler.shared.handle(.openFile(path: file.path, projectPath: nil))
+            TestWait.until("a window for \(name)") { windows.count == 2 }
+            let window = try XCTUnwrap(windows.last)
+            expect(name, in: window)
+            XCTAssertTrue(window.wait { window.services.conversation.activeFilePath == file.path }, "\(name) is not shown")
+            XCTAssertNil(window.fileSystem.rootPath, "its folder became the project")
+        }
+        XCTAssertEqual(TestWait.steady("the windows", turns: 30) { windows.count }, 2)
+        XCTAssertFalse(one.services.documents.all.keys.contains { $0.hasPrefix(folder.path) })
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted(), ["first.txt", "second.txt"])
+    }
+
     // MARK: - Files
 
     func testAFileOpensInTheWindowThatHasItsProject() throws {
@@ -272,6 +291,35 @@ final class OutsideRequestTests: XCTestCase {
         ask("notes.txt", of: one)
         expect("notes.txt", in: one)
         XCTAssertEqual(two.fileSystem.rootPath, two.directory.path, "the project in front was replaced")
+        expectProjects([one.directory, two.directory], front: one.directory, "a file of the one behind")
+    }
+
+    func testAFileLinkOpensOnlyAFileOfAnOpenProject() throws {
+        /// The link also says that the file's own folder is a project.
+        func follow(_ link: String, to path: String) throws {
+            var link = try XCTUnwrap(URLComponents(string: link))
+            link.queryItems = [URLQueryItem(name: "path", value: path), URLQueryItem(name: "project", value: folders.first?.path)]
+            BurinCodeApp.handleIncomingURL(try XCTUnwrap(link.url))
+        }
+        let outside = try makeFolder()
+        let (one, two) = (try open(), try open())
+        two.bringToFront()
+        try FileManager.default.createSymbolicLink(atPath: two.path("linked"), withDestinationPath: outside.path)
+        for (number, link) in ["burin://file", "burin://open-file", "burin://assistive/open-file"].enumerated() {
+            let (plain, linked) = ("plain\(number).txt", "linked\(number).txt")
+            for name in [plain, linked] {
+                try "text".write(to: outside.appendingPathComponent(name), atomically: true, encoding: .utf8)
+            }
+            try follow(link, to: outside.appendingPathComponent(plain).path)
+            try follow(link, to: two.path("linked/" + linked))
+            expectProjects([one.directory, two.directory], front: two.directory, link)
+            for name in [plain, linked] {
+                XCTAssertTrue(isNamed(name), "\(link): no message names \(name)")
+                XCTAssertFalse(windows.contains { $0.services.documents.all.keys.contains { $0.hasSuffix(name) } }, "\(link) opened \(name)")
+            }
+        }
+        try follow("burin://file", to: one.path("notes.txt"))
+        expect("notes.txt", in: one)
         expectProjects([one.directory, two.directory], front: one.directory, "a file of the one behind")
     }
 

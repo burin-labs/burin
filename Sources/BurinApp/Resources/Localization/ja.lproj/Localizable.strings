@@ -43,8 +43,9 @@
 "See what agents were allowed to do in this project." = "このプロジェクトでエージェントに許可された操作を確認します。";
 "Show in sidebar" = "サイドバーに表示";
 "Show which files a rewind restores and ask first, or rewind straight away. A rewind that would keep a file or cannot undo something still asks." = "巻き戻しで復元されるファイルを表示して先に確認するか、すぐに巻き戻します。ファイルが残る場合や元に戻せない操作がある場合は、引き続き確認します。";
+"GitHub access used your gh login" = "GitHub へのアクセスに gh のログインを使用しました";
 "Use your GitHub login for gh commands" = "gh コマンドで GitHub のログインを使う";
-"Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats." = "Issue の一覧表示など、読み取り専用の gh コマンドが非公開リポジトリを参照できるようになります。信頼済みフォルダのみが対象です。オンにすると次のメッセージから有効になり、オフにすると開いているチャットでもすぐに無効になります。";
+"Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats. With the sandbox off, gh uses its own login whatever you choose here." = "Issue の一覧表示など、読み取り専用の gh コマンドが非公開リポジトリを参照できるようになります。信頼済みフォルダのみが対象です。オンにすると次のメッセージから有効になり、オフにすると開いているチャットでもすぐに無効になります。サンドボックスがオフの場合、ここでの選択に関係なく gh は自身のログインを使用します。";
 "When you rewind to a message" = "メッセージまで巻き戻すとき";
 "\"Hello, \\(name)!\"" = "\"こんにちは、\\(name)！\"";
 "#%lld" = "#%1$lld";
@@ -428,9 +429,6 @@
 "Anthropic" = "Anthropic";
 "Anthropic API key" = "Anthropic APIキー";
 "Any configured hosted model" = "設定済みの任意のホスト型モデル";
-"Apache-2.0, ungated. Opt-in local encoder — fetched on install, never bundled." = "Apache-2.0、制限なし。オプトインのローカルエンコーダー — インストール時に取得され、同梱はされません。";
-"Apache-2.0, ungated. Recommended default — no account or license gate." = "Apache-2.0、制限なし。推奨の既定値 — アカウントやライセンスの制限はありません。";
-"Apache-2.0, ungated. Recommended default; no account or license gate." = "Apache-2.0、制限なし。推奨の既定値。アカウントやライセンスの制限はありません。";
 "App version" = "アプリのバージョン";
 "Appearance" = "外観";
 "Appearance mode" = "外観モード";
@@ -1191,7 +1189,7 @@
 "Event" = "イベント";
 "Event %@" = "イベント %1$@";
 "Events" = "イベント";
-"Everything in Spotlight, plus an on-device classifier that scores untrusted content for injection with a built-in heuristic. A flagged score also gates injection->write attacks." = "Spotlight のすべてに加えて、未信頼のコンテンツを内蔵のヒューリスティックでインジェクションについて評価するオンデバイス分類器を備えています。フラグ付きスコアは injection->write 攻撃も制限します。";
+"Everything in Spotlight, plus a check that looks for suspicious wording in outside content. When it finds some, the agent must also ask before changing files. It only knows common phrases, so it can miss things." = "Spotlight のすべてに加えて、外部コンテンツに疑わしい文言がないか調べます。見つかった場合、エージェントはファイルを変更する前にも確認を求めます。よくある表現しか知らないため、見逃すことがあります。";
 "Everything in Spotlight, plus per-line marking of untrusted content for the strongest framing." = "Spotlight のすべてに加えて、最も強力なフレーミングのために未信頼のコンテンツを行ごとにマーキングします。";
 "Evidence" = "証拠";
 "Evidence gap, %@" = "証拠のギャップ、%1$@";
@@ -1417,7 +1415,6 @@
 "Governed by project configuration; implicit context caching is on by default in the serving region." = "プロジェクト設定によって管理されます。暗黙のコンテキストキャッシュは、提供リージョンで既定で有効です。";
 "Graph diff" = "グラフ差分";
 "Grounded read-only investigation" = "根拠に基づく読み取り専用の調査";
-"Prompt-injection protection models" = "プロンプトインジェクション保護モデル";
 "HEAD" = "HEAD";
 "HTML body" = "HTML 本文";
 "HTTP" = "HTTP";
@@ -1465,8 +1462,6 @@
 "Hide the inline diff preview" = "インライン差分プレビューを非表示";
 "Hide the replacement field" = "置換フィールドを隠す";
 "High" = "高";
-"Higher recall, but GATED — needs Hugging Face access + HF_TOKEN." = "再現率は高いですが、制限ありです — Hugging Face アクセスと HF_TOKEN が必要です。";
-"Higher recall, gated by Hugging Face access and HF_TOKEN." = "再現率は高いですが、Hugging Face アクセスと HF_TOKEN により制限されています。";
 "Hints" = "ヒント";
 "Home" = "ホーム";
 "Home / panel" = "ホーム / パネル";
@@ -1667,7 +1662,6 @@
 "Loading execution evidence…" = "実行証跡を読み込み中…";
 "Loading fixes..." = "修正を読み込み中...";
 "Loading folder contents" = "フォルダの内容を読み込み中";
-"Loading guard catalog" = "ガードカタログを読み込み中";
 "Loading marketplace…" = "マーケットプレイスを読み込み中…";
 "Loading models…" = "モデルを読み込み中…";
 "Loading pull requests..." = "プルリクエストを読み込み中...";
@@ -1677,7 +1671,7 @@
 "Loading widget..." = "ウィジェットを読み込んでいます...";
 "Loading…" = "読み込み中…";
 "Local" = "ローカル";
-"Local ML" = "ローカルML";
+"Word check" = "文言チェック";
 "Local bundle" = "ローカルバンドル";
 "Local endpoint. The API documents no retention or training control because no third party receives the request." = "ローカルエンドポイント。APIの文書では、第三者がリクエストを受け取らないため、保持や学習の制御については記載されていません。";
 "Local history" = "ローカル履歴";
@@ -1700,7 +1694,6 @@
 "Manage Worktrees" = "ワークツリーを管理";
 "Manage Worktrees..." = "ワークツリーを管理...";
 "Manage personas..." = "ペルソナを管理...";
-"Chats don't use these models yet, so none can be installed here." = "チャットはまだこれらのモデルを使用しないため、ここではインストールできません。";
 "Manifest" = "マニフェスト";
 "Manifest default (%@)" = "マニフェストのデフォルト (%1$@)";
 "Manifest file" = "マニフェストファイル";
@@ -1838,7 +1831,6 @@
 "Next" = "次へ";
 "Next Tab" = "次のタブ";
 "Next match" = "次の一致";
-"Next response variant" = "次の応答バリアント";
 "Next tab" = "次のタブ";
 "Nitpick" = "細かな指摘";
 "No" = "いいえ";
@@ -2006,6 +1998,7 @@
 "Not reported" = "未報告";
 "Not selected" = "未選択";
 "Not selected for restore" = "復元用に未選択";
+"Not sent" = "未送信";
 "Not set" = "未設定";
 "Notebook cell" = "ノートブックセル";
 "Notes" = "メモ";
@@ -2303,7 +2296,6 @@
 "Preview unavailable." = "プレビューは利用できません。";
 "Previous Tab" = "前のタブ";
 "Previous match" = "前の一致箇所";
-"Previous response variant" = "前の応答バリアント";
 "Previous tab" = "前のタブ";
 "Priority" = "優先度";
 "Privacy" = "プライバシー";
@@ -2961,7 +2953,6 @@
 "Skill trust registry" = "スキル信頼レジストリ";
 "Skills" = "スキル";
 "Skip" = "スキップ";
-"Skip / use default" = "スキップ / デフォルトを使用";
 "Skip secret sync" = "シークレット同期をスキップ";
 "Skip setup" = "セットアップをスキップ";
 "Skip the next match" = "次の一致をスキップ";
@@ -3207,6 +3198,7 @@
 "Third-party extension — review its requested permissions before enabling." = "サードパーティ拡張機能 — 有効にする前に要求された権限を確認してください。";
 "This call's prompts have staged edits. The recording itself is unchanged." = "この呼び出しのプロンプトにはステージ済みの編集があります。記録自体は変更されていません。";
 "This candidate was mined from repeated Code Mode composition runs." = "この候補は、Code Mode の繰り返しの作成実行から抽出されました。";
+"This chat was deleted in another window or app, so your message wasn't sent. Retry sends it in a new chat." = "このチャットは別のウインドウまたはアプリで削除されたため、メッセージは送信されませんでした。「再試行」を押すと新しいチャットで送信します。";
 "This clears all messages in the current conversation. This can't be undone." = "現在の会話内のすべてのメッセージを消去します。これは元に戻せません。";
 "This clears the whole transcript and any open artifacts. This can't be undone." = "トランスクリプト全体と開いているアーティファクトをすべて消去します。これは元に戻せません。";
 "This combination is unavailable" = "この組み合わせは利用できません";
@@ -3580,8 +3572,6 @@
 "info" = "情報";
 "install from lockfile" = "ロックファイルからインストール";
 "installed" = "インストール済み";
-"installed, failed verification" = "インストール済み、検証失敗";
-"installed, verified" = "インストール済み、検証済み";
 "instructions from %@" = "%1$@ からの指示";
 "isolate per worktree" = "各 worktree ごとに分離";
 "kept" = "保持された";
@@ -3613,7 +3603,6 @@
 "needs key" = "キーが必要です";
 "new value" = "新しい値";
 "not available" = "利用不可";
-"not installed" = "未インストール";
 "note" = "メモ";
 "note: %@" = "注意: %1$@";
 "nothing new for %@" = "%1$@ には新しい内容はありません";
@@ -4005,4 +3994,6 @@
 "The reply being written now will stop." = "作成中の返信は停止します。";
 "Stop Reply" = "返信を停止";
 "%@ is open with unsaved changes" = "%1$@ は未保存の変更がある状態で開いています";
+"%@ was not opened" = "%1$@ は開かれませんでした";
+"It is in no open project. Open its folder first with File > Open Folder..." = "開いているプロジェクトに含まれていません。先に「ファイル」>「フォルダを開く...」でそのフォルダを開いてください。";
 "Choose another name or folder, or cancel and save that file first." = "別の名前またはフォルダを選ぶか、キャンセルして先にそのファイルを保存してください。";

@@ -14,8 +14,17 @@ final class SelectedFile {
             if keyboardRequest?.path != path { keyboardRequest = nil }
             if jump?.path != path { jump = nil }
             outline.show(path)
+            // Here, not in a view's `onChange`: that waits while a command is being
+            // carried out, and a window asking about the file would show another's text.
+            guard path != oldValue else { return }
+            cameWithItsPane = path != nil && path == splitState.fileInFocusedPane
+            if let path { splitState.selectFile(path) }
         }
     }
+
+    /// The pane showed the file already: the person moved into it. Back and
+    /// forward leave that out.
+    @ObservationIgnored private(set) var cameWithItsPane = false
 
     /// A file whose editor should have the keyboard as soon as it is on screen.
     struct KeyboardRequest {
@@ -70,5 +79,24 @@ final class SelectedFile {
         return taken
     }
 
-    @ObservationIgnored let outline = DocumentOutline()
+    @ObservationIgnored let outline: DocumentOutline
+    /// Its focused pane shows the selected file, whichever of the two changes.
+    @ObservationIgnored let splitState = EditorSplitState()
+
+    init(outline: DocumentOutline = DocumentOutline()) {
+        self.outline = outline
+        splitState.didFocus = { [weak self] in
+            guard let self else { return }
+            if let file = splitState.fileInFocusedPane {
+                if path != file { path = file }
+            } else if let path {
+                splitState.selectFile(path)
+            }
+        }
+        // Left for the new editor: the one it replaces is still on screen, and
+        // would take the keyboard with it.
+        splitState.didRearrange = { [weak self] in
+            self?.keyboardRequest = self?.path.map { KeyboardRequest(path: $0, isFromClosingField: false) }
+        }
+    }
 }

@@ -16,7 +16,6 @@ final class EditorServices: ObservableObject {
     let sessionReadiness: BurinSessionReadiness
     let terminalTabManager = TerminalTabManager()
     let ambientAdvisor = AmbientAdvisorController()
-    let splitState = EditorSplitState()
     let harnSidebarStore = HarnOrchestratorSidebarStore()
     let workflowProposalStore = WorkflowProposalSidebarStore()
     let crystallizationInboxStore = CrystallizationInboxStore()
@@ -143,7 +142,7 @@ final class EditorServices: ObservableObject {
     let selection = SelectedFile()
     let caret = EditorCaret()
     let codeDestination = CodeDestination()
-    private(set) lazy var inlineEdits = InlineEditService(documents: documents, split: splitState)
+    private(set) lazy var inlineEdits = InlineEditService(documents: documents, split: selection.splitState)
     let paneSizes = WorkbenchPaneSizes(LayoutPreference.load())
     let windowButtonSpace = WindowButtonSpace()
 
@@ -208,9 +207,8 @@ final class EditorServices: ObservableObject {
 
     /// Goes to a line of a file, now or as soon as its editor is on screen.
     func go(to jump: SelectedFile.Jump, takesKeyboard: Bool = true, isFromClosingField: Bool = false) {
-        if selection.path == jump.path { splitState.focusPane(showing: jump.path) }
         var jump = jump
-        jump.pane = splitState.focusedPane
+        jump.pane = selection.splitState.focusedPane
         if takesKeyboard { selection.open(jump.path, isFromClosingField: isFromClosingField) }
         selection.go(to: jump)
     }
@@ -222,7 +220,7 @@ extension EditorView {
     var gitHubService: GitHubService { services.gitHubService }
     var terminalTabManager: TerminalTabManager { services.terminalTabManager }
     var ambientAdvisor: AmbientAdvisorController { services.ambientAdvisor }
-    var splitState: EditorSplitState { services.splitState }
+    var splitState: EditorSplitState { services.selection.splitState }
     var harnSidebarStore: HarnOrchestratorSidebarStore { services.harnSidebarStore }
     var workflowProposalStore: WorkflowProposalSidebarStore { services.workflowProposalStore }
     var crystallizationInboxStore: CrystallizationInboxStore { services.crystallizationInboxStore }

@@ -43,8 +43,9 @@
 "See what agents were allowed to do in this project." = "Scopri cosa hanno potuto fare gli agenti in questo progetto.";
 "Show in sidebar" = "Mostra nella barra laterale";
 "Show which files a rewind restores and ask first, or rewind straight away. A rewind that would keep a file or cannot undo something still asks." = "Mostra quali file ripristina il riavvolgimento e chiede prima, oppure riavvolge subito. Se il riavvolgimento manterrebbe un file o non può annullare qualcosa, chiede comunque.";
+"GitHub access used your gh login" = "L’accesso a GitHub ha usato il tuo accesso a gh";
 "Use your GitHub login for gh commands" = "Usa il tuo accesso a GitHub per i comandi gh";
-"Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats." = "I comandi gh di sola lettura, come elencare le issue, possono vedere i tuoi repository privati. Solo nelle cartelle attendibili. Se lo attivi, vale dal tuo prossimo messaggio. Se lo disattivi, termina subito, anche nelle chat aperte.";
+"Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats. With the sandbox off, gh uses its own login whatever you choose here." = "I comandi gh di sola lettura, come elencare le issue, possono vedere i tuoi repository privati. Solo nelle cartelle attendibili. Se lo attivi, vale dal tuo prossimo messaggio. Se lo disattivi, termina subito, anche nelle chat aperte. Con la sandbox disattivata, gh usa il proprio accesso, qualunque cosa tu scelga qui.";
 "When you rewind to a message" = "Quando riavvolgi fino a un messaggio";
 "\"Hello, \\(name)!\"" = "\"Ciao, \\(name)!\"";
 "#%lld" = "#%1$lld";
@@ -428,9 +429,6 @@
 "Anthropic" = "Anthropic";
 "Anthropic API key" = "Chiave API Anthropic";
 "Any configured hosted model" = "Qualsiasi modello ospitato configurato";
-"Apache-2.0, ungated. Opt-in local encoder — fetched on install, never bundled." = "Apache-2.0, senza accesso limitato. Codificatore locale su opt-in — scaricato all'installazione, mai incluso nel pacchetto.";
-"Apache-2.0, ungated. Recommended default — no account or license gate." = "Apache-2.0, senza accesso limitato. Predefinito consigliato — nessun account o vincolo di licenza.";
-"Apache-2.0, ungated. Recommended default; no account or license gate." = "Apache-2.0, senza accesso limitato. Predefinito consigliato; nessun account o vincolo di licenza.";
 "App version" = "Versione dell'app";
 "Appearance" = "Aspetto";
 "Appearance mode" = "Modalità aspetto";
@@ -1191,7 +1189,7 @@
 "Event" = "Evento";
 "Event %@" = "Evento %1$@";
 "Events" = "Eventi";
-"Everything in Spotlight, plus an on-device classifier that scores untrusted content for injection with a built-in heuristic. A flagged score also gates injection->write attacks." = "Tutto ciò che c’è in Spotlight, più un classificatore sul dispositivo che valuta i contenuti non attendibili per le injection con un’euristica integrata. Un punteggio segnalato blocca anche gli attacchi injection->write.";
+"Everything in Spotlight, plus a check that looks for suspicious wording in outside content. When it finds some, the agent must also ask before changing files. It only knows common phrases, so it can miss things." = "Tutto ciò che c’è in Spotlight, più un controllo che cerca espressioni sospette nei contenuti esterni. Quando ne trova, l’agente deve chiedere anche prima di modificare i file. Conosce solo espressioni comuni, quindi può lasciarsi sfuggire qualcosa.";
 "Everything in Spotlight, plus per-line marking of untrusted content for the strongest framing." = "Tutto ciò che c’è in Spotlight, più la marcatura riga per riga dei contenuti non attendibili per il framing più forte.";
 "Evidence" = "Evidenza";
 "Evidence gap, %@" = "Gap di evidenza, %1$@";
@@ -1417,7 +1415,6 @@
 "Governed by project configuration; implicit context caching is on by default in the serving region." = "Governato dalla configurazione del progetto; la memorizzazione implicita del contesto è attiva per impostazione predefinita nella regione di servizio.";
 "Graph diff" = "Differenza grafica";
 "Grounded read-only investigation" = "Indagine fondata in sola lettura";
-"Prompt-injection protection models" = "Modelli di protezione contro le prompt injection";
 "HEAD" = "HEAD";
 "HTML body" = "Corpo HTML";
 "HTTP" = "HTTP";
@@ -1465,8 +1462,6 @@
 "Hide the inline diff preview" = "Nascondi l'anteprima inline del diff";
 "Hide the replacement field" = "Nascondi il campo di sostituzione";
 "High" = "Alto";
-"Higher recall, but GATED — needs Hugging Face access + HF_TOKEN." = "Richiamo più elevato, ma CON ACCESSO LIMITATO — richiede accesso Hugging Face + HF_TOKEN.";
-"Higher recall, gated by Hugging Face access and HF_TOKEN." = "Richiamo più elevato, con accesso limitato da Hugging Face access e HF_TOKEN.";
 "Hints" = "Suggerimenti";
 "Home" = "Home";
 "Home / panel" = "Home / pannello";
@@ -1667,7 +1662,6 @@
 "Loading execution evidence…" = "Caricamento delle prove di esecuzione…";
 "Loading fixes..." = "Caricamento delle correzioni...";
 "Loading folder contents" = "Caricamento del contenuto della cartella";
-"Loading guard catalog" = "Caricamento del catalogo dei controlli";
 "Loading marketplace…" = "Caricamento del marketplace…";
 "Loading models…" = "Caricamento dei modelli…";
 "Loading pull requests..." = "Caricamento delle pull request...";
@@ -1677,7 +1671,7 @@
 "Loading widget..." = "Caricamento widget...";
 "Loading…" = "Caricamento…";
 "Local" = "Locale";
-"Local ML" = "ML locale";
+"Word check" = "Controllo parole";
 "Local bundle" = "Bundle locale";
 "Local endpoint. The API documents no retention or training control because no third party receives the request." = "Endpoint locale. La documentazione dell’API non indica alcun controllo sulla conservazione o sull’addestramento perché nessuna terza parte riceve la richiesta.";
 "Local history" = "Cronologia locale";
@@ -1700,7 +1694,6 @@
 "Manage Worktrees" = "Gestisci worktree";
 "Manage Worktrees..." = "Gestisci worktree...";
 "Manage personas..." = "Gestisci personaggi...";
-"Chats don't use these models yet, so none can be installed here." = "Le chat non usano ancora questi modelli, quindi qui non se ne possono installare.";
 "Manifest" = "Manifesto";
 "Manifest default (%@)" = "Predefinito del manifest (%1$@)";
 "Manifest file" = "File manifest";
@@ -1838,7 +1831,6 @@
 "Next" = "Avanti";
 "Next Tab" = "Scheda successiva";
 "Next match" = "Corrispondenza successiva";
-"Next response variant" = "Variante di risposta successiva";
 "Next tab" = "Scheda successiva";
 "Nitpick" = "Cavillare";
 "No" = "No";
@@ -2006,6 +1998,7 @@
 "Not reported" = "Non segnalato";
 "Not selected" = "Non selezionato";
 "Not selected for restore" = "Non selezionato per il ripristino";
+"Not sent" = "Non inviato";
 "Not set" = "Non impostato";
 "Notebook cell" = "Cella del notebook";
 "Notes" = "Note";
@@ -2303,7 +2296,6 @@
 "Preview unavailable." = "Anteprima non disponibile.";
 "Previous Tab" = "Scheda precedente";
 "Previous match" = "Corrispondenza precedente";
-"Previous response variant" = "Variante di risposta precedente";
 "Previous tab" = "Scheda precedente";
 "Priority" = "Priorità";
 "Privacy" = "Privacy";
@@ -2961,7 +2953,6 @@
 "Skill trust registry" = "Registro di attendibilità delle competenze";
 "Skills" = "Competenze";
 "Skip" = "Salta";
-"Skip / use default" = "Salta / usa predefinito";
 "Skip secret sync" = "Salta la sincronizzazione dei segreti";
 "Skip setup" = "Salta configurazione";
 "Skip the next match" = "Salta la corrispondenza successiva";
@@ -3207,6 +3198,7 @@
 "Third-party extension — review its requested permissions before enabling." = "Estensione di terze parti — esamina i permessi richiesti prima di abilitarla.";
 "This call's prompts have staged edits. The recording itself is unchanged." = "I prompt di questa chiamata hanno modifiche in staging. La registrazione stessa non è cambiata.";
 "This candidate was mined from repeated Code Mode composition runs." = "Questo candidato è stato estratto da ripetute esecuzioni di composizione in Code Mode.";
+"This chat was deleted in another window or app, so your message wasn't sent. Retry sends it in a new chat." = "Questa chat è stata eliminata in un’altra finestra o app, quindi il messaggio non è stato inviato. «Riprova» lo invia in una nuova chat.";
 "This clears all messages in the current conversation. This can't be undone." = "Questo cancella tutti i messaggi nella conversazione corrente. Non può essere annullato.";
 "This clears the whole transcript and any open artifacts. This can't be undone." = "Questo cancella l'intera trascrizione e tutti gli artefatti aperti. Non può essere annullato.";
 "This combination is unavailable" = "Questa combinazione non è disponibile";
@@ -3580,8 +3572,6 @@
 "info" = "info";
 "install from lockfile" = "installa dal lockfile";
 "installed" = "installato";
-"installed, failed verification" = "installato, verifica non riuscita";
-"installed, verified" = "installato, verificato";
 "instructions from %@" = "istruzioni da %1$@";
 "isolate per worktree" = "isola per worktree";
 "kept" = "mantenuto";
@@ -3613,7 +3603,6 @@
 "needs key" = "richiede chiave";
 "new value" = "nuovo valore";
 "not available" = "non disponibile";
-"not installed" = "non installato";
 "note" = "nota";
 "note: %@" = "nota: %1$@";
 "nothing new for %@" = "niente di nuovo per %1$@";
@@ -4005,4 +3994,6 @@
 "The reply being written now will stop." = "La risposta in corso di scrittura verrà interrotta.";
 "Stop Reply" = "Interrompi risposta";
 "%@ is open with unsaved changes" = "%1$@ è aperto con modifiche non salvate";
+"%@ was not opened" = "%1$@ non è stato aperto";
+"It is in no open project. Open its folder first with File > Open Folder..." = "Non si trova in nessun progetto aperto. Apri prima la sua cartella con File > Apri cartella...";
 "Choose another name or folder, or cancel and save that file first." = "Scegli un altro nome o un’altra cartella, oppure annulla e salva prima quel file.";

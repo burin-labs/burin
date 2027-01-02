@@ -206,14 +206,10 @@ struct CodeEditorView: View {
                         }
 
                         // Inline AI edit overlay
-                        if inlineEdit.isVisible {
+                        if let code = inlineEdit.code {
                             VStack {
                                 InlineEditOverlay(
-                                    isPresented: $inlineEdit.isVisible,
-                                    instruction: $inlineEdit.instruction,
-                                    selectedCode: inlineEdit.selectedCode,
-                                    selectionRange: inlineEdit.selectionRange ?? NSRange(location: 0, length: 0),
-                                    onSubmit: { inlineEdits.request($0, in: pane.id, of: document) }
+                                    edit: $inlineEdit, code: code.text, onSubmit: submitInlineEdit, onCancel: closeInlineEdit
                                 )
                                 Spacer()
                             }
@@ -228,8 +224,8 @@ struct CodeEditorView: View {
                                 InlineEditResultView(
                                     original: result.originalCode,
                                     edited: result.editedCode,
-                                    onAccept: { inlineEdits.accept(result, in: pane.id, of: document) },
-                                    onReject: { inlineEdits.discard(in: pane.id, of: document) }
+                                    onAccept: { acceptInlineEdit(result) },
+                                    onReject: closeInlineEdit
                                 )
                             }
                             .padding(20)
@@ -337,14 +333,14 @@ struct GoToLineState {
 }
 
 struct InlineEditState {
-    /// Whether the inline AI edit overlay is shown.
-    var isVisible = false
-    /// The user's natural-language edit instruction.
+    /// The code to edit. Nil while the field is closed.
+    var code: CodeDestination.Selection?
+    /// What to do with it, in the person's words.
     var instruction = ""
-    /// The code snippet currently selected (shown as context in the overlay).
-    var selectedCode = ""
-    /// Character range of the selection in the document; nil before the overlay opens.
-    var selectionRange: NSRange?
+    /// What the model was asked last.
+    var asked: InlineEditService.Request?
+    /// Each opening gives the field the keyboard again.
+    var openings = 0
 }
 
 final class EditorViewportState: ObservableObject {

@@ -158,6 +158,15 @@ extension WorktreeManagerView {
             )
         }
 
+        // Nothing saved and nothing typed: there are no settings to check or keep.
+        if !FileManager.default.fileExists(atPath: RepoEnvironmentProfile.path(projectRoot: root)),
+           lifecyclePlan.setupCommands == loadedSetupCommands,
+           testCommandsText == commandLines(existingTestCommands),
+           serviceCommandsText == commandLines(existingServiceCommands) {
+            try WorktreeLifecyclePlanStore.write(lifecyclePlan, projectRoot: root)
+            return
+        }
+
         environmentProfile.setupCommands = repoEnvironmentCommands(from: lifecyclePlan.setupCommands)
         environmentProfile.testCommands = editableCommands(
             text: testCommandsText,
@@ -171,7 +180,7 @@ extension WorktreeManagerView {
             label: L10n.Worktrees.serviceCommand,
             existingCommands: existingServiceCommands
         )
-        let profileValidationErrors = RepoEnvironmentProfileDoctor.validate(environmentProfile)
+        let profileValidationErrors = RepoEnvironmentProfileDoctor.validate(environmentProfile, projectRoot: root)
         if let firstValidationError = profileValidationErrors.first {
             throw NSError(
                 domain: "RepoEnvironmentProfile",
@@ -203,8 +212,13 @@ extension WorktreeManagerView {
     }
 
     private func hydrateWorktreeEnvironmentEditor() {
-        testCommandsText = environmentProfile.testCommands.map(\.command).joined(separator: "\n")
-        serviceCommandsText = environmentProfile.serviceCommands.map(\.command).joined(separator: "\n")
+        loadedSetupCommands = lifecyclePlan.setupCommands
+        testCommandsText = commandLines(environmentProfile.testCommands)
+        serviceCommandsText = commandLines(environmentProfile.serviceCommands)
+    }
+
+    private func commandLines(_ commands: [RepoEnvironmentCommand]) -> String {
+        commands.map(\.command).joined(separator: "\n")
     }
 
     private func editableCommands(

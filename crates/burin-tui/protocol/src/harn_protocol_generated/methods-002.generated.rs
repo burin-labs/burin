@@ -1,5 +1,15 @@
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ACPHitlRequestUpdateMetaHarn {
+    #[serde(rename = "requestId")]
+    pub request_id: String,
+    pub kind: String,
+    pub payload: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replayed: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ACPHitlRequestUpdateMeta {
     pub harn: ACPHitlRequestUpdateMetaHarn,
 }
@@ -1484,10 +1494,4 @@ pub struct HarnPlanRevision {
     pub operation: HarnPlanRevisionOperation,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_revision_id: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HarnPlanTextRange {
-    pub start: usize,
-    pub end: usize,
 }

@@ -1,5 +1,10 @@
+import BurinCore
 import XCTest
 @testable import BurinApp
+
+private final class TrustAnswer: @unchecked Sendable {
+    var value = false
+}
 
 private actor MockHarnCLI {
     private(set) var invocations: [[String]] = []
@@ -245,6 +250,88 @@ final class HarnOrchestratorSidebarStoreTests: XCTestCase {
         XCTAssertEqual(store.hitlRequests.map(\.id), ["hitl-newer", "hitl-older"])
     }
 
+    func testPanelRunsNothingUntilTheFolderIsTrusted() async throws {
+        let trusted = TrustAnswer()
+        let projectRoot = try makeProjectRoot()
+        let cli = makeJSONModeCLI()
+        let store = makeStore(
+            projectRoot: projectRoot, cli: cli, isHealthy: true, trustsFolder: { _ in trusted.value }
+        )
+        store.configure(projectRoot: projectRoot.path)
+
+        await store.refresh()
+        await store.refreshTrust()
+        await store.replay(eventID: "evt")
+        await store.catchUpStrandedEnvelopes()
+        await store.refreshSpans(for: "trace", runPath: "run.json", eventID: "evt")
+        let run = HarnDispatchRun(
+            id: "run", status: "running", kind: "dispatch_started", triggerId: "trigger",
+            eventId: "evt", traceID: nil, runPath: nil, occurredAtMs: nil, attempt: nil,
+            replayOfEventId: nil, error: nil, resultSummary: nil, rawJSON: "{}"
+        )
+        store.startTriggerTimeline(for: run)
+        let before = await cli.invocations
+        XCTAssertEqual(before, [])
+        XCTAssertEqual(store.runtimeState, .unavailable(message: ProjectPrograms.needsTrustMessage))
+
+        trusted.value = true
+        await store.refresh()
+        let after = await cli.invocations
+        XCTAssertFalse(after.isEmpty)
+        XCTAssertFalse(store.triggers.isEmpty)
+
+        trusted.value = false
+        await store.refresh()
+        let last = await cli.invocations
+        XCTAssertEqual(last, after)
+        XCTAssertTrue(store.triggers.isEmpty)
+    }
+
+    func testLosingFolderTrustStopsTheOrchestratorAndItsPrograms() async throws {
+        let projectRoot = try makeProjectRoot()
+        let root = projectRoot.path
+        defer { try? FileManager.default.removeItem(at: projectRoot) }
+        // Stands in for Harn: starts a program that ignores a polite stop, then waits.
+        let started = projectRoot.appendingPathComponent("started")
+        let orchestrator = projectRoot.appendingPathComponent("orchestrator")
+        try """
+        #!/bin/sh
+        /bin/sh -c 'trap "" TERM; while :; do /bin/sleep 1; done' &
+        echo $! > "\(started.path)"
+        wait
+        """.write(to: orchestrator, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: orchestrator.path)
+        let trust = WorkspaceTrustStore.shared
+        trust.setTrustLevel(.trusted, forProjectRoot: root)
+        let store = makeStore(
+            projectRoot: projectRoot, cli: makeJSONModeCLI(), isHealthy: true,
+            trustsFolder: { trust.allowsProjectPrograms(in: $0) }, binary: orchestrator.path
+        )
+        store.projectRoot = root
+        Task { await store.startOrchestrator() }
+        var program: Int32?
+        for _ in 0..<200 where program == nil {
+            try await Task.sleep(nanoseconds: 50_000_000)
+            program = (try? String(contentsOf: started, encoding: .utf8))
+                .flatMap { Int32($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        }
+        let child = try XCTUnwrap(program)
+        let process = try XCTUnwrap(store.startedOrchestrator?.process)
+
+        store.stopIfTrustWasTakenAway(grace: 0.5)
+        XCTAssertTrue(process.isRunning)
+        XCTAssertEqual(kill(child, 0), 0)
+
+        trust.setTrustLevel(.untrusted, forProjectRoot: root)
+        store.stopIfTrustWasTakenAway(grace: 0.5)
+        for _ in 0..<100 where process.isRunning || kill(child, 0) == 0 {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertFalse(process.isRunning)
+        XCTAssertNotEqual(kill(child, 0), 0, "the programs it started stop too")
+        XCTAssertNil(store.startedOrchestrator)
+    }
+
     func testRefreshDecodesFullPartialAndMissingFlowControlState() async throws {
         let projectRoot = try makeProjectRoot()
         let cli = makeFlowControlCLI()
@@ -351,10 +438,13 @@ final class HarnOrchestratorSidebarStoreTests: XCTestCase {
         projectRoot: URL,
         cli: MockHarnCLI,
         isHealthy: Bool,
-        sqliteBinaryResolver: @escaping HarnOrchestratorSidebarStore.SQLiteBinaryResolver = { "/usr/bin/sqlite3" }
+        trustsFolder: @escaping @Sendable (String) -> Bool = { _ in true },
+        sqliteBinaryResolver: @escaping HarnOrchestratorSidebarStore.SQLiteBinaryResolver = { "/usr/bin/sqlite3" },
+        binary: String = "/tmp/mock-harn"
     ) -> HarnOrchestratorSidebarStore {
         HarnOrchestratorSidebarStore(
-            binaryResolver: { _ in "/tmp/mock-harn" },
+            binaryResolver: { _ in binary },
+            trustsFolder: trustsFolder,
             environmentProvider: { _ in [:] },
             fileExists: { FileManager.default.fileExists(atPath: $0) },
             commandRunner: { binaryPath, arguments, projectRoot, environment in

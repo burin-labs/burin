@@ -43,8 +43,9 @@
 "See what agents were allowed to do in this project." = "查看智能体在此项目中获准执行的操作。";
 "Show in sidebar" = "在边栏中显示";
 "Show which files a rewind restores and ask first, or rewind straight away. A rewind that would keep a file or cannot undo something still asks." = "显示回退会恢复哪些文件并先询问，或直接回退。如果回退会保留某个文件或无法撤销某些操作，仍会询问。";
+"GitHub access used your gh login" = "GitHub 访问使用了你的 gh 登录";
 "Use your GitHub login for gh commands" = "为 gh 命令使用你的 GitHub 登录";
-"Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats." = "只读的 gh 命令（例如列出 issue）将可以查看你的私有仓库。仅限受信任的文件夹。开启后从你的下一条消息起生效。关闭后立即失效，已打开的聊天也一样。";
+"Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats. With the sandbox off, gh uses its own login whatever you choose here." = "只读的 gh 命令（例如列出 issue）将可以查看你的私有仓库。仅限受信任的文件夹。开启后从你的下一条消息起生效。关闭后立即失效，已打开的聊天也一样。沙盒关闭时，无论你在此如何选择，gh 都会使用自己的登录信息。";
 "When you rewind to a message" = "回退到某条消息时";
 "\"Hello, \\(name)!\"" = "\"Hello, \\(name)!\"";
 "#%lld" = "#%1$lld";
@@ -428,9 +429,6 @@
 "Anthropic" = "Anthropic";
 "Anthropic API key" = "Anthropic API 密钥";
 "Any configured hosted model" = "任何已配置的托管模型";
-"Apache-2.0, ungated. Opt-in local encoder — fetched on install, never bundled." = "Apache-2.0，未设限。可选的本地编码器——安装时下载，绝不随包捆绑。";
-"Apache-2.0, ungated. Recommended default — no account or license gate." = "Apache-2.0，未设限。推荐默认值——无需账号或许可证门控。";
-"Apache-2.0, ungated. Recommended default; no account or license gate." = "Apache-2.0，未设限。推荐默认值；无需账号或许可证门控。";
 "App version" = "应用版本";
 "Appearance" = "外观";
 "Appearance mode" = "外观模式";
@@ -1191,7 +1189,7 @@
 "Event" = "事件";
 "Event %@" = "事件 %1$@";
 "Events" = "事件";
-"Everything in Spotlight, plus an on-device classifier that scores untrusted content for injection with a built-in heuristic. A flagged score also gates injection->write attacks." = "除了 Spotlight 的全部功能外，还包含一个设备端分类器，使用内置启发式方法评估不受信任内容的注入风险。被标记的分数也会阻止注入->写入攻击。";
+"Everything in Spotlight, plus a check that looks for suspicious wording in outside content. When it finds some, the agent must also ask before changing files. It only knows common phrases, so it can miss things." = "除了 Spotlight 的全部功能外，还会检查外部内容中的可疑措辞。发现可疑措辞时，代理在更改文件前也必须询问。它只认识常见说法，因此可能会有遗漏。";
 "Everything in Spotlight, plus per-line marking of untrusted content for the strongest framing." = "除了 Spotlight 外，还会对不受信任内容进行逐行标记，以获得最强的分帧效果。";
 "Evidence" = "证据";
 "Evidence gap, %@" = "证据缺口，%1$@";
@@ -1417,7 +1415,6 @@
 "Governed by project configuration; implicit context caching is on by default in the serving region." = "受项目配置约束；推送区域默认启用隐式上下文缓存。";
 "Graph diff" = "图形差异";
 "Grounded read-only investigation" = "有依据的只读调查";
-"Prompt-injection protection models" = "提示注入防护模型";
 "HEAD" = "HEAD";
 "HTML body" = "HTML 正文";
 "HTTP" = "HTTP";
@@ -1465,8 +1462,6 @@
 "Hide the inline diff preview" = "隐藏行内差异预览";
 "Hide the replacement field" = "隐藏替换字段";
 "High" = "高";
-"Higher recall, but GATED — needs Hugging Face access + HF_TOKEN." = "召回率更高，但为受限版本——需要 Hugging Face 访问权限和 HF_TOKEN。";
-"Higher recall, gated by Hugging Face access and HF_TOKEN." = "召回率更高，受 Hugging Face 访问权限和 HF_TOKEN 限制。";
 "Hints" = "提示";
 "Home" = "主页";
 "Home / panel" = "主页 / 面板";
@@ -1667,7 +1662,6 @@
 "Loading execution evidence…" = "正在加载执行证据…";
 "Loading fixes..." = "正在加载修复...";
 "Loading folder contents" = "正在加载文件夹内容";
-"Loading guard catalog" = "正在加载守卫目录";
 "Loading marketplace…" = "正在加载市场…";
 "Loading models…" = "正在加载模型…";
 "Loading pull requests..." = "正在加载拉取请求...";
@@ -1677,7 +1671,7 @@
 "Loading widget..." = "正在加载小组件...";
 "Loading…" = "正在加载…";
 "Local" = "本地";
-"Local ML" = "本地 ML";
+"Word check" = "措辞检查";
 "Local bundle" = "本地捆绑包";
 "Local endpoint. The API documents no retention or training control because no third party receives the request." = "本地端点。API 文档未说明保留或训练控制，因为请求不会发送给任何第三方。";
 "Local history" = "本地历史记录";
@@ -1700,7 +1694,6 @@
 "Manage Worktrees" = "管理工作树";
 "Manage Worktrees..." = "管理工作树...";
 "Manage personas..." = "管理人格...";
-"Chats don't use these models yet, so none can be installed here." = "聊天尚未使用这些模型，因此无法在此安装。";
 "Manifest" = "清单";
 "Manifest default (%@)" = "清单默认值（%1$@）";
 "Manifest file" = "清单文件";
@@ -1838,7 +1831,6 @@
 "Next" = "下一步";
 "Next Tab" = "下一个标签页";
 "Next match" = "下一个匹配项";
-"Next response variant" = "下一个响应变体";
 "Next tab" = "下一个标签页";
 "Nitpick" = "挑刺";
 "No" = "否";
@@ -2006,6 +1998,7 @@
 "Not reported" = "未报告";
 "Not selected" = "未选择";
 "Not selected for restore" = "未选择恢复项";
+"Not sent" = "未发送";
 "Not set" = "未设置";
 "Notebook cell" = "笔记本单元";
 "Notes" = "笔记";
@@ -2303,7 +2296,6 @@
 "Preview unavailable." = "预览不可用。";
 "Previous Tab" = "上一个标签页";
 "Previous match" = "上一个匹配项";
-"Previous response variant" = "上一个响应变体";
 "Previous tab" = "上一个标签页";
 "Priority" = "优先级";
 "Privacy" = "隐私";
@@ -2961,7 +2953,6 @@
 "Skill trust registry" = "技能信任注册表";
 "Skills" = "技能";
 "Skip" = "跳过";
-"Skip / use default" = "跳过 / 使用默认值";
 "Skip secret sync" = "跳过密钥同步";
 "Skip setup" = "跳过设置";
 "Skip the next match" = "跳过下一个匹配项";
@@ -3207,6 +3198,7 @@
 "Third-party extension — review its requested permissions before enabling." = "第三方扩展 — 启用前请查看其请求的权限。";
 "This call's prompts have staged edits. The recording itself is unchanged." = "此调用的提示词已有已暂存的编辑。录制本身未被更改。";
 "This candidate was mined from repeated Code Mode composition runs." = "此候选项是从重复的 Code Mode 组合运行中挖掘出来的。";
+"This chat was deleted in another window or app, so your message wasn't sent. Retry sends it in a new chat." = "此聊天已在其他窗口或应用中删除，因此你的消息未发送。“重试”会在新聊天中发送它。";
 "This clears all messages in the current conversation. This can't be undone." = "这会清除当前对话中的所有消息。此操作无法撤销。";
 "This clears the whole transcript and any open artifacts. This can't be undone." = "这会清除整个转录以及所有打开的工件。此操作无法撤销。";
 "This combination is unavailable" = "此组合不可用";
@@ -3580,8 +3572,6 @@
 "info" = "信息";
 "install from lockfile" = "从锁文件安装";
 "installed" = "已安装";
-"installed, failed verification" = "已安装，验证失败";
-"installed, verified" = "已安装，已验证";
 "instructions from %@" = "来自 %1$@ 的指令";
 "isolate per worktree" = "按工作树隔离";
 "kept" = "已保留";
@@ -3613,7 +3603,6 @@
 "needs key" = "需要密钥";
 "new value" = "新值";
 "not available" = "不可用";
-"not installed" = "未安装";
 "note" = "备注";
 "note: %@" = "注：%1$@";
 "nothing new for %@" = "%1$@ 没有新内容";
@@ -4005,4 +3994,6 @@
 "The reply being written now will stop." = "正在撰写的回复将停止。";
 "Stop Reply" = "停止回复";
 "%@ is open with unsaved changes" = "%1$@ 已打开，且有未保存的更改";
+"%@ was not opened" = "未打开 %1$@";
+"It is in no open project. Open its folder first with File > Open Folder..." = "该文件不在任何已打开的项目中。请先通过“文件”>“打开文件夹...”打开其所在文件夹。";
 "Choose another name or folder, or cancel and save that file first." = "请选择其他名称或文件夹，或取消并先保存该文件。";

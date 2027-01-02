@@ -69,7 +69,10 @@ pub fn burin_audit_sink(obs: HarnessObs, record: dict) -> nil {
   } else {
     ""
   }
-  obs.log_info("tool_audit ${name} status=${status} duration_ms=${duration}${suffix}")
+  // A helper's rights may not include the run's log. The call counts anyway.
+  const _ = try {
+    obs.log_info("tool_audit ${name} status=${status} duration_ms=${duration}${suffix}")
+  }
   return nil
 }
 
@@ -82,7 +85,9 @@ pub fn burin_telemetry_sink(obs: HarnessObs, record: dict) -> nil {
   const name = to_string(record?.gen_ai_tool_name ?? "?")
   const status = to_string(record?.status ?? "?")
   const duration = to_string(record?.duration_ms ?? 0)
-  obs.log_debug("tool_telemetry ${name} status=${status} duration_ms=${duration}")
+  const _ = try {
+    obs.log_debug("tool_telemetry ${name} status=${status} duration_ms=${duration}")
+  }
   return nil
 }
 

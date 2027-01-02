@@ -59,6 +59,7 @@ struct NativeCodeEditorView: NSViewRepresentable {
     var allowsBreakpointInteraction: Bool = true
     var breakpointSuppressionReason: String?
     var onFoldToggle: ((Int) -> Void)?
+    var onFoldsMoved: (([FoldRange], Set<Int>) -> Void)?
     var onRunTest: ((TestItem) -> Void)?
     var onBreakpointToggle: ((Int) -> Void)?
     var onBreakpointCommand: ((Int) -> Void)?
@@ -175,6 +176,7 @@ struct NativeCodeEditorView: NSViewRepresentable {
         context.coordinator.diagnostics = diagnostics
         context.coordinator.diffHighlightLines = diffHighlightLines
         context.coordinator.editorActionHandler = onEditorAction
+        context.coordinator.onFoldsMoved = onFoldsMoved
         context.coordinator.breakpointCommandHandler = onBreakpointCommand
         context.coordinator.enableGhostText = enableGhostText
         context.coordinator.applyGutterState(GutterStateParams(
@@ -247,6 +249,7 @@ struct NativeCodeEditorView: NSViewRepresentable {
         context.coordinator.diagnostics = diagnostics
         context.coordinator.diffHighlightLines = diffHighlightLines
         context.coordinator.editorActionHandler = onEditorAction
+        context.coordinator.onFoldsMoved = onFoldsMoved
         context.coordinator.breakpointCommandHandler = onBreakpointCommand
         context.coordinator.enableGhostText = enableGhostText
 

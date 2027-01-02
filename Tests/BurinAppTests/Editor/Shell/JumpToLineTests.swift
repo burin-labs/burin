@@ -98,10 +98,10 @@ final class JumpToLineTests: XCTestCase {
         XCTAssertEqual(line(of: editor("one.txt")), 300)
     }
 
-    /// Another pane can be in use while the jump's file stays the chosen one.
-    func testAJumpInASplitGoesToThePaneThatShowsTheFile() throws {
+    /// The other half can show the jump's file too, and have its editor first.
+    func testAJumpInASplitMovesOnlyTheHalfInUse() throws {
         try openWindow()
-        let split = window.services.splitState
+        let split = window.services.selection.splitState
         let first = split.focusedPane
         split.split(direction: .horizontal)
         TestWait.until("both halves") { self.window.textViews.count == 2 }
@@ -118,12 +118,15 @@ final class JumpToLineTests: XCTestCase {
 
         show("two.txt")
         TestWait.until("the other file beside it") { self.editor("two.txt") != nil && self.editor("one.txt") != nil }
-        split.focusedPane = first
+        split.focus(first)
 
         go("two.txt", 300)
-        expectCaret("two.txt", line: 300)
-        XCTAssertEqual(line(of: editor("one.txt")), 1)
-        XCTAssertNotEqual(split.focusedPane, first)
+        TestWait.until("the file in both halves") {
+            self.window.textViews.count == 2 && self.window.textViews.allSatisfy { $0.editorCoordinator?.filePath == self.window.path("two.txt") }
+        }
+        window.settle(0.2)
+        XCTAssertEqual(window.textViews.map { line(of: $0) }, [300, 1], "the half that showed the file already took the jump")
+        XCTAssertEqual(split.focusedPane, first)
     }
 
     // MARK: -

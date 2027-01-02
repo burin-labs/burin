@@ -43,8 +43,9 @@
 "See what agents were allowed to do in this project." = "Veja o que os agentes puderam fazer neste projeto.";
 "Show in sidebar" = "Mostrar na barra lateral";
 "Show which files a rewind restores and ask first, or rewind straight away. A rewind that would keep a file or cannot undo something still asks." = "Mostra quais arquivos o retrocesso restaura e pergunta antes, ou retrocede direto. Se o retrocesso mantiver um arquivo ou não puder desfazer algo, ele ainda pergunta.";
+"GitHub access used your gh login" = "O acesso ao GitHub usou seu login do gh";
 "Use your GitHub login for gh commands" = "Usar seu login do GitHub nos comandos gh";
-"Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats." = "Comandos gh somente leitura, como listar issues, poderão ver seus repositórios privados. Somente em pastas confiáveis. Ao ativar, vale a partir da sua próxima mensagem. Ao desativar, termina na hora, também nos chats abertos.";
+"Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats. With the sandbox off, gh uses its own login whatever you choose here." = "Comandos gh somente leitura, como listar issues, poderão ver seus repositórios privados. Somente em pastas confiáveis. Ao ativar, vale a partir da sua próxima mensagem. Ao desativar, termina na hora, também nos chats abertos. Com o sandbox desativado, o gh usa o próprio login, seja qual for sua escolha aqui.";
 "When you rewind to a message" = "Ao retroceder para uma mensagem";
 "\"Hello, \\(name)!\"" = "\"Olá, \\(name)!\"";
 "#%lld" = "#%1$lld";
@@ -428,9 +429,6 @@
 "Anthropic" = "Anthropic";
 "Anthropic API key" = "Chave da API da Anthropic";
 "Any configured hosted model" = "Qualquer modelo hospedado configurado";
-"Apache-2.0, ungated. Opt-in local encoder — fetched on install, never bundled." = "Apache-2.0, sem restrição. Codificador local opcional — baixado na instalação, nunca incluído no pacote.";
-"Apache-2.0, ungated. Recommended default — no account or license gate." = "Apache-2.0, sem restrição. Padrão recomendado — sem conta ou exigência de licença.";
-"Apache-2.0, ungated. Recommended default; no account or license gate." = "Apache-2.0, sem restrição. Padrão recomendado; sem conta ou exigência de licença.";
 "App version" = "Versão do app";
 "Appearance" = "Aparência";
 "Appearance mode" = "Modo de aparência";
@@ -1191,7 +1189,7 @@
 "Event" = "Evento";
 "Event %@" = "Evento %1$@";
 "Events" = "Eventos";
-"Everything in Spotlight, plus an on-device classifier that scores untrusted content for injection with a built-in heuristic. A flagged score also gates injection->write attacks." = "Tudo em Spotlight, mais um classificador no dispositivo que avalia conteúdo não confiável quanto a injeção com um heurístico integrado. Uma pontuação sinalizada também bloqueia ataques de injeção->escrita.";
+"Everything in Spotlight, plus a check that looks for suspicious wording in outside content. When it finds some, the agent must also ask before changing files. It only knows common phrases, so it can miss things." = "Tudo em Spotlight, mais uma verificação que procura frases suspeitas em conteúdo externo. Quando encontra alguma, o agente também precisa perguntar antes de alterar arquivos. Ela só conhece frases comuns, por isso pode deixar algo passar.";
 "Everything in Spotlight, plus per-line marking of untrusted content for the strongest framing." = "Tudo em Spotlight, mais marcação linha a linha de conteúdo não confiável para o enquadramento mais forte.";
 "Evidence" = "Evidência";
 "Evidence gap, %@" = "Lacuna de evidência, %1$@";
@@ -1417,7 +1415,6 @@
 "Governed by project configuration; implicit context caching is on by default in the serving region." = "Regido pela configuração do projeto; o cache de contexto implícito está ativado por padrão na região de atendimento.";
 "Graph diff" = "Diferença gráfica";
 "Grounded read-only investigation" = "Investigação fundamentada somente leitura";
-"Prompt-injection protection models" = "Modelos de proteção contra injeção de prompt";
 "HEAD" = "HEAD";
 "HTML body" = "corpo HTML";
 "HTTP" = "HTTP";
@@ -1465,8 +1462,6 @@
 "Hide the inline diff preview" = "Ocultar a prévia inline do diff";
 "Hide the replacement field" = "Ocultar o campo de substituição";
 "High" = "Alto";
-"Higher recall, but GATED — needs Hugging Face access + HF_TOKEN." = "Maior recall, mas RESTRITO — precisa de acesso ao Hugging Face + HF_TOKEN.";
-"Higher recall, gated by Hugging Face access and HF_TOKEN." = "Maior recall, restrito por acesso ao Hugging Face e HF_TOKEN.";
 "Hints" = "Dicas";
 "Home" = "Início";
 "Home / panel" = "Início / painel";
@@ -1667,7 +1662,6 @@
 "Loading execution evidence…" = "Carregando evidências de execução…";
 "Loading fixes..." = "Carregando correções...";
 "Loading folder contents" = "Carregando conteúdo da pasta";
-"Loading guard catalog" = "Carregando catálogo de proteções";
 "Loading marketplace…" = "Carregando marketplace…";
 "Loading models…" = "Carregando modelos…";
 "Loading pull requests..." = "Carregando pull requests...";
@@ -1677,7 +1671,7 @@
 "Loading widget..." = "Carregando widget...";
 "Loading…" = "Carregando…";
 "Local" = "Local";
-"Local ML" = "ML local";
+"Word check" = "Verificação de palavras";
 "Local bundle" = "Pacote local";
 "Local endpoint. The API documents no retention or training control because no third party receives the request." = "Endpoint local. A documentação da API não informa retenção nem controle de treinamento, porque nenhum terceiro recebe a solicitação.";
 "Local history" = "Histórico local";
@@ -1700,7 +1694,6 @@
 "Manage Worktrees" = "Gerenciar worktrees";
 "Manage Worktrees..." = "Gerenciar worktrees...";
 "Manage personas..." = "Gerenciar personas...";
-"Chats don't use these models yet, so none can be installed here." = "Os chats ainda não usam esses modelos, por isso nenhum pode ser instalado aqui.";
 "Manifest" = "Manifesto";
 "Manifest default (%@)" = "Padrão do manifesto (%1$@)";
 "Manifest file" = "Arquivo do manifesto";
@@ -1838,7 +1831,6 @@
 "Next" = "Próximo";
 "Next Tab" = "Próxima Aba";
 "Next match" = "Próxima ocorrência";
-"Next response variant" = "Próxima variante de resposta";
 "Next tab" = "Próxima aba";
 "Nitpick" = "Detalhe";
 "No" = "Não";
@@ -2006,6 +1998,7 @@
 "Not reported" = "Não reportado";
 "Not selected" = "Não selecionado";
 "Not selected for restore" = "Não selecionado para restauração";
+"Not sent" = "Não enviado";
 "Not set" = "Não definido";
 "Notebook cell" = "Célula do notebook";
 "Notes" = "Notas";
@@ -2303,7 +2296,6 @@
 "Preview unavailable." = "Pré-visualização indisponível.";
 "Previous Tab" = "Aba anterior";
 "Previous match" = "Correspondência anterior";
-"Previous response variant" = "Variante de resposta anterior";
 "Previous tab" = "Aba anterior";
 "Priority" = "Prioridade";
 "Privacy" = "Privacidade";
@@ -2961,7 +2953,6 @@
 "Skill trust registry" = "Registro de confiança da habilidade";
 "Skills" = "Habilidades";
 "Skip" = "Pular";
-"Skip / use default" = "Pular / usar padrão";
 "Skip secret sync" = "Pular a sincronização de segredos";
 "Skip setup" = "Pular configuração";
 "Skip the next match" = "Pular a próxima ocorrência";
@@ -3207,6 +3198,7 @@
 "Third-party extension — review its requested permissions before enabling." = "Extensão de terceiros — revise as permissões solicitadas antes de ativá-la.";
 "This call's prompts have staged edits. The recording itself is unchanged." = "Os prompts desta chamada têm edições preparadas. A gravação em si não foi alterada.";
 "This candidate was mined from repeated Code Mode composition runs." = "Este candidato foi extraído de execuções repetidas de composição no Modo Code.";
+"This chat was deleted in another window or app, so your message wasn't sent. Retry sends it in a new chat." = "Este chat foi excluído em outra janela ou aplicativo, então sua mensagem não foi enviada. “Tentar novamente” a envia em um novo chat.";
 "This clears all messages in the current conversation. This can't be undone." = "Isso limpa todas as mensagens na conversa atual. Isso não pode ser desfeito.";
 "This clears the whole transcript and any open artifacts. This can't be undone." = "Isso limpa toda a transcrição e quaisquer artefatos abertos. Isso não pode ser desfeito.";
 "This combination is unavailable" = "Essa combinação não está disponível";
@@ -3580,8 +3572,6 @@
 "info" = "informação";
 "install from lockfile" = "instalar a partir do lockfile";
 "installed" = "instalado";
-"installed, failed verification" = "instalado, verificação falhou";
-"installed, verified" = "instalado, verificado";
 "instructions from %@" = "instruções de %1$@";
 "isolate per worktree" = "isolar por worktree";
 "kept" = "mantido";
@@ -3613,7 +3603,6 @@
 "needs key" = "precisa de chave";
 "new value" = "novo valor";
 "not available" = "não disponível";
-"not installed" = "não instalado";
 "note" = "nota";
 "note: %@" = "nota: %1$@";
 "nothing new for %@" = "nada de novo para %1$@";
@@ -4005,4 +3994,6 @@
 "The reply being written now will stop." = "A resposta que está sendo escrita será interrompida.";
 "Stop Reply" = "Interromper resposta";
 "%@ is open with unsaved changes" = "%1$@ está aberto com alterações não salvas";
+"%@ was not opened" = "%1$@ não foi aberto";
+"It is in no open project. Open its folder first with File > Open Folder..." = "Ele não está em nenhum projeto aberto. Primeiro abra a pasta dele em Arquivo > Abrir pasta...";
 "Choose another name or folder, or cancel and save that file first." = "Escolha outro nome ou pasta, ou cancele e salve esse arquivo primeiro.";

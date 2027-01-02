@@ -43,8 +43,9 @@
 "See what agents were allowed to do in this project." = "Consultez ce que les agents ont été autorisés à faire dans ce projet.";
 "Show in sidebar" = "Afficher dans la barre latérale";
 "Show which files a rewind restores and ask first, or rewind straight away. A rewind that would keep a file or cannot undo something still asks." = "Affiche les fichiers que le rembobinage restaure et demande d’abord, ou rembobine directement. Un rembobinage qui conserverait un fichier ou ne peut pas annuler une action demande toujours.";
+"GitHub access used your gh login" = "L’accès à GitHub a utilisé votre connexion gh";
 "Use your GitHub login for gh commands" = "Utiliser votre connexion GitHub pour les commandes gh";
-"Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats." = "Les commandes gh en lecture seule, comme lister les tickets, peuvent alors voir vos dépôts privés. Uniquement dans les dossiers approuvés. L’activation compte à partir de votre prochain message. La désactivation prend effet immédiatement, y compris dans les discussions ouvertes.";
+"Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats. With the sandbox off, gh uses its own login whatever you choose here." = "Les commandes gh en lecture seule, comme lister les tickets, peuvent alors voir vos dépôts privés. Uniquement dans les dossiers approuvés. L’activation compte à partir de votre prochain message. La désactivation prend effet immédiatement, y compris dans les discussions ouvertes. Si le bac à sable est désactivé, gh utilise sa propre connexion, quel que soit votre choix ici.";
 "When you rewind to a message" = "Lorsque vous rembobinez jusqu’à un message";
 "\"Hello, \\(name)!\"" = "\"Bonjour, \\(name)!\"";
 "#%lld" = "#%1$lld";
@@ -428,9 +429,6 @@
 "Anthropic" = "Anthropic";
 "Anthropic API key" = "Clé API Anthropic";
 "Any configured hosted model" = "N’importe quel modèle hébergé configuré";
-"Apache-2.0, ungated. Opt-in local encoder — fetched on install, never bundled." = "Apache-2.0, non réservé. Encodeur local opt-in — téléchargé à l'installation, jamais inclus dans le bundle.";
-"Apache-2.0, ungated. Recommended default — no account or license gate." = "Apache-2.0, non réservé. Choix par défaut recommandé — aucun compte ni barrière de licence.";
-"Apache-2.0, ungated. Recommended default; no account or license gate." = "Apache-2.0, non réservé. Choix par défaut recommandé ; aucun compte ni barrière de licence.";
 "App version" = "Version de l’app";
 "Appearance" = "Apparence";
 "Appearance mode" = "Mode d’apparence";
@@ -1191,7 +1189,7 @@
 "Event" = "Événement";
 "Event %@" = "Événement %1$@";
 "Events" = "Événements";
-"Everything in Spotlight, plus an on-device classifier that scores untrusted content for injection with a built-in heuristic. A flagged score also gates injection->write attacks." = "Tout ce qu’il y a dans Spotlight, plus un classificateur sur l’appareil qui évalue le contenu non fiable pour détecter les injections avec une heuristique intégrée. Un score signalé bloque également les attaques d’injection->écriture.";
+"Everything in Spotlight, plus a check that looks for suspicious wording in outside content. When it finds some, the agent must also ask before changing files. It only knows common phrases, so it can miss things." = "Tout ce qu’il y a dans Spotlight, plus un contrôle qui cherche des formulations suspectes dans le contenu externe. S’il en trouve, l’agent doit aussi demander avant de modifier des fichiers. Il ne connaît que des formulations courantes et peut donc en manquer.";
 "Everything in Spotlight, plus per-line marking of untrusted content for the strongest framing." = "Tout ce qu’il y a dans Spotlight, plus un marquage ligne par ligne du contenu non fiable pour le cadrage le plus strict.";
 "Evidence" = "Preuve";
 "Evidence gap, %@" = "Écart de preuves, %1$@";
@@ -1417,7 +1415,6 @@
 "Governed by project configuration; implicit context caching is on by default in the serving region." = "Régi par la configuration du projet ; la mise en cache implicite du contexte est activée par défaut dans la région de service.";
 "Graph diff" = "Diff du graphe";
 "Grounded read-only investigation" = "Enquête fondée en lecture seule";
-"Prompt-injection protection models" = "Modèles de protection contre l’injection de prompt";
 "HEAD" = "HEAD";
 "HTML body" = "Corps HTML";
 "HTTP" = "HTTP";
@@ -1465,8 +1462,6 @@
 "Hide the inline diff preview" = "Masquer l'aperçu inline des différences";
 "Hide the replacement field" = "Masquer le champ de remplacement";
 "High" = "Élevé";
-"Higher recall, but GATED — needs Hugging Face access + HF_TOKEN." = "Rappel plus élevé, mais RÉSERVÉ — nécessite l'accès Hugging Face + HF_TOKEN.";
-"Higher recall, gated by Hugging Face access and HF_TOKEN." = "Rappel plus élevé, réservé par l'accès Hugging Face et HF_TOKEN.";
 "Hints" = "Indications";
 "Home" = "Accueil";
 "Home / panel" = "Accueil / panneau";
@@ -1667,7 +1662,6 @@
 "Loading execution evidence…" = "Chargement des preuves d’exécution…";
 "Loading fixes..." = "Chargement des corrections...";
 "Loading folder contents" = "Chargement du contenu du dossier";
-"Loading guard catalog" = "Chargement du catalogue de garde-fous";
 "Loading marketplace…" = "Chargement de la place de marché…";
 "Loading models…" = "Chargement des modèles…";
 "Loading pull requests..." = "Chargement des pull requests...";
@@ -1677,7 +1671,7 @@
 "Loading widget..." = "Chargement du widget...";
 "Loading…" = "Chargement…";
 "Local" = "Local";
-"Local ML" = "ML locale";
+"Word check" = "Contrôle des mots";
 "Local bundle" = "Lot local";
 "Local endpoint. The API documents no retention or training control because no third party receives the request." = "Point de terminaison local. La documentation de l’API n’indique aucune conservation ni aucun contrôle d’entraînement, car aucun tiers ne reçoit la requête.";
 "Local history" = "Historique local";
@@ -1700,7 +1694,6 @@
 "Manage Worktrees" = "Gérer les worktrees";
 "Manage Worktrees..." = "Gérer les worktrees...";
 "Manage personas..." = "Gérer les personas...";
-"Chats don't use these models yet, so none can be installed here." = "Les discussions n’utilisent pas encore ces modèles ; aucun ne peut donc être installé ici.";
 "Manifest" = "Manifeste";
 "Manifest default (%@)" = "Valeur par défaut du manifeste (%1$@)";
 "Manifest file" = "Fichier manifeste";
@@ -1838,7 +1831,6 @@
 "Next" = "Suivant";
 "Next Tab" = "Onglet suivant";
 "Next match" = "Correspondance suivante";
-"Next response variant" = "Variante de réponse suivante";
 "Next tab" = "Onglet suivant";
 "Nitpick" = "Pinaille";
 "No" = "Non";
@@ -2006,6 +1998,7 @@
 "Not reported" = "Non signalé";
 "Not selected" = "Non sélectionné";
 "Not selected for restore" = "Non sélectionné pour la restauration";
+"Not sent" = "Non envoyé";
 "Not set" = "Non défini";
 "Notebook cell" = "Cellule du carnet";
 "Notes" = "Notes";
@@ -2303,7 +2296,6 @@
 "Preview unavailable." = "Aperçu indisponible.";
 "Previous Tab" = "Onglet précédent";
 "Previous match" = "Correspondance précédente";
-"Previous response variant" = "Variante de réponse précédente";
 "Previous tab" = "onglet précédent";
 "Priority" = "Priorité";
 "Privacy" = "Confidentialité";
@@ -2961,7 +2953,6 @@
 "Skill trust registry" = "Registre de confiance des compétences";
 "Skills" = "Compétences";
 "Skip" = "Passer";
-"Skip / use default" = "Passer / utiliser la valeur par défaut";
 "Skip secret sync" = "Ignorer la synchronisation des secrets";
 "Skip setup" = "Ignorer la configuration";
 "Skip the next match" = "Passer la correspondance suivante";
@@ -3207,6 +3198,7 @@
 "Third-party extension — review its requested permissions before enabling." = "Extension tierce — examinez les autorisations demandées avant de l’activer.";
 "This call's prompts have staged edits. The recording itself is unchanged." = "Les invites de cet appel ont des modifications en attente. L’enregistrement lui-même est inchangé.";
 "This candidate was mined from repeated Code Mode composition runs." = "Ce candidat a été extrait de répétitions de composition en Mode Code.";
+"This chat was deleted in another window or app, so your message wasn't sent. Retry sends it in a new chat." = "Cette discussion a été supprimée dans une autre fenêtre ou application, votre message n’a donc pas été envoyé. « Réessayer » l’envoie dans une nouvelle discussion.";
 "This clears all messages in the current conversation. This can't be undone." = "Cela efface tous les messages de la conversation actuelle. Cette action est irréversible.";
 "This clears the whole transcript and any open artifacts. This can't be undone." = "Cela efface la transcription entière et tous les artefacts ouverts. Cette action est irréversible.";
 "This combination is unavailable" = "Cette combinaison n’est pas disponible";
@@ -3580,8 +3572,6 @@
 "info" = "infos";
 "install from lockfile" = "installer depuis le fichier de verrouillage";
 "installed" = "installé";
-"installed, failed verification" = "installé, vérification échouée";
-"installed, verified" = "installé, vérifié";
 "instructions from %@" = "instructions de %1$@";
 "isolate per worktree" = "isoler par worktree";
 "kept" = "conservé";
@@ -3613,7 +3603,6 @@
 "needs key" = "nécessite une clé";
 "new value" = "nouvelle valeur";
 "not available" = "indisponible";
-"not installed" = "non installé";
 "note" = "note";
 "note: %@" = "note : %1$@";
 "nothing new for %@" = "rien de nouveau pour %1$@";
@@ -4005,4 +3994,6 @@
 "The reply being written now will stop." = "La réponse en cours de rédaction sera interrompue.";
 "Stop Reply" = "Arrêter la réponse";
 "%@ is open with unsaved changes" = "%1$@ est ouvert avec des modifications non enregistrées";
+"%@ was not opened" = "%1$@ n’a pas été ouvert";
+"It is in no open project. Open its folder first with File > Open Folder..." = "Il ne se trouve dans aucun projet ouvert. Ouvrez d’abord son dossier avec Fichier > Ouvrir le dossier...";
 "Choose another name or folder, or cancel and save that file first." = "Choisissez un autre nom ou dossier, ou annulez et enregistrez d’abord ce fichier.";

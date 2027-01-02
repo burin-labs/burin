@@ -82,6 +82,23 @@ public enum ChildProcessLaunch {
 
     private static let liveChildren = LiveChildren()
 
+    /// Stop one child, and everything in its process group when it leads one:
+    /// SIGTERM, then SIGKILL after `grace`. Returns at once.
+    public static func stop(_ process: Process, grace: TimeInterval) {
+        guard process.isRunning else { return }
+        let group = leadsOwnGroup(process)
+        let pid = process.processIdentifier
+        signal(process, SIGTERM, group: group)
+        DispatchQueue.global(qos: .utility).async {
+            waitForExit([process], timeout: grace)
+            signal(process, SIGKILL, group: group)
+            #if canImport(Darwin) || canImport(Glibc)
+            // The group id stays reserved while any member is alive.
+            if group, kill(-pid, 0) == 0 { kill(-pid, SIGKILL) }
+            #endif
+        }
+    }
+
     /// Undo `terminateLiveChildren`'s refusal, for a test process that keeps running.
     static func resumeLaunchesForTesting() { liveChildren.resumeLaunchesForTesting() }
 

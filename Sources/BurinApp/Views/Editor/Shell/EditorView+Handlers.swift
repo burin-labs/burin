@@ -16,16 +16,13 @@ extension EditorView {
     func handleSelectedFileSelectionChange(from oldPath: String?, to newPath: String?) {
         guard oldPath != newPath else { return }
 
-        if suppressSelectionHistoryTracking {
-            suppressSelectionHistoryTracking = false
-        } else {
-            if navigationHistory.currentLocation?.filePath != newPath {
-                if let oldPath, navigationHistory.currentLocation?.filePath != oldPath {
-                    navigationHistory.push(NavigationLocation(filePath: oldPath, line: caret.line))
-                }
-                if let newPath {
-                    navigationHistory.push(NavigationLocation(filePath: newPath, line: nil))
-                }
+        // A step back or forward is the current location already.
+        if navigationHistory.currentLocation?.filePath != newPath, !services.selection.cameWithItsPane {
+            if let oldPath, navigationHistory.currentLocation?.filePath != oldPath {
+                navigationHistory.push(NavigationLocation(filePath: oldPath, line: caret.line))
+            }
+            if let newPath {
+                navigationHistory.push(NavigationLocation(filePath: newPath, line: nil))
             }
         }
 
@@ -339,22 +336,8 @@ extension EditorView {
         .onWindowCommand(.openFileInEditor, perform: handleAgentModeOpenFile)
     }
 
-    private var agentModePresentationContent: some View {
-        agentModeNavigationContent
-        .preferredColorScheme(themeManager.activeScheme.swiftUIColorScheme)
-        .onWindowCommand(.openFolder) { _ in
-            fileSystem.openFolderDialog()
-        }
-        .onWindowCommand(.openRecentProject) { notification in
-            if let path = notification.userInfo?["path"] as? String { fileSystem.openFolder(at: path) }
-        }
-        .onWindowCommand(.newProject) { _ in
-            showNewProjectWizard = true
-        }
-    }
-
     private var agentModeLifecycleContent: some View {
-        agentModePresentationContent
+        agentModeNavigationContent
         .onReceive(fileSystem.$workspace) { workspace in
             observeProjectBinding(workspace)
             submitAutomationPromptOnProjectOpen(workspace)
@@ -374,7 +357,7 @@ extension EditorView {
         isAgentMode = SettingsRegistry.bool(for: SettingsRegistry.agentModeEnabled)
     }
 
-    private func disableAgentMode() {
+    func disableAgentMode() {
         UserDefaults.standard.set(false, forKey: SettingsRegistry.agentModeEnabled.key)
         isAgentMode = false
     }

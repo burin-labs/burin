@@ -5,8 +5,12 @@ import XCTest
 @MainActor
 final class TabStripTests: XCTestCase {
     private var window: MountedEditorWindow!
+    private let ask = LeaveProjectQuestion.ask
+    private var asked: [[String]] = []
+    private var answer = LeaveProjectQuestion.Answer.cancel
 
     override func tearDown() async throws {
+        LeaveProjectQuestion.ask = ask
         window?.close()
         window = nil
     }
@@ -51,6 +55,95 @@ final class TabStripTests: XCTestCase {
         }
         let (strip, shown) = (try strip(), try lastTab("cart.ts"))
         XCTAssertTrue(strip.contains(shown), "\(strip) cuts \(shown)")
+    }
+
+    func testCloseAllAsksOnceAndCancelClosesNoTab() throws {
+        try openProject()
+        let documents = window.services.documents
+        openTabs()
+        try choose(L10n.TabBarExt.closeAll, ofTab: "second.txt")
+        window.settle(1)
+        XCTAssertEqual(asked, [["first.txt", "second.txt"]])
+        XCTAssertEqual(Set(documents.all.keys), Set(names.map { window.path($0) }), "a tab closed although the person cancelled")
+        XCTAssertEqual(window.services.selection.path, window.path("second.txt"))
+
+        answer = .discard
+        try choose(L10n.TabBarExt.closeAll, ofTab: "second.txt")
+        XCTAssertTrue(window.wait { documents.all.isEmpty })
+        XCTAssertEqual(names.map { text($0) }, ["saved", "saved", "saved"])
+
+        openTabs()
+        answer = .save
+        try choose(L10n.TabBarExt.closeAll, ofTab: "second.txt")
+        XCTAssertTrue(window.wait { documents.all.isEmpty })
+        XCTAssertEqual(names.map { text($0) }, ["saved", "edited", "edited"])
+        XCTAssertEqual(asked.count, 3)
+    }
+
+    /// The files are written once the main thread is free, which the test holds
+    /// until then.
+    func testWhatHappensToATabWhileTheOthersAreSavedCounts() throws {
+        try openProject()
+        let documents = window.services.documents
+        openTabs()
+        answer = .save
+        try choose(L10n.TabBarExt.closeAll, ofTab: "second.txt")
+        XCTAssertEqual(text("first.txt"), "saved", "the save was not held")
+        documents.all[window.path("same.txt")]?.change(to: "typed meanwhile", basedOn: "saved")
+        XCTAssertTrue(window.wait { self.text("second.txt") == "edited" })
+        window.settle(1)
+        XCTAssertEqual(documents.all.count, 3, "a tab closed with text nobody was asked about")
+        XCTAssertEqual(documents.all[window.path("same.txt")]?.content, "typed meanwhile")
+
+        try choose(L10n.TabBarExt.closeAll, ofTab: "second.txt")
+        try choose(L10n.TabBar.pinTab, ofTab: "second.txt")
+        XCTAssertTrue(window.wait { documents.all.count == 1 })
+        XCTAssertEqual(asked, [["first.txt", "second.txt"], ["same.txt"]])
+        XCTAssertEqual(text("same.txt"), "typed meanwhile")
+        XCTAssertNotNil(documents.all[window.path("second.txt")], "the pinned tab closed")
+    }
+
+    private let names = ["same.txt", "first.txt", "second.txt"]
+
+    private func openProject() throws {
+        AccessibilityProbe.enable()
+        window = try MountedEditorWindow(files: Dictionary(uniqueKeysWithValues: names.map { ($0, "saved") }))
+        TestWait.until("the project") { self.window.services.conversation.projectRoot == self.window.directory.path }
+        LeaveProjectQuestion.ask = { [unowned self] files, _ in
+            asked.append(files)
+            return answer
+        }
+    }
+
+    /// The first one stays as it is on disk.
+    private func openTabs() {
+        for name in names {
+            window.open(name)
+            if name != names[0] { window.services.documents.all[window.path(name)]?.change(to: "edited", basedOn: "saved") }
+        }
+    }
+
+    private func text(_ name: String) -> String? { try? String(contentsOfFile: window.path(name), encoding: .utf8) }
+
+    /// As a right click on the tab does.
+    private func choose(_ command: String, ofTab name: String) throws {
+        let tab = try frame(name)
+        let point = CGPoint(x: tab.midX, y: tab.midY)
+        let event = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .rightMouseDown, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: XCTUnwrap(window.hosting.window).windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+        ))
+        var view = window.hosting.hitTest(point)
+        var menu = view?.menu(for: event)
+        while menu == nil, let parent = view?.superview {
+            view = parent
+            menu = parent.menu(for: event)
+        }
+        let shown = try XCTUnwrap(menu, "no menu at \(point)")
+        shown.update()
+        let index = shown.indexOfItem(withTitle: command)
+        guard index >= 0 else { return XCTFail("the menu shows \(shown.items.map(\.title))") }
+        shown.performActionForItem(at: index)
     }
 
     /// The menu names no element; it is between these two buttons.

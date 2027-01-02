@@ -81,10 +81,7 @@ extension NativeCodeEditorView.Coordinator {
             textView.scrollRangeToVisible(firstChange)
         }
         invalidateHighlighting()
-        if !foldedLines.isEmpty {
-            applyFoldVisuals()
-            lastAppliedFoldedLines = foldedLines
-        }
+        layOutFoldsOfNewText()
         // Not now: this can run while SwiftUI is updating its views.
         DispatchQueue.main.async { [weak self] in
             self?.documentView?.syncLayoutToViewport()
@@ -100,7 +97,8 @@ extension NativeCodeEditorView.Coordinator {
     func takeOutsideChange(_ newText: String) -> [TextReplacement] {
         guard let textView else { return [] }
         documentText = newText
-        let changes = TextMerge.replacements(from: currentText, to: newText)
+        let oldText = currentText
+        let changes = TextMerge.replacements(from: oldText, to: newText)
         guard !changes.isEmpty else { return [] }
         // Last first, so that each change's place still counts from the old text.
         let selections = textView.burinSelectedRanges.map { changes.reversed().reduce($0) { $0.moved(by: $1) } }
@@ -117,6 +115,7 @@ extension NativeCodeEditorView.Coordinator {
         textView.breakUndoCoalescing()
         textView.setBurinSelectedRanges(selections)
         isTakingOutsideChange = false
+        moveFolds(from: oldText, by: changes)
         return changes
     }
 
@@ -125,6 +124,7 @@ extension NativeCodeEditorView.Coordinator {
         let content = currentText
         let base = documentText
         documentText = content
+        moveFolds(from: base)
         isUpdatingFromTextView = true
         if let document { document.change(to: content, basedOn: base, by: lineIndex) } else { text = content }
         isUpdatingFromTextView = false
@@ -137,13 +137,8 @@ extension NativeCodeEditorView.Coordinator {
         let content = documentText
         detectFileIndentation(content)
         invalidateHighlighting()
-        lastAppliedFoldedLines = []
         documentView?.syncLayoutToViewport()
-        if !foldedLines.isEmpty {
-            applyFoldVisuals()
-        } else {
-            cachedHiddenRanges = []
-        }
+        layOutFoldsOfNewText()
         scheduleHighlighting()
         scheduleCompletion()
         activateNextEditPredictionIfNeeded(afterContent: content)
@@ -256,7 +251,7 @@ extension NativeCodeEditorView.Coordinator {
     /// Whether a command meant for the editor in use is not for this one.
     private var isBehindAnotherProject: Bool { textView?.window?.isBehindAnotherProject == true }
 
-    // swiftlint:disable:next function_body_length cyclomatic_complexity
+    // swiftlint:disable:next function_body_length
     func installNotificationObservers() {
         notificationObservers.forEach(NotificationCenter.default.removeObserver(_:))
         notificationObservers.removeAll()

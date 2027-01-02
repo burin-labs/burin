@@ -123,36 +123,8 @@ pub fn sandbox_exceptions() -> list<SandboxException> {
  * something the desktop product does on its own. Both need the same thing
  * from a reviewer, which is a reason and the evidence behind it, so they get
  * the same required fields and the same two-directional check.
- *
- * Four more call sites used to belong here. They each carried their own copy
- * of one conditional on the staging directory, so `HarnIPCInvocationFiles`
- * now owns the argv and there is a single site to review (bc#8381).
  */
 const SWIFT_SANDBOX_EXCEPTIONS: list<SwiftSandboxException> = [
-  {
-    site: "Sources/BurinCore/Harn/HarnIPCInvocationStaging.swift",
-    owner: "func runArguments()",
-    launches: [
-      {
-        site: "Sources/BurinCore/Identity/HarnDisclosureClient.swift",
-        anchor: "let result = try SubprocessDrain.run(",
-      },
-      {
-        site: "Sources/BurinCore/Personas/OncallCaptainSupervision.swift",
-        anchor: "return try SubprocessDrain.run(",
-      },
-      {
-        site: "Sources/BurinCore/Scanner/HarnHostlibScanner.swift",
-        anchor: "let processResult = try SubprocessDrain.run(",
-      },
-    ],
-    requiredCapabilities: ["operating-system temporary directory"],
-    reason:
-      "Only when the caller supplied no project root, which sends staging to the OS temporary directory. Harn's workspace sandbox cannot read that directory, so a confined run cannot load the invocation input it was just handed. Every caller that supplies a project root stages under `<projectRoot>/.burin/ipc` and runs confined.",
-    sandboxEvidence:
-      "Source contract: `prepareBaseDirectory` returns `requiresSandboxBypass: true` on exactly one branch, the empty-project-root fallback, and `runArguments` adds the flag on exactly that field.",
-    evidenceKind: "source_contract",
-  },
   {
     site: "Sources/BurinCore/AgentContext/HarnWorkspaceGuidanceClient.swift",
     owner: "func resolve(",
