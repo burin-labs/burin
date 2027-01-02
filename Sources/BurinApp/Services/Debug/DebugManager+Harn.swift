@@ -224,7 +224,8 @@ extension DebugManager {
         await startSession(
             config: adapterConfig,
             projectRoot: projectRoot,
-            launchArgs: launchConfig
+            launchArgs: launchConfig,
+            in: conversation?.windowServices
         )
         preLaunchHook = nil
         return .started
@@ -268,7 +269,6 @@ extension DebugManager {
 
     @MainActor
     func persistBreakpoints(projectRoot: String) {
-        let url = breakpointsURL(projectRoot: projectRoot)
         let payload = breakpoints.mapValues { entries -> [[String: Any]] in
             entries.map { bp in
                 var dict: [String: Any] = [
@@ -284,15 +284,11 @@ extension DebugManager {
         }
 
         do {
-            try FileManager.default.createDirectory(
-                at: url.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
             let data = try JSONSerialization.data(
                 withJSONObject: payload,
                 options: [.prettyPrinted, .sortedKeys]
             )
-            try data.write(to: url, options: .atomic)
+            try ProjectHousekeeping.write(data, to: Self.breakpointsFileRelative, in: projectRoot)
         } catch {
             appendOutput(category: "stderr",
                          text: "Failed to persist breakpoints: \(error.localizedDescription)")

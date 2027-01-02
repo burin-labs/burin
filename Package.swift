@@ -397,7 +397,7 @@ let package = Package(
 
         .target(
             name: "BurinServices",
-            dependencies: ["BurinCore"],
+            dependencies: ["BurinCore", "CanvasCore", "CollaborationEngine"],
             path: "Sources/BurinServices",
             swiftSettings: warningsAsErrors
         ),
@@ -405,7 +405,7 @@ let package = Package(
         // Tests
         .testTarget(
             name: "BurinServicesTests",
-            dependencies: ["BurinServices", "BurinCore", "XCTestReceipts"],
+            dependencies: ["BurinServices", "BurinCore", "CanvasCore", "CollaborationEngine", "XCTestReceipts"],
             path: "Tests/BurinServicesTests",
             swiftSettings: warningsAsErrors
         ),

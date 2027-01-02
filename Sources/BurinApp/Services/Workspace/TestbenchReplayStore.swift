@@ -52,10 +52,10 @@ final class TestbenchReplayStore: ObservableObject {
     /// command; nil until it loads or when it could not be read.
     @Published var projectCheck: ProjectCheckRow?
     var projectCheckTask: Task<Void, Never>?
-    var recordingTask: Task<Void, Never>?
     /// The latest replay with edits; it outlives opening its result.
     @Published var replay: StudioReplay?
-    var replayTask: Task<Void, Never>?
+    /// The recording or replay under way; only one runs at a time.
+    var runTask: Task<Void, Never>?
 
     private var indexTask: Task<Void, Never>?
     private var callTask: Task<Void, Never>?

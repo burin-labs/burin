@@ -253,7 +253,7 @@ fn read_only_gh_segment(words: list<string>) -> bool {
 /** The git subcommand, past any global options and their values. */
 fn git_subcommand(words: list<string>) -> string {
   let index = 1
-  while index < len(words) && words[index].starts_with("-") {
+  while index < len(words) && (words[index] ?? "").starts_with("-") {
     index = index + (["-C", "-c", "--git-dir", "--work-tree"].contains(words[index]) ? 2 : 1)
   }
   return words[index] ?? ""

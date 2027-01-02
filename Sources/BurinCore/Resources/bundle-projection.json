@@ -438,21 +438,6 @@
     {
       "kind": "resource",
       "minBytes": 1,
-      "path": "pipelines/infra/repo-hud-path-fact.harn.prompt"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/infra/repo-hud-path-facts.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/infra/repo-hud-preview.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
       "path": "pipelines/infra/tui-smoke.harn"
     },
     {
@@ -598,26 +583,6 @@
     {
       "kind": "resource",
       "minBytes": 1,
-      "path": "pipelines/lib/context/builder-shards/cross-cutting-helpers.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/context/builder-shards/evidence-selection.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/context/builder-shards/mod.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/context/builder-shards/pack-artifacts.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
       "path": "pipelines/lib/context/builder-shards/system-prompt.harn"
     },
     {
@@ -723,11 +688,6 @@
     {
       "kind": "resource",
       "minBytes": 1,
-      "path": "pipelines/lib/context/primitives/base-context.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
       "path": "pipelines/lib/context/primitives/mod.harn"
     },
     {
@@ -824,11 +784,6 @@
       "kind": "resource",
       "minBytes": 1,
       "path": "pipelines/lib/context/system-prompt-parts.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/context/task-context.harn"
     },
     {
       "kind": "resource",
@@ -958,11 +913,6 @@
     {
       "kind": "resource",
       "minBytes": 1,
-      "path": "pipelines/lib/grounding/mod.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
       "path": "pipelines/lib/grounding/outline-liveness.harn"
     },
     {
@@ -979,11 +929,6 @@
       "kind": "resource",
       "minBytes": 1,
       "path": "pipelines/lib/grounding/prompts/lang-authoring/write-deterministic-tests-against-that-seam.harn.prompt"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/grounding/prompts/mod/grounding-check-your-prose-references-item.harn.prompt"
     },
     {
       "kind": "resource",
@@ -1353,6 +1298,11 @@
     {
       "kind": "resource",
       "minBytes": 1,
+      "path": "pipelines/lib/host/prompts/test-credit/not-verified.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
       "path": "pipelines/lib/host/prompts/workspace-glob/stopped-after-reaching-limit-there-may.harn.prompt"
     },
     {
@@ -1424,6 +1374,11 @@
       "kind": "resource",
       "minBytes": 1,
       "path": "pipelines/lib/host/test-authority.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/host/test-credit.harn"
     },
     {
       "kind": "resource",
@@ -2003,11 +1958,6 @@
     {
       "kind": "resource",
       "minBytes": 1,
-      "path": "pipelines/lib/runtime/escalation-receipt-contract.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
       "path": "pipelines/lib/runtime/evidence/background.harn"
     },
     {
@@ -2333,6 +2283,11 @@
     {
       "kind": "resource",
       "minBytes": 1,
+      "path": "pipelines/lib/runtime/provider-catalog.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
       "path": "pipelines/lib/runtime/provider-tool-surface.harn"
     },
     {
@@ -2363,17 +2318,7 @@
     {
       "kind": "resource",
       "minBytes": 1,
-      "path": "pipelines/lib/runtime/recovery/rules.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
       "path": "pipelines/lib/runtime/recovery/saved-action.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/runtime/recovery/stop.harn"
     },
     {
       "kind": "resource",
@@ -2399,11 +2344,6 @@
       "kind": "resource",
       "minBytes": 1,
       "path": "pipelines/lib/runtime/required-check-runs.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/runtime/research.harn"
     },
     {
       "kind": "resource",
@@ -2573,17 +2513,17 @@
     {
       "kind": "resource",
       "minBytes": 1,
+      "path": "pipelines/lib/runtime/session-listener.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
       "path": "pipelines/lib/runtime/session-naming.harn"
     },
     {
       "kind": "resource",
       "minBytes": 1,
       "path": "pipelines/lib/runtime/single-file-verify.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/runtime/smart-escalation.harn"
     },
     {
       "kind": "resource",
@@ -2698,11 +2638,6 @@
     {
       "kind": "resource",
       "minBytes": 1,
-      "path": "pipelines/lib/runtime/verification-escalation-state.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
       "path": "pipelines/lib/runtime/verification-mechanism-receipts.harn"
     },
     {
@@ -2748,11 +2683,6 @@
     {
       "kind": "resource",
       "minBytes": 1,
-      "path": "pipelines/lib/runtime/workflow/completion-attempt.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
       "path": "pipelines/lib/runtime/workflow/corrective-lifecycle.harn"
     },
     {
@@ -2774,11 +2704,6 @@
       "kind": "resource",
       "minBytes": 1,
       "path": "pipelines/lib/runtime/workflow/mod.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/runtime/workflow/model-change.harn"
     },
     {
       "kind": "resource",
@@ -2849,21 +2774,6 @@
       "kind": "resource",
       "minBytes": 1,
       "path": "pipelines/lib/runtime/workflow/stage-policies.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/runtime/workflow/stage-policy-shards/escalation-arming.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/runtime/workflow/stage-policy-shards/escalation-economics.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/runtime/workflow/stage-policy-shards/prompts/escalation-economics/not-done-this-run-cannot-stop.harn.prompt"
     },
     {
       "kind": "resource",
@@ -2948,17 +2858,7 @@
     {
       "kind": "resource",
       "minBytes": 1,
-      "path": "pipelines/lib/runtime/workflow/verification-clause-progress.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
       "path": "pipelines/lib/runtime/workflow/verification-recovery-feedback.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/runtime/workflow/verification-recovery-receipt.harn"
     },
     {
       "kind": "resource",
@@ -4184,11 +4084,6 @@
       "kind": "resource",
       "minBytes": 1,
       "path": "pipelines/mode/plan-system.harn.prompt"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/mode/research.harn"
     },
     {
       "kind": "resource",

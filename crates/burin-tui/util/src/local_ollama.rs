@@ -276,7 +276,10 @@ fn first_non_empty<'a>(left: &'a str, right: &'a str) -> &'a str {
     }
 }
 
-fn find_on_path(environment: &dyn Fn(&str) -> Option<String>, binary: &str) -> Option<PathBuf> {
+pub(crate) fn find_on_path(
+    environment: &dyn Fn(&str) -> Option<String>,
+    binary: &str,
+) -> Option<PathBuf> {
     let path = environment("PATH").or_else(|| std::env::var("PATH").ok())?;
     for dir in std::env::split_paths(&path) {
         for candidate in executable_candidates(binary) {

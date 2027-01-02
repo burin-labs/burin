@@ -2,7 +2,6 @@
  * Smoke tests for the shard-family facade modules at:
  *
  *   - lib/context/primitives/mod.harn
- *   - lib/context/builder-shards/mod.harn
  *   - lib/context/enrich/mod.harn
  *   - lib/runtime/workflow/mod.harn
  *
@@ -17,10 +16,6 @@
  * inside one file is a Harn collision error, so each facade is tested
  * with one consistent form.
  */
-import {
-  builder_required_context_evidence,
-  builder_task_summary_artifact,
-} from "../../pipelines/lib/context/builder-shards/mod"
 import "../../pipelines/lib/context/enrich/mod"
 import {
   evidence_provenance,
@@ -59,21 +54,6 @@ pipeline test_primitives_facade_reexports_path_evidence_helpers(harness: Harness
   assert(
     looks_like_directory_path("Sources/BurinCore/"),
     "selective import via primitives/mod must reach path-evidence helpers",
-  )
-}
-
-pipeline test_builder_shards_facade_resolves_helpers_from_multiple_shards(harness: Harness) {
-  // One assertion per shard so the test fails specifically if a single
-  // shard ever drops out of the facade re-export list.
-  assert_eq(
-    builder_required_context_evidence(harness.obs, {evidence: ["item"]}, "facade-test"),
-    ["item"],
-    "builder-shards/mod must re-export cross-cutting-helpers (builder_required_context_evidence)",
-  )
-  assert_eq(
-    builder_task_summary_artifact("unknown", "task text").text,
-    "task text",
-    "builder-shards/mod must re-export pack-artifacts (builder_task_summary_artifact)",
   )
 }
 

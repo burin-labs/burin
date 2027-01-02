@@ -8,6 +8,7 @@ use burin_tui_engine::RenderEvent;
 use burin_tui_input::{ChordResolver, KeyChord, KeyMap, KeybindingEntry};
 use burin_tui_render::{ApprovalRequest, RenderConfig};
 use burin_tui_state::{AgentMode, AgentStatus, MessageRole, Overlay, SpendLimits, ToolStatus};
+use burin_tui_widgets::{ListPicker, PickerItem};
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Terminal;
@@ -827,6 +828,31 @@ fn submit_routes_plain_text_to_prompt() {
 }
 
 // ---- approval modal: decode -> render-request -> respond ---------------
+
+#[test]
+fn page_keys_move_through_an_open_list_by_a_page() {
+    let (transport, _req_rx) = ChannelTransport::for_test();
+    let map = KeyMap::defaults();
+    let mut resolver = ChordResolver::new(&map);
+    for overlay in [Overlay::ModelPicker, Overlay::SessionsPicker] {
+        let mut app = App::new();
+        app.open_overlay(overlay);
+        if overlay == Overlay::SessionsPicker {
+            let rows = (0..30).map(|n| PickerItem::new(n.to_string(), format!("chat {n}")));
+            app.picker = Some(ListPicker::new(rows.collect()));
+        }
+        let selected = |app: &App| match app.model_picker.as_ref() {
+            Some(models) => models.landing().selected_index(),
+            None => app.picker.as_ref().expect("list").selected_index(),
+        };
+        let start = selected(&app);
+        for (code, moved) in [(KeyCode::PageDown, true), (KeyCode::PageUp, false)] {
+            let action = resolve_key(&app, &mut resolver, press(code));
+            apply_action(&mut app, &transport, action).expect("page");
+            assert_eq!(selected(&app) > start + 1, moved, "{overlay:?} {code:?}");
+        }
+    }
+}
 
 #[test]
 fn modal_active_routes_keys_to_overlay() {

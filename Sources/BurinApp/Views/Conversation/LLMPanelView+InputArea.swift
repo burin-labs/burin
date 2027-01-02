@@ -210,7 +210,7 @@ extension LLMPanelView {
             }
             .help("Switch between related chats and arrange their panes, layout, and workspace isolation")
         }
-        if showsConversationTabs, let activeID = chatHistory.activeConversationId {
+        if showsConversationTabs, let activeID = conversation.savedChatID {
             Divider()
             Button(L10n.LLMPanel.renameChatMenu) {
                 chatTitleDraft = chatHistory.conversation(id: activeID)?.title ?? ""

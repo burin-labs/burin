@@ -1,0 +1,459 @@
+import { with_capability_fixtures, with_temp_dir } from "std/testing"
+import {
+  burin_completion_verification_status,
+  completion_gate_strip_fenced_blocks,
+  completion_gate_text_looks_like_tool_call,
+} from "../../pipelines/lib/runtime/completion-judge"
+import {
+  completion_gate_assertion_bearing_line,
+} from "../../pipelines/lib/runtime/completion-judge-shards/run-classification"
+import {
+  completion_gate_missing_required_outputs,
+  completion_gate_required_outputs_from_messages,
+  completion_gate_required_outputs_from_task,
+} from "../../pipelines/lib/runtime/completion-required-outputs"
+import {
+  burin_completion_verification_status_for_messages,
+} from "../../pipelines/lib/runtime/workflow/mod"
+
+const FEEDBACK_ENRICHMENT_OVERRIDE_KEY: string = "burin.feedback_enrichment.test_variant_override"
+
+fn pin_feedback_enrichment(runtime: HarnessRuntime, variant: string?) -> nil {
+  runtime.store_set(FEEDBACK_ENRICHMENT_OVERRIDE_KEY, variant)
+  return nil
+}
+
+fn feedback_enrichment_probe_source() -> string {
+  return join(
+    [
+      "pub fn parse(value: []const u8) bool {",
+      "    const parsed = std.fmt.parseInt(i64, value, 10) catch false;",
+      "    return parsed > 0;",
+      "}",
+      "",
+    ],
+    "\n",
+  )
+}
+
+fn feedback_enrichment_edit_result() -> string {
+  return join(
+    [
+      "Updated src/parser.zig",
+      "",
+      "## Post-edit state: src/parser.zig (4 lines, 112 bytes)",
+      "## Edited region now reads (line 2, ±6 context)",
+      "```",
+      "1\tpub fn parse(value: []const u8) bool {",
+      "2\t    const parsed = std.fmt.parseInt(i64, value, 10) catch false;",
+      "3\t    return parsed > 0;",
+      "4\t}",
+      "```",
+    ],
+    "\n",
+  )
+}
+
+fn feedback_enrichment_failed_run_body() -> string {
+  return join(
+    [
+      "Command failed: zig build test",
+      "src/parser.zig:2:65: error: incompatible types: 'i64' and 'bool'",
+      "    const parsed = std.fmt.parseInt(i64, value, 10) catch false;",
+      "                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~",
+      "exit=1",
+    ],
+    "\n",
+  )
+}
+
+fn feedback_enrichment_messages() -> list {
+  const edit_result = feedback_enrichment_edit_result()
+  const failed_body = feedback_enrichment_failed_run_body()
+  return [
+    {role: "tool", name: "edit", content: edit_result},
+    {role: "tool", name: "run", content: failed_body},
+    {role: "tool", name: "edit", content: edit_result},
+    {role: "tool", name: "run", content: failed_body},
+  ]
+}
+
+pipeline test_feedback_enrichment_is_off_by_default(harness: Harness, task: any) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      harness.fs.mkdir(path_join(dir, "src"))
+      harness.fs.write_text(path_join(dir, "src/parser.zig"), feedback_enrichment_probe_source())
+      pin_feedback_enrichment(harness.runtime, nil)
+      const status = with_capability_fixtures(
+        harness.testing,
+        [{capability: "workspace", method: "project_root", result: dir}],
+        { _ ->
+          burin_completion_verification_status_for_messages(harness, feedback_enrichment_messages())
+        },
+      )
+      const feedback = to_string(status?.feedback ?? "")
+      assert(status?.reason == "failed_verification", "two red checks are not a repeated failure")
+      assert(
+        !feedback.contains("Enriched verifier feedback"),
+        "default OFF must not append the enrichment block; got:\n${feedback}",
+      )
+    },
+  )
+}
+
+/**
+ * Required-output bullets parse from the eval task contract's
+ * "Create Required Outputs:" section exactly as eval-task-contract.harn
+ * renders it (prose lines skipped, only `- ` bullets collected).
+ */
+pipeline test_required_outputs_parse_from_task_contract(task: any) {
+  const message = join(
+    [
+      "Add a new 'ox status' CLI subcommand.",
+      "",
+      "Eval Runtime Contract:",
+      "- Project root: /tmp/example",
+      "- Verification command: test -f cmd/oxctl/status.go && go test ./...",
+      "- After the verification command succeeds, emit `##DONE##` on its own line.",
+      "",
+      "Create Required Outputs:",
+      "This eval only passes when the paths below exist and contain substantive changes.",
+      "Use edit(...) or scaffold(...) to create or update these files; do not paste file contents in the final response instead of writing them.",
+      "Keep discovery bounded: inspect the referenced implementation and nearby test patterns, then write the required outputs and run verification.",
+      "- cmd/oxctl/status.go",
+      "- internal/daemon/handlers/status.go",
+    ],
+    "\n",
+  )
+  const outputs = completion_gate_required_outputs_from_task(message)
+  assert(
+    outputs == ["cmd/oxctl/status.go", "internal/daemon/handlers/status.go"],
+    "contract bullets should parse as the required outputs; got ${to_string(outputs)}",
+  )
+  assert(
+    len(completion_gate_required_outputs_from_task("plain task, no contract")) == 0,
+    "tasks without the contract marker declare nothing",
+  )
+}
+
+pipeline test_required_outputs_parse_from_session_messages(task: any) {
+  const contract = join(
+    [
+      "Implement the status command.",
+      "",
+      "Create Required Outputs:",
+      "Only these bullet paths count as required outputs.",
+      "- cmd/oxctl/status.go",
+      "- internal/daemon/handlers/status.go",
+    ],
+    "\n",
+  )
+  const outputs = completion_gate_required_outputs_from_messages(
+    [
+      {role: "system", content: "You are a coding agent."},
+      {role: "user", content: contract},
+      {
+        role: "user",
+        content: [
+          {type: "text", text: "Create Required Outputs:\n- pkg/client/status.go"},
+          {type: "text", text: "plain follow-up"},
+        ],
+      },
+      {
+        role: "user",
+        content: {type: "text", text: "Create Required Outputs:\n- pkg/client/render.go"},
+      },
+    ],
+  )
+  assert(
+    outputs
+      == [
+        "cmd/oxctl/status.go",
+        "internal/daemon/handlers/status.go",
+        "pkg/client/status.go",
+        "pkg/client/render.go",
+      ],
+    "session messages should expose required output bullets; got ${to_string(outputs)}",
+  )
+}
+
+/**
+ * The deterministic completion gate vetoes a no-write completion when the
+ * declared required outputs are missing on disk. With nothing declared, a
+ * no-write completion stays OK so interactive runs are unaffected.
+ */
+pipeline test_no_write_completion_vetoed_when_required_outputs_missing(
+  harness: Harness,
+  task: any,
+) {
+  const missing = completion_gate_missing_required_outputs(
+    harness,
+    ["definitely/not/a/real/path_zz9.go", "also/missing/handler_zz9.go"],
+  )
+  assert(
+    missing == ["definitely/not/a/real/path_zz9.go", "also/missing/handler_zz9.go"],
+    "nonexistent declared outputs should report missing; got ${to_string(missing)}",
+  )
+  assert(
+    len(completion_gate_missing_required_outputs(harness, [])) == 0,
+    "no declared outputs -> nothing missing",
+  )
+  assert(
+    len(completion_gate_missing_required_outputs(harness, ["", "   "])) == 0,
+    "blank declared entries are ignored",
+  )
+  // A no-write transcript with nothing declared still completes OK (the
+  // pipeline input in the test environment declares no required outputs).
+  const status = burin_completion_verification_status_for_messages(
+    harness,
+    [{role: "tool", name: "look", content: "[result of look]\nOutline of cli/root.go"}],
+  )
+  assert(status?.ok, "no-write with no declared outputs stays ok: ${json_stringify(status)}")
+  assert(
+    status?.reason == "no_workspace_write",
+    "reason should stay no_workspace_write; got ${to_string(status?.reason)}",
+  )
+}
+
+/**
+ * An unparsed tool call in the final assistant text (chat-template XML or a
+ * bare canonical call opener) is vetoed with re-emit coaching — observed
+ * live: a native-format run wrote both required files, then emitted its last
+ * edit as `<tool_call><function=edit>...` plain text and ended FAIL. Prose
+ * that merely mentions tools stays completable.
+ */
+pipeline test_unparsed_tool_call_in_final_text_is_vetoed(harness: Harness, task: any) {
+  const leak = burin_completion_verification_status(
+    harness,
+    {
+      transcript: "[]",
+      text:
+        "<tool_call>\n<function=edit>\n<parameter=action>\ncreate\n</parameter>\n</function>\n</tool_call>",
+      stop_reason: "end_turn",
+    },
+  )
+  assert(!(leak?.ok ?? true), "XML-template tool-call text must veto completion")
+  assert(
+    leak?.reason == "unparsed_tool_call_in_final_text",
+    "veto reason should name the unparsed tool call; got ${to_string(leak?.reason)}",
+  )
+  assert(
+    (leak?.feedback ?? "").contains("Re-issue it as a real tool call"),
+    "feedback should coach re-emitting the call",
+  )
+  const canonical = burin_completion_verification_status(
+    harness,
+    {
+      transcript: "[]",
+      text: "edit({ path: \"a.go\", action: \"create\" })",
+      stop_reason: "end_turn",
+    },
+  )
+  assert(!(canonical?.ok ?? true), "bare canonical call opener at line start must veto")
+  const prose = burin_completion_verification_status(
+    harness,
+    {
+      transcript: "[]",
+      text: "Done. I used edit(...) to create the handler and run(...) to verify; all tests pass.",
+      stop_reason: "end_turn",
+    },
+  )
+  assert(prose?.ok, "prose about tools must NOT veto: ${json_stringify(prose)}")
+}
+
+/**
+ * #2117 vet finding b: the unparsed-tool-call veto must not fire on a run whose
+ * verification already PASSED after its last write — a final summary that
+ * QUOTES `<tool_call>` markup (or an `edit({` line) is documentation of work
+ * already verified, not a dropped call. The write/verify accounting is computed
+ * FIRST and the text-leak scan is skipped when verification_after_last_write.
+ */
+pipeline test_verified_passed_run_quoting_markup_completes(harness: Harness, task: any) {
+  const status = burin_completion_verification_status(
+    harness,
+    {
+      transcript: json_stringify(
+        [
+          {role: "tool", name: "edit", content: "Updated src/calc.py"},
+          {role: "tool", name: "run", content: "Command succeeded: pytest -q\n3 passed"},
+        ],
+      ),
+      text:
+        "All tests pass. The final change was applied with:\n<tool_call>\nedit({ path: \"src/calc.py\" })\n</tool_call>",
+      stop_reason: "end_turn",
+    },
+  )
+  assert(status?.ok, "a verified-passed run quoting markup is done: ${json_stringify(status)}")
+  assert(
+    status?.reason == "verified_after_write",
+    "the success keeps its verified reason; got ${to_string(status?.reason)}",
+  )
+}
+
+/**
+ * #2117 vet finding b, fence exemption: tool-call markup INSIDE a ``` fenced
+ * block is a quoted example, not an unexecuted call — stripped before the
+ * markup scan. UNFENCED markup in an unverified run still vetoes.
+ */
+pipeline test_fenced_markup_exempt_unfenced_still_vetoes(harness: Harness, task: any) {
+  const fenced = burin_completion_verification_status(
+    harness,
+    {
+      transcript: "[]",
+      text:
+        "Here is the exact call I would use:\n```\nedit({ path: \"a.go\", action: \"create\" })\n```\nLet me know if you want it applied.",
+      stop_reason: "end_turn",
+    },
+  )
+  assert(fenced?.ok, "markup inside a ``` fence must not veto: ${json_stringify(fenced)}")
+  const unfenced = burin_completion_verification_status(
+    harness,
+    {
+      transcript: json_stringify([{role: "tool", name: "edit", content: "Updated src/calc.py"}]),
+      text: "Applying the last change now:\nedit({ path: \"src/calc.py\", action: \"replace\" })",
+      stop_reason: "end_turn",
+    },
+  )
+  assert(!(unfenced?.ok ?? true), "unfenced markup in an unverified run still vetoes")
+  assert(
+    unfenced?.reason == "unparsed_tool_call_in_final_text",
+    "the veto names the unparsed call; got ${to_string(unfenced?.reason)}",
+  )
+  assert(unfenced?.saw_write, "the reordered veto now carries the real write accounting")
+}
+
+// -------------------------------------------------------------------------------------------------
+
+// agent.verify_failure_shape_cue (default ON): branch the verify-failure cue
+// on failure SHAPE — keep the "fix that specific line" cue for a readable
+// code-defect signal, swap in an environment-shaped cue when the run produced
+// NO test output. The store override pins the flag without env/disk.
+
+// -------------------------------------------------------------------------------------------------
+
+const _: string = "burin.verify_failure_shape_cue.test_variant_override"
+
+const _: string = "fix that specific line"
+
+const _: string = "produced no test output"
+
+const _: string = "blocked by command policy before it executed"
+
+/**
+ * FENCE STATE-MACHINE GUARD (bc#5560 review, F2). `completion_gate_strip_fenced_blocks`
+ * is the ONLY quoting protection the `unparsed_tool_call_in_final_text` veto has,
+ * and it feeds three other live consumers (`looks_like_unparsed_tool_attempt`,
+ * `looks_like_unfinished_tool_intent`, and the eval turn classifier). Its fence
+ * state must therefore stay balanced: every ``` line is a delimiter and toggles.
+ *
+ * A rejected attempt to treat an info-string-tagged fence (` ```tool `) as
+ * CONTENT emitted the marker line without toggling, which left the state machine
+ * INVERTED after a balanced block — the closing ``` then read as an OPENER and
+ * silently swallowed the entire remainder of the message for every consumer.
+ * These assertions are the falsifier for that class; they must keep holding no
+ * matter what vocabulary the detector later grows.
+ */
+pipeline test_strip_fenced_blocks_keeps_state_balanced_after_tagged_fence(task: any) {
+  // The reviewer's one-shot falsifier: content AFTER a balanced tagged fence
+  // must survive. The inverted state machine dropped "B" entirely.
+  const balanced = "A:\n```tool\n{}\n```\nB"
+  const stripped = completion_gate_strip_fenced_blocks(balanced)
+  assert(
+    stripped.contains("B"),
+    "content after a balanced ```tool fence must survive stripping; got:\n${stripped}",
+  )
+  assert(
+    stripped.contains("A:"),
+    "content before the fence must survive stripping; got:\n${stripped}",
+  )
+  // Balance must hold across several tagged fences, not just one.
+  const repeated = "head\n```tool\n{}\n```\nmiddle\n```tool\n{}\n```\ntail"
+  const repeated_stripped = completion_gate_strip_fenced_blocks(repeated)
+  assert(
+    repeated_stripped.contains("middle") && repeated_stripped.contains("tail"),
+    "content between and after repeated tagged fences must survive; got:\n${repeated_stripped}",
+  )
+}
+
+/**
+ * QUOTED-MARKUP LEAK GUARD (bc#5560 review, F2). No ``` line may ever survive
+ * `completion_gate_strip_fenced_blocks`. Every fence line is a delimiter, so the
+ * output is prose only.
+ *
+ * A rejected attempt to widen the detector emitted info-string-tagged fence lines
+ * (` ```tool `) as CONTENT so a later branch could match them. Because that
+ * branch ran ahead of the in-fence guard, it also emitted markers found INSIDE an
+ * open quote, so a run that merely EXPLAINED a dropped call could be vetoed for
+ * quoting one. Asserting "no fence line survives" is the precise falsifier for
+ * that whole class, and it holds independently of what vocabulary the detector
+ * later grows.
+ *
+ * Scope note: the pass is a naive toggler, so with a fence quoted INSIDE another
+ * fence the open/close pairing shifts and an inner body can sit outside the
+ * quote. That is long-standing behaviour, not asserted here either way, and it is
+ * harmless while the detector matches none of the shapes such a body carries. It
+ * becomes a false-positive vector the moment the live veto's vocabulary widens,
+ * which is why bc#5567 owns that change behind a flag.
+ */
+pipeline test_strip_fenced_blocks_does_not_leak_fence_markers(task: any) {
+  const quoted =
+    "Here is the call that was dropped:\n```tool\n{ \"name\": \"edit\" }\n```\nThat is why it never ran."
+  const stripped = completion_gate_strip_fenced_blocks(quoted)
+  for line in split(stripped, "\n") {
+    assert(
+      !line.trim().starts_with("```"),
+      "no fence line may survive stripping, tagged or not; got:\n${stripped}",
+    )
+  }
+  assert(
+    stripped.contains("That is why it never ran."),
+    "prose after the fence must survive; got:\n${stripped}",
+  )
+  // A fenced canonical `<tool_call>` quote is documentation, not a dropped call:
+  // the detector must stay quiet on it. This is the guarantee the veto's
+  // quoting escape rests on.
+  const quoted_canonical =
+    "I already applied this:\n```\n<tool_call>\nedit({ path: \"a.rs\" })\n</tool_call>\n```\nDone."
+  assert(
+    !completion_gate_text_looks_like_tool_call(
+      completion_gate_strip_fenced_blocks(quoted_canonical),
+    ),
+    "a fenced canonical tool_call quote must not trip the detector",
+  )
+}
+
+/** A passing test whose name mentions `expected` is not the line that names a failure. */
+pipeline test_assertion_bearing_line_does_not_match_passing_expected_names() {
+  // Genuine failure idioms still match.
+  for fail_line in [
+    "--- FAIL: TestParse (0.00s)",
+    "expected 5, got 3",
+    "Expected foo but was bar",
+    "expected: 200 actual: 500",
+    "expected result to equal []",
+    "E   AssertionError: nope",
+    "thread 'main' panicked at src/x.rs:1",
+  ] {
+    assert(
+      completion_gate_assertion_bearing_line(fail_line),
+      "genuine assertion/failure line must match; missed: ${fail_line}",
+    )
+  }
+  // Passing/benign lines whose NAME merely mentions the vocab must NOT match.
+  for ok_line in [
+    "ok - returns the expected shape",
+    "PASS  test_returns_expected_value (0.01s)",
+    "    ✓ matches the expected output",
+    "running 3 tests; all expected paths covered",
+  ] {
+    assert(
+      !completion_gate_assertion_bearing_line(ok_line),
+      "a passing line mentioning `expected` must not be read as the failure identity: ${ok_line}",
+    )
+  }
+  assert(
+    !completion_gate_assertion_bearing_line("error: 1 compilation errors"),
+    "a compiler summary must not masquerade as a runtime assertion",
+  )
+}

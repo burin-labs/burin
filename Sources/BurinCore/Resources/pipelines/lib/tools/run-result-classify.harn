@@ -53,19 +53,10 @@ pub fn tool_result_run_outcome_read(record: dict, body: string) -> ToolRunOutcom
  * short-circuited the dispatch, a replayed record). Treating it as authoritative would
  * make a body whose header IS parseable read as "no status", which is strictly less
  * information than the prose-only behavior it replaced. So `unknown` falls through to
- * the text, and BOTH readers below share this predicate so they cannot diverge on it.
+ * the text.
  */
 fn embedded_run_status_is_authoritative(embedded: unknown, status: string) -> bool {
   return embedded != nil && run_command_status_is_valid(status) && status != "unknown"
-}
-
-/** Whether the producer, rather than rendered command prose, asserted the run status. */
-pub fn tool_result_run_status_is_authoritative(record: dict) -> bool {
-  const embedded = tool_result_embedded_field(record, "run_outcome")
-  return embedded_run_status_is_authoritative(
-    embedded,
-    to_string(embedded?.command_status ?? "").trim(),
-  )
 }
 
 /**

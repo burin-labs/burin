@@ -134,6 +134,7 @@ struct LLMPanelView: View {
         self._agentFollowState = StateObject(
             wrappedValue: AgentFollowState(
                 projectRoot: conversation.projectRoot,
+                conversation: conversation,
                 defaults: conversation.userDefaults
             )
         )
@@ -258,17 +259,17 @@ struct LLMPanelView: View {
                 }
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .focusAIChatInput)) { notification in
+        .onWindowCommand(.focusAIChatInput) { notification in
             focusInputIfNotificationTargetsThisPane(notification)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .insertPromptLibrarianFragment)) { notification in
+        .onWindowCommand(.insertPromptLibrarianFragment) { notification in
             insertPromptLibrarianFragment(notification)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .focusAgentPane1)) { _ in focusPane(at: 0) }
-        .onReceive(NotificationCenter.default.publisher(for: .focusAgentPane2)) { _ in focusPane(at: 1) }
-        .onReceive(NotificationCenter.default.publisher(for: .focusAgentPane3)) { _ in focusPane(at: 2) }
-        .onReceive(NotificationCenter.default.publisher(for: .focusAgentPane4)) { _ in focusPane(at: 3) }
-        .onReceive(NotificationCenter.default.publisher(for: .exportConversation)) { _ in
+        .onWindowCommand(.focusAgentPane1) { _ in focusPane(at: 0) }
+        .onWindowCommand(.focusAgentPane2) { _ in focusPane(at: 1) }
+        .onWindowCommand(.focusAgentPane3) { _ in focusPane(at: 2) }
+        .onWindowCommand(.focusAgentPane4) { _ in focusPane(at: 3) }
+        .onWindowCommand(.exportConversation) { _ in
             exportConversation()
         }
         .voiceDictationLifecycle(service: voiceDictation, onDraft: applyVoiceDictationDraft)

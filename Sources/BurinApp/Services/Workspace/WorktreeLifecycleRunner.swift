@@ -180,7 +180,7 @@ enum WorktreeLifecycleRunner {
                 now: now
             )
             receipts.append(receipt)
-            append(receipt: receipt, projectRoot: standardizedRoot, fileManager: fileManager)
+            append(receipt: receipt, projectRoot: standardizedRoot)
             if !receipt.isSuccessful {
                 break
             }
@@ -248,12 +248,14 @@ enum WorktreeLifecycleRunner {
         }
 
         try? handles.pipe.fileHandleForWriting.close()
+        let running = RunningProjectPrograms.shared.add(from: projectRoot, child: handles.process.processIdentifier).id
         let timedOut = waitForProcess(
             handles.process,
             completed: handles.completed,
             timeoutSeconds: command.timeoutSeconds
         )
         handles.readerFinished.wait()
+        let lostTrust = !RunningProjectPrograms.shared.remove(running)
 
         let text = handles.output.string.trimmingCharacters(in: .whitespacesAndNewlines)
         let timeoutPrefix = timedOut ? "Timed out after \(command.timeoutSeconds)s.\n" : ""
@@ -262,7 +264,7 @@ enum WorktreeLifecycleRunner {
             command: command,
             outcome: WorktreeLifecycleCommandOutcome(
                 exitCode: timedOut ? -1 : handles.process.terminationStatus,
-                output: redacted(timeoutPrefix + text),
+                output: lostTrust ? ProjectPrograms.needsTrustMessage : redacted(timeoutPrefix + text),
                 timedOut: timedOut
             ),
             startedAt: startedAt,
@@ -384,27 +386,16 @@ enum WorktreeLifecycleRunner {
 
     private static func append(
         receipt: WorktreeLifecycleCommandReceipt,
-        projectRoot: String,
-        fileManager: FileManager
+        projectRoot: String
     ) {
-        let burinDir = (projectRoot as NSString).appendingPathComponent(".burin")
-        let path = receiptPath(projectRoot: projectRoot)
+        let name = (receiptPath(projectRoot: projectRoot) as NSString).lastPathComponent
         do {
-            if !fileManager.fileExists(atPath: burinDir) {
-                try BurinGitignoreManager.ensureProjectBurinDirectory(projectRoot: projectRoot)
-            }
-            if !fileManager.fileExists(atPath: path) {
-                _ = fileManager.createFile(atPath: path, contents: nil)
-            }
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
             encoder.dateEncodingStrategy = .iso8601
             var data = try encoder.encode(receipt)
             data.append(0x0A)
-            let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: path))
-            try handle.seekToEnd()
-            try handle.write(contentsOf: data)
-            try handle.close()
+            try ProjectHousekeeping.append(data, to: ".burin/\(name)", in: projectRoot)
         } catch {
             AppLogger.shared.warn("worktree_lifecycle_receipt_write_failed", data: [
                 "projectRoot": projectRoot,

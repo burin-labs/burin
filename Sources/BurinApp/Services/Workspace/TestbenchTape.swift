@@ -32,9 +32,19 @@ public struct TestbenchTapeSummary: Identifiable, Sendable, Equatable {
 }
 
 public enum TestbenchTapeDiscovery {
+    /// Where a project's recorded runs are kept: Burin's own folder. A recorded
+    /// run belongs to the person who recorded it. The folder is named for the
+    /// project's real path, so each worktree has its own runs, and a project
+    /// that moved starts a new list.
+    public static func folder(projectRoot: String) -> URL {
+        let project = URL(fileURLWithPath: projectRoot).resolvingSymlinksInPath()
+        let name = "\(project.lastPathComponent.prefix(40))-\(ExternalHarnRuntime.workspaceHash(project.path))"
+        return URL(fileURLWithPath: BurinPlatformPaths.burinFile("studio/runs"), isDirectory: true)
+            .appendingPathComponent(name, isDirectory: true)
+    }
+
     public static func discover(projectRoot: String) -> [TestbenchTapeSummary] {
-        let root = URL(fileURLWithPath: projectRoot)
-            .appendingPathComponent(".harn-runs", isDirectory: true)
+        let root = folder(projectRoot: projectRoot)
         guard FileManager.default.fileExists(atPath: root.path) else { return [] }
         let urls = discoverTapeURLs(under: root)
         return urls.map(TestbenchTapeSummary.init(url:)).sorted { lhs, rhs in

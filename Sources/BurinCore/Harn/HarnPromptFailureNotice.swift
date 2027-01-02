@@ -27,6 +27,16 @@ public enum HarnPromptFailureNotice {
     public static let runtimeMissingMessage =
         "Burin's agent runtime is not installed in this build. \(runtimeSetupRemedy)"
 
+    /// Chats run on Burin's own program and on nothing else.
+    public static var ownProgramMissingMessage: String {
+        ownProgramMissingMessage(isFromSource: LaunchOrigin.isFromSource)
+    }
+
+    static func ownProgramMissingMessage(isFromSource: Bool) -> String {
+        "The program that Burin's chats run on is missing, so this chat can't start. " + (isFromSource
+            ? "Run `make swift-build` in your Burin checkout, then restart Burin." : "Reinstall Burin, then reopen it.")
+    }
+
     /// What the user is told when a turn ends on its own terms but leaves
     /// nothing to read.
     ///
@@ -65,16 +75,20 @@ public enum HarnPromptFailureNotice {
     public static func message(
         for outcome: HarnAgentTerminalOutcome,
         lastProviderError: String? = nil,
-        keyRejection: HarnKeyRejection? = nil
+        keyRejection: HarnKeyRejection? = nil,
+        budgetStop: HarnAgentEventBudgetExhausted? = nil
     ) -> String {
-        failure(for: outcome, lastProviderError: lastProviderError, keyRejection: keyRejection).message
+        failure(
+            for: outcome, lastProviderError: lastProviderError, keyRejection: keyRejection, budgetStop: budgetStop
+        ).message
     }
 
     /// `message(for:lastProviderError:keyRejection:)` with its remedy.
     public static func failure(
         for outcome: HarnAgentTerminalOutcome,
         lastProviderError: String? = nil,
-        keyRejection: HarnKeyRejection? = nil
+        keyRejection: HarnKeyRejection? = nil,
+        budgetStop: HarnAgentEventBudgetExhausted? = nil
     ) -> HarnTurnFailure {
         if let terminalClass = outcome.terminalClass {
             // The outcome's `reason` is the wider `auth` category, so the failed
@@ -93,6 +107,15 @@ public enum HarnPromptFailureNotice {
         if let captured = capturedProviderNotice(for: outcome, lastProviderError: lastProviderError) {
             return captured
         }
+        if outcome.kind == .policyBudget {
+            // `reason` names the limit; the event only adds its numbers, and
+            // only if it is about that limit.
+            let stop = budgetStop.flatMap { [$0.limit, $0.budgetKind].contains(outcome.reason) ? $0 : nil }
+            return HarnTurnFailure(
+                message: TurnStopNotices.budgetCeilingSentence(kind: outcome.reason, stop: stop),
+                remedy: TurnStopNotices.budgetCeilingKinds[outcome.reason] == "spend" ? .spendingLimit : nil
+            )
+        }
         return HarnTurnFailure(message: message(forKnownOutcome: outcome))
     }
 
@@ -102,8 +125,6 @@ public enum HarnPromptFailureNotice {
             return "The task finished."
         case .userCancelled:
             return "The task was stopped."
-        case .policyBudget:
-            return "The task ran out of steps before finishing. Narrow the task, then retry."
         case .policyNoProgress:
             return "The task stopped making progress. Retry with a more specific goal."
         case .policyGuardrail:
@@ -193,18 +214,24 @@ public enum HarnPromptFailureNotice {
 
     private static func presented(_ notice: TurnStopNotice, route: String?) -> HarnTurnFailure {
         let message = notice.showRoute ? route.map { "\(notice.transcript) (\($0))" } : nil
-        return HarnTurnFailure(message: message ?? notice.transcript, opensKeySettings: notice.opensKeySettings)
+        return HarnTurnFailure(message: message ?? notice.transcript, remedy: notice.opensKeySettings ? .providerKeys : nil)
     }
 }
 
-/// How a failed turn reads, and whether its remedy is in the provider key
-/// settings, so a surface can offer that step as a control.
+/// The setting that removes what ended a turn.
+public enum TurnRemedySetting: Sendable, Equatable {
+    case providerKeys
+    case spendingLimit
+}
+
+/// How a failed turn reads, and the setting that fixes it, so a surface can
+/// offer that step as a control.
 public struct HarnTurnFailure: Sendable, Equatable {
     public let message: String
-    public let opensKeySettings: Bool
+    public let remedy: TurnRemedySetting?
 
-    public init(message: String, opensKeySettings: Bool = false) {
+    public init(message: String, remedy: TurnRemedySetting? = nil) {
         self.message = message
-        self.opensKeySettings = opensKeySettings
+        self.remedy = remedy
     }
 }

@@ -307,8 +307,10 @@ mod tests {
 ///
 /// A policy stop (no progress, a spent budget, or a completion gate refusal)
 /// exits `ERROR`, the same as a failure. That is deliberate: the exit code
-/// answers "is the work done", and a stop before completion is not done even
-/// when edits landed. The JSON envelope's `terminal` record (`stop_owner`,
+/// answers "did the agent finish", and a stop before completion is not finished
+/// even when edits landed. Nothing judges whether the goal was met: Harn's
+/// `goal_outcome` stays unknown unless a run declares requirements to it, and no
+/// Burin mode does. The JSON envelope's `terminal` record (`stop_owner`,
 /// `stop_reason`, `work_landed`) is where a caller tells a policy stop from a
 /// crash. A second non-zero code would split "not done" into cases a gate
 /// cannot act on differently.
@@ -340,11 +342,17 @@ pub mod exit {
     pub const CODES: &[ExitCode] = &[
         ExitCode {
             code: OK,
-            meaning: "The command succeeded; for `agent`, the task completed.",
+            meaning: "The command succeeded; for `agent`, it ended normally and its checks did not refuse the work. \
+                      A run that a limit stopped also exits `0` if its checks had already passed. \
+                      A run that changed no files and only reports a failing check also exits `0`. \
+                      Exit `0` does not say the goal was met. \
+                      The JSON `goal_outcome` stays `unknown` unless a run declares requirements, which no Burin mode does. \
+                      Read `completed`, and the check results in `completion_receipt`.",
         },
         ExitCode {
             code: ERROR,
             meaning: "The command failed, or the agent stopped before completing the task. \
+                      A run that changed files exits `1` while a check still fails. \
                       Read the JSON `terminal` record to tell a policy stop from a failure.",
         },
         ExitCode {

@@ -17,17 +17,25 @@ extension EditorView {
     }
 
     func refreshAmbientAdvisor(now: Date = Date()) {
+        ambientAdvisorRefreshTask?.cancel()
         let agentIsProcessing = conversation.runtimeState.isProcessing
         if !ambientAdvisor.isEnabled || agentIsProcessing {
             ambientAdvisor.evaluate(signals: [], agentIsProcessing: agentIsProcessing, now: now)
             return
         }
-        let signals = ambientAdvisorSignals()
-        ambientAdvisor.evaluate(
-            signals: signals,
-            agentIsProcessing: agentIsProcessing,
-            now: now
-        )
+        guard let root = fileSystem.rootPath else {
+            evaluateAmbientAdvisor(readiness: nil, now: now)
+            return
+        }
+        let scanResult = RepoScanner.shared.scanResult
+        // Readiness reads the dates of the project's files, so it is captured in the background.
+        ambientAdvisorRefreshTask = Task {
+            let readiness = await Task.detached(priority: .utility) {
+                ProjectContextReadiness.capture(projectRoot: root, scanResult: scanResult)
+            }.value
+            guard !Task.isCancelled, fileSystem.rootPath == root else { return }
+            evaluateAmbientAdvisor(readiness: readiness, now: now)
+        }
     }
 
     func noteAmbientAdvisorUserActivity(now: Date = Date()) {
@@ -41,19 +49,16 @@ extension EditorView {
         }
     }
 
-    private func ambientAdvisorSignals() -> [AmbientAdvisorSignal] {
-        guard ambientAdvisor.isEnabled else { return [] }
-        let readiness = fileSystem.rootPath.map { root in
-            ProjectContextReadiness.capture(
-                projectRoot: root,
-                scanResult: RepoScanner.shared.scanResult
-            )
-        }
-        return AmbientAdvisorSignals.make(
-            contextReadiness: readiness,
-            diagnosticErrorCount: diagnosticsManager.errorCount,
-            diagnosticWarningCount: diagnosticsManager.warningCount,
-            activeFilePath: selectedFilePath
+    private func evaluateAmbientAdvisor(readiness: ProjectContextReadiness?, now: Date) {
+        ambientAdvisor.evaluate(
+            signals: AmbientAdvisorSignals.make(
+                contextReadiness: readiness,
+                diagnosticErrorCount: diagnosticsManager.errorCount,
+                diagnosticWarningCount: diagnosticsManager.warningCount,
+                activeFilePath: selectedFilePath
+            ),
+            agentIsProcessing: conversation.runtimeState.isProcessing,
+            now: now
         )
     }
 

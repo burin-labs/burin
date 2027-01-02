@@ -9,41 +9,6 @@
 import SwiftUI
 import BurinCore
 
-// MARK: - TerminalSession
-
-/// Represents a single terminal tab backed by a PTY shell process.
-@MainActor
-class TerminalSession: ObservableObject, Identifiable {
-    let id = UUID()
-    @Published var name: String
-    @Published var isAlive: Bool = true
-    @Published var isRenaming: Bool = false
-    @Published var workingDirectory: String
-    @Published var launchNonce = UUID()
-    let initialCommand: String?
-    let environment: [String: String]
-    let shellPath: String
-
-    init(
-        name: String,
-        workingDirectory: String,
-        shellPath: String? = nil,
-        initialCommand: String? = nil,
-        environment: [String: String] = [:]
-    ) {
-        self.name = name
-        self.workingDirectory = workingDirectory
-        self.initialCommand = initialCommand
-        self.environment = environment
-        self.shellPath = shellPath ?? ShellPathResolver.preferredShell()
-    }
-
-    func relaunch() {
-        isAlive = true
-        launchNonce = UUID()
-    }
-}
-
 // MARK: - SplitMode
 
 enum SplitMode: String, CaseIterable {
@@ -57,18 +22,18 @@ enum SplitMode: String, CaseIterable {
 @MainActor
 class TerminalTabManager: ObservableObject {
     @Published var sessions: [TerminalSession]
-    @Published var activeSessionId: UUID?
+    @Published var activeSessionId: UUID? { didSet { focusActiveTerminal() } }
     @Published var splitMode: SplitMode = .single
     @Published var splitSessionId: UUID?
 
-    static let availableShells = ShellPathResolver.availableShells()
-
     private var defaultWorkingDirectory: String
 
-    var defaultShell: String {
-        get { ShellPathResolver.preferredShell() }
-        set { UserDefaults.standard.set(newValue, forKey: ShellPathResolver.userDefaultsKey) }
+    /// The chosen tab, and the one beside it in a split.
+    var shownSessions: [TerminalSession] {
+        [activeSessionId, splitSessionId].compactMap { id in sessions.first { $0.id == id } }
     }
+
+    func focusActiveTerminal() { shownSessions.first?.terminal.takeKeyboard() }
 
     init(workingDirectory: String = NSHomeDirectory()) {
         self.defaultWorkingDirectory = workingDirectory
@@ -80,13 +45,14 @@ class TerminalTabManager: ObservableObject {
         self.activeSessionId = initial.id
     }
 
+    /// New tabs open there, and tabs nobody has used yet move along. A shell in
+    /// use keeps its folder.
     func updateDefaultWorkingDirectory(_ dir: String) {
-        let previousDefault = defaultWorkingDirectory
-        defaultWorkingDirectory = dir
-
-        for session in sessions where session.workingDirectory == previousDefault {
-            session.workingDirectory = dir
+        guard dir != defaultWorkingDirectory else { return }
+        for session in sessions where session.workingDirectory == defaultWorkingDirectory && session.isUnused {
+            session.relaunch(in: dir)
         }
+        defaultWorkingDirectory = dir
     }
 
     func addSession() {
@@ -110,12 +76,18 @@ class TerminalTabManager: ObservableObject {
         activeSessionId = session.id
     }
 
+    func endAll() {
+        sessions.forEach { $0.end() }
+        sessions = []
+    }
+
     func removeSession(id: UUID) {
+        sessions.first { $0.id == id }?.end()
         sessions.removeAll { $0.id == id }
         if activeSessionId == id {
-            activeSessionId = sessions.first?.id
+            activeSessionId = sessions.first { $0.id != splitSessionId }?.id ?? splitSessionId
         }
-        if splitSessionId == id {
+        if splitSessionId == id || splitSessionId == activeSessionId {
             splitSessionId = nil
             splitMode = .single
         }
@@ -125,13 +97,12 @@ class TerminalTabManager: ObservableObject {
     }
 
     func setActiveSession(id: UUID) {
+        // A terminal is in one place, so choosing the other half swaps them.
+        if id == splitSessionId { splitSessionId = activeSessionId }
         activeSessionId = id
     }
 }
 
-// MARK: - SingleTerminalView
-
-/// Hosts a single PTY terminal backed by SwiftTerm's LocalProcessTerminalView.
 struct SingleTerminalView: View {
     @ObservedObject var session: TerminalSession
     @Environment(\.colorScheme) private var colorScheme
@@ -146,37 +117,14 @@ struct SingleTerminalView: View {
     }
 
     var body: some View {
-        PTYTerminalViewRepresentable(
-            workingDirectory: session.workingDirectory,
-            shell: session.shellPath,
-            initialCommand: session.initialCommand,
-            environmentOverrides: session.environment,
-            isDarkTheme: isDarkTerminal,
-            onTitleChange: { title in
-                Task { @MainActor in
-                    session.name = title
-                }
-            },
-            onProcessTerminated: { _ in
-                Task { @MainActor in
-                    session.isAlive = false
-                }
-            }
-        )
-        .id("\(session.id.uuidString):\(session.workingDirectory):\(session.launchNonce.uuidString)")
+        PTYTerminalViewRepresentable(session: session, terminal: session.terminal, isDarkTheme: isDarkTerminal)
     }
 }
 
 // MARK: - TerminalPaneView
 
 struct TerminalPaneView: View {
-    var projectRoot: String?
     @ObservedObject var tabManager: TerminalTabManager
-
-    init(projectRoot: String? = nil, tabManager: TerminalTabManager) {
-        self.projectRoot = projectRoot
-        self.tabManager = tabManager
-    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -185,7 +133,7 @@ struct TerminalPaneView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 0) {
                         ForEach(tabManager.sessions) { session in
-                            terminalTab(for: session)
+                            Observing(session) { terminalTab(for: $0) }
                         }
                     }
                 }
@@ -200,6 +148,7 @@ struct TerminalPaneView: View {
                         Button {
                             tabManager.splitMode = .single
                             tabManager.splitSessionId = nil
+                            tabManager.focusActiveTerminal()
                         } label: {
                             Label(L10n.Terminal.splitSingle, systemImage: "rectangle")
                         }
@@ -234,19 +183,6 @@ struct TerminalPaneView: View {
 
             // Terminal content
             terminalContent
-        }
-        .onAppear {
-            updateProjectRoot()
-        }
-        .onChange(of: projectRoot) { _, newRoot in
-            updateProjectRoot(newRoot)
-        }
-    }
-
-    private func updateProjectRoot(_ root: String? = nil) {
-        let root = root ?? projectRoot
-        if let root, !root.isEmpty {
-            tabManager.updateDefaultWorkingDirectory(root)
         }
     }
 
@@ -323,53 +259,14 @@ struct TerminalPaneView: View {
     }
 
     // MARK: - Terminal content (single or split)
-    //
-    // IMPORTANT: All terminal sessions are kept alive in a ZStack.
-    // Only the active tab is shown — inactive tabs are hidden but their
-    // PTY processes and SwiftTerm views remain in memory.
-    // This prevents terminal content from being lost when switching tabs.
 
-    @ViewBuilder
     private var terminalContent: some View {
-        ZStack {
-            ForEach(tabManager.sessions) { session in
-                let isActive = session.id == tabManager.activeSessionId
-                let isSplit = session.id == tabManager.splitSessionId
-
-                if isActive {
-                    switch tabManager.splitMode {
-                    case .single:
-                        SingleTerminalView(session: session)
-                    case .horizontal:
-                        if let splitSession = tabManager.sessions.first(where: { $0.id == tabManager.splitSessionId }) {
-                            VStack(spacing: 1) {
-                                SingleTerminalView(session: session)
-                                Divider()
-                                SingleTerminalView(session: splitSession)
-                            }
-                        } else {
-                            SingleTerminalView(session: session)
-                        }
-                    case .vertical:
-                        if let splitSession = tabManager.sessions.first(where: { $0.id == tabManager.splitSessionId }) {
-                            HStack(spacing: 1) {
-                                SingleTerminalView(session: session)
-                                Divider()
-                                SingleTerminalView(session: splitSession)
-                            }
-                        } else {
-                            SingleTerminalView(session: session)
-                        }
-                    }
-                } else if !isSplit {
-                    // Keep inactive tabs alive but hidden
-                    SingleTerminalView(session: session)
-                        .frame(width: 0, height: 0)
-                        .clipped()
-                        .allowsHitTesting(false)
-                }
-            }
+        let layout = tabManager.splitMode == .horizontal
+            ? AnyLayout(VStackLayout(spacing: 1)) : AnyLayout(HStackLayout(spacing: 1))
+        return layout {
+            ForEach(tabManager.shownSessions) { SingleTerminalView(session: $0) }
         }
+        .background(BurinColors.border)
     }
 
     // MARK: - Helpers

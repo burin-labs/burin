@@ -11,6 +11,9 @@ final class CommandFailureTests: XCTestCase {
     /// Keeps a sheet instead of showing it.
     private final class SheetWindow: NSWindow {
         var shownSheet: NSWindow?
+        /// SwiftUI opens a sheet only in a window that says it is visible.
+        var saysItIsVisible = false
+        override var isVisible: Bool { saysItIsVisible || super.isVisible }
         override func beginSheet(_ sheetWindow: NSWindow, completionHandler: ((NSApplication.ModalResponse) -> Void)?) {
             shownSheet = sheetWindow
         }
@@ -42,7 +45,7 @@ final class CommandFailureTests: XCTestCase {
         ))
         TestWait.steady("the window's texts", turns: 30) { texts() }
         // Not a repository, so Git refuses.
-        services.gitService.startMonitoring(projectRoot: folder.path)
+        services.gitService.refresh(projectRoot: folder.path)
         let notices = NotificationManager.shared.notifications.count
 
         for (command, title) in [(Notification.Name.gitPush, "Push failed"), (.gitPull, "Pull failed")] {
@@ -64,7 +67,7 @@ final class CommandFailureTests: XCTestCase {
 
     func testTheCommitWindowSaysWhyACommitOrPushFailed() async throws {
         let git = GitService()
-        git.startMonitoring(projectRoot: folder.path)
+        git.refresh(projectRoot: folder.path)
         for arguments in [
             ["init", "-b", "main"], ["config", "user.name", "Test"], ["config", "user.email", "test@example.com"],
             ["config", "commit.gpgsign", "false"]
@@ -103,6 +106,74 @@ final class CommandFailureTests: XCTestCase {
         HoverTooltipWindow.showAnswer("No definition found", of: text)
         XCTAssertNotNil(HoverTooltipWindow.current)
         TestWait.until("the answer closed") { HoverTooltipWindow.current == nil }
+    }
+
+    func testAnAnswerFindsTheEditorWithoutTheKeyboard() {
+        let editor = NativeEditorTextView(frame: CGRect(x: 0, y: 0, width: 300, height: 200))
+        let field = NSTextField(frame: CGRect(x: 0, y: 200, width: 300, height: 20))
+        open(Color.clear)
+        let content = NSView(frame: CGRect(x: 0, y: 0, width: 300, height: 220))
+        content.addSubview(field)
+        window.contentView = content
+        XCTAssertNil(HoverTooltipWindow.editor(in: window))
+        content.addSubview(editor)
+        window.makeFirstResponder(field)
+        XCTAssertTrue(HoverTooltipWindow.editor(in: window) === editor)
+    }
+
+    /// Before, it only raised the number at the bell. Another window, whose
+    /// project has a command, stays as it is.
+    func testRunWithoutAConfigurationOpensTheWindowThatMakesOne() {
+        let environment = ["BURIN_UI_AUTOMATION": "1", "BURIN_UI_TEST_PROJECT_PATH": folder.path]
+        let saved = ProcessInfo.processInfo.environment
+        for (key, value) in environment { setenv(key, value, 1) }
+        defer {
+            for key in environment.keys {
+                if let value = saved[key] { setenv(key, value, 1) } else { unsetenv(key) }
+            }
+        }
+        let services = EditorServices()
+        openProject(folder, services: services)
+        let asked = window!
+
+        let otherFolder = folder.appendingPathComponent("other")
+        XCTAssertNoThrow(try FileManager.default.createDirectory(at: otherFolder, withIntermediateDirectories: true))
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: otherFolder.path)
+        setenv("BURIN_UI_TEST_PROJECT_PATH", otherFolder.path, 1)
+        let otherServices = EditorServices()
+        openProject(otherFolder, services: otherServices)
+        let other = window!
+        window = asked
+        defer {
+            other.contentView = nil
+            WorkspaceTrustStore.shared.forget(projectRoot: otherFolder.path)
+        }
+        let list = otherServices.runConfigurations(in: otherFolder.path)
+        list.configurations = [RunConfiguration(name: "other", command: "true")]
+        list.selectedConfigId = list.configurations[0].id
+        for window in [asked, other] {
+            window.shownSheet = nil
+            window.saysItIsVisible = true
+        }
+
+        NotificationCenter.default.post(name: .runSelectedConfiguration, object: services)
+
+        TestWait.until("the window with the run configurations") {
+            guard let content = window.shownSheet?.contentView else { return false }
+            content.layoutSubtreeIfNeeded()
+            return !AccessibilityProbe.elements(L10n.RunConfigurations.add, in: content).isEmpty
+        }
+        XCTAssertNil(other.shownSheet, "the other window asked for a configuration too")
+    }
+
+    private func openProject(_ folder: URL, services: EditorServices) {
+        let fileSystem = FileSystemModel()
+        open(EditorView(
+            initialProjectPath: folder.path, launchOptions: FirstRunLaunchOptions(arguments: [], welcomesNewUsers: false),
+            services: services, fileSystem: fileSystem
+        ))
+        TestWait.until("the project open") { fileSystem.rootPath == folder.path }
+        TestWait.steady("the window's texts", turns: 30) { texts() }
     }
 
     private func open(_ view: some View) {

@@ -22,28 +22,34 @@ public struct ContextDigestInventory: Codable, Equatable, Sendable {
         projectRoot: String,
         metadataStore: DirectoryMetadataStore?
     ) -> ContextDigestInventory {
-        let digestsDir = (projectRoot as NSString).appendingPathComponent(".burin/context-digests")
-        let names = ((try? FileManager.default.contentsOfDirectory(atPath: digestsDir)) ?? [])
-            .filter { $0.hasSuffix(".md") }
-            .sorted()
         guard let manifest = ContextDigestManifest.load(projectRoot: projectRoot) else {
-            return ContextDigestInventory(names: names, freshNames: [], staleNames: names)
+            return ContextDigestInventory(names: [], freshNames: [], staleNames: [])
         }
+        // A note of the person's own in that folder is not a digest.
+        let digestsDir = (projectRoot as NSString).appendingPathComponent(ContextDigestManifest.folder)
+        let names = ((try? FileManager.default.contentsOfDirectory(atPath: digestsDir)) ?? [])
+            .filter(Set(manifest.ownFiles).contains)
+            .sorted()
 
         guard let metadataStore, !metadataStore.entries.isEmpty else {
             let artifactFiles = manifest.artifacts.map(\.file)
+            let folders = ContextDigestFolders(projectRoot: projectRoot)
             if manifest.version == ContextDigestManifest.currentVersion
                 && Set(manifest.files) == Set(names)
                 && artifactFiles.count == names.count
                 && Set(artifactFiles).count == artifactFiles.count
                 && Set(artifactFiles) == Set(names)
-                && manifest.artifacts.allSatisfy({ $0.freshness == "fresh" || $0.freshness == "ready" }) {
+                && manifest.artifacts.allSatisfy({ $0.isFresh(in: folders) }) {
                 return ContextDigestInventory(names: names, freshNames: names, staleNames: [])
             }
             return ContextDigestInventory(names: names, freshNames: [], staleNames: names)
         }
 
-        let freshNames = manifest.currentArtifactFiles(for: metadataStore, digestNames: names)
+        let freshNames = manifest.currentArtifactFiles(
+            for: metadataStore,
+            digestNames: names,
+            projectRoot: projectRoot
+        )
         let freshSet = Set(freshNames)
         let staleNames = names.filter { !freshSet.contains($0) }
         return ContextDigestInventory(names: names, freshNames: freshNames, staleNames: staleNames)
@@ -167,13 +173,14 @@ public struct ProjectIntakeStatus: Codable, Equatable, Sendable {
     public static func capture(
         projectRoot: String,
         scanResult: ScanResult?,
-        metadataStore: DirectoryMetadataStore? = nil
+        metadataStore: DirectoryMetadataStore? = nil,
+        contextDigests knownDigests: ContextDigestInventory? = nil
     ) -> ProjectIntakeStatus {
         let store = metadataStore ?? DirectoryMetadataStore.load(from: projectRoot) ?? DirectoryMetadataStore()
         let templateLibrary = TemplateLibrary.load(from: projectRoot)
 
         let metadataReadyState = store.effectiveReadyState()
-        let contextDigests = ContextDigestInventory.capture(
+        let contextDigests = knownDigests ?? ContextDigestInventory.capture(
             projectRoot: projectRoot,
             metadataStore: store
         )

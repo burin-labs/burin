@@ -388,20 +388,37 @@ class HoverTooltipWindow: NSPanel {
 
     /// What a command found out, at the caret of the editor in use.
     static func showAtCaret(_ content: HoverTooltipContent, of textView: NSTextView? = nil) {
-        guard let textView = textView ?? NSApp.keyWindow?.firstResponder as? NativeEditorTextView,
+        guard let textView = textView ?? NSApp.keyWindow.flatMap(editor(in:)),
               let window = textView.window else { return }
         let caret = textView.firstRect(forCharacterRange: textView.selectedRange(), actualRange: nil)
-        show(content, at: NSPoint(x: caret.minX, y: caret.maxY), in: window)
+        // The caret may be scrolled out of sight.
+        let text = window.convertToScreen(textView.convert(textView.visibleRect, to: nil))
+        show(content, at: NSPoint(
+            x: min(max(caret.minX, text.minX), text.maxX), y: min(max(caret.maxY, text.minY), text.maxY)
+        ), in: window)
         current?.isAtCaret = true
     }
 
-    /// One line that closes by itself, or earlier at the next key.
+    /// The editor with the keyboard. After a command from the palette or the
+    /// menus none may have it: then the half last used, or else any on screen.
+    static func editor(in window: NSWindow) -> NSTextView? {
+        func search(_ view: NSView) -> [NativeEditorTextView] {
+            (view as? NativeEditorTextView).map { [$0] } ?? view.subviews.flatMap(search)
+        }
+        if let editor = window.firstResponder as? NativeEditorTextView { return editor }
+        let editors = window.contentView.map(search) ?? []
+        return editors.first { $0.editorCoordinator?.isFocusedPane == true } ?? editors.first
+    }
+
+    /// One line that closes by itself, or earlier at the next key. A beep when
+    /// there is no editor to show it in.
     static func showAnswer(_ answer: String, of textView: NSTextView? = nil) {
+        dismiss()
         showAtCaret(HoverTooltipContent(symbolName: "", sections: [.documentation(answer)]), of: textView)
         BurinAccessibilityAnnouncementCenter.announce(answer)
-        let shown = current
+        guard let shown = current else { return NSSound.beep() }
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
-            if let shown, shown === current { dismiss() }
+            if shown === current { dismiss() }
         }
     }
 

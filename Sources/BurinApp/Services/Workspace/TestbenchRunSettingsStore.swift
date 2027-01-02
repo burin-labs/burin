@@ -147,15 +147,11 @@ final class TestbenchRunSettingsStore: ObservableObject {
     }
 
     private func saveIfConfigured() {
-        guard !isLoading, let settingsURL else { return }
+        guard !isLoading, let projectRoot else { return }
         do {
-            try fileManager.createDirectory(
-                at: settingsURL.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            try encoder.encode(settings).write(to: settingsURL, options: .atomic)
+            try ProjectHousekeeping.write(encoder.encode(settings), to: ".burin/testbench-settings.json", in: projectRoot)
         } catch {
             testbenchRunSettingsLogger.error(
                 "Failed to save testbench settings: \(error.localizedDescription, privacy: .public)"

@@ -45,21 +45,10 @@ class ProjectStateManager: ObservableObject {
         self.projectRoot = projectRoot
         load()
         persistDirtyBuffers()
-        // F5: keep the burin://assistive URL handler's project-scope cache
-        // in sync so it can refuse open-file URLs that escape the project.
-        AssistiveCommandRouterProjectRoot.shared.set(projectRoot)
     }
 
     func configure(workspace: Workspace) {
         configure(projectRoot: workspace.primary.path)
-    }
-
-    func tearDown() {
-        guard projectRoot != nil else { return }
-        dirtyPaths.removeAll()
-        persistDirtyBuffers()
-        // F5: clear assistive-router scope when the workspace closes.
-        AssistiveCommandRouterProjectRoot.shared.set(nil)
     }
 
     // MARK: - IDE dirty buffer markers
@@ -85,13 +74,8 @@ class ProjectStateManager: ObservableObject {
     }
 
     private func persistDirtyBuffers() {
-        guard let url = dirtyBuffersURL else { return }
+        guard let root = projectRoot, let url = dirtyBuffersURL else { return }
         do {
-            let dir = url.deletingLastPathComponent()
-            if let root = projectRoot {
-                try BurinGitignoreManager.ensureProjectBurinDirectory(projectRoot: root)
-            }
-            try fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
             let payload: [String: Any] = [
                 "version": 1,
                 "paths": dirtyPaths.sorted()
@@ -100,7 +84,7 @@ class ProjectStateManager: ObservableObject {
                 withJSONObject: payload,
                 options: [.sortedKeys, .prettyPrinted]
             )
-            try data.write(to: url, options: .atomic)
+            try ProjectHousekeeping.write(data, to: ".burin/\(url.lastPathComponent)", in: root)
         } catch {
             let path = url.path
             let message = error.localizedDescription
@@ -150,13 +134,11 @@ class ProjectStateManager: ObservableObject {
     }
 
     private func save() {
-        guard let url = stateFileURL else { return }
+        guard let root = projectRoot, let url = stateFileURL else { return }
         let state = ProjectState(languageOverrides: languageOverrides)
         do {
-            let dir = url.deletingLastPathComponent()
-            try fileManager.createDirectory(at: dir, withIntermediateDirectories: true)
             let data = try JSONEncoder().encode(state)
-            try data.write(to: url, options: .atomic)
+            try ProjectHousekeeping.write(data, to: ".burin/\(url.lastPathComponent)", in: root)
         } catch {
             logger.error("Failed to save project state at \(url.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
         }

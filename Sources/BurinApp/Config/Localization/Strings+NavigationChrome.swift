@@ -29,7 +29,7 @@ extension L10n {
     }
 
     enum OutlineExt {
-        static let title = String(localized: "OUTLINE")
+        static let title = String(localized: "Outline")
         static let collapse = String(localized: "Collapse outline")
         static let expand = String(localized: "Expand outline")
         static let toggleHint = String(localized: "Show or hide the document symbol outline")

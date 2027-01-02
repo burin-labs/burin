@@ -29,10 +29,7 @@ extension FirstRunGauntlet {
             binaryPath: options.harnBinaryPath,
             timeoutSeconds: options.turnTimeoutSeconds
         )
-        guard let binaryPath = HarnVMBridge.findPreferredHarnBinary(
-            config: vmConfig,
-            preferGuardNeural: false
-        ) else {
+        guard let binaryPath = HarnVMBridge.findHarnBinary(config: vmConfig) else {
             return .fail(
                 .harnBinaryNotFound,
                 "no harn binary on PATH, in ~/.cargo/bin, or bundled in resources; run ./scripts/fetch-harn.sh"

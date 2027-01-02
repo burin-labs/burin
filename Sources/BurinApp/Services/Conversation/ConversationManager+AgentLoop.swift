@@ -42,7 +42,7 @@ extension ConversationManager {
         let userContent = userEntry?.userTurnContent
         var promptMessageId = userEntry?.id.uuidString
         var sessionStart = localAgentSessionStart()
-        let historyContext = usesChatHistorySessionGoal && chatHistory.isFor(ownerRoot) ? chatHistory.activeBindingContext() : nil
+        let historyContext = chatHistory.isFor(ownerRoot) ? chatHistory.bindingContext(for: savedChatID) : nil
         let modelRegistry = ModelRegistry.shared
         let resolvedModel = await modelRegistry.beginTurnResolution()
         guard ownsTurn() else { return }
@@ -113,19 +113,9 @@ extension ConversationManager {
             executionToolExecutor?.pathRestrictionRoot = originalPathRestrictionRoot
         }
 
-        // The IDE does not pin an escalation target; eval and headless lanes
-        // do. This value feeds both the pipeline config below and the arming
-        // check here, because Harn's ladder reads the same field
-        // (feature-flags.harn::escalation_target_configured).
-        let smartModelID: String? = nil
-        // Declaring escalation candidates stages one keychain item per
-        // credential the machine holds. Only an armed ladder can use them, so
-        // only an armed ladder pays for them (bc#6609).
-        let escalationArmed = SmartEscalationArming.isArmed(smartModelID: smartModelID)
         let modelRoute = await HarnLLMEnvironment.resolve(
             providerName: provider.harnProviderName,
             modelName: provider.modelId,
-            includeEscalationCandidates: escalationArmed,
             modelSource: modelSource,
             projectRoot: ownerRoot
         )
@@ -142,31 +132,17 @@ extension ConversationManager {
         let delegate = IDEAgentDelegate(manager: self, historyContext: historyContext)
 
         let conversationLanguage = ConversationLanguagePreference.load()
-        // The cheap->smart verification-escalation target is no longer computed
-        // host-side: Harn derives it in-pipeline (lib/runtime/smart-escalation.harn)
-        // when the ladder is armed (BURIN_SMART_ESCALATION or
-        // agent.stop_policy=escalate_single). The smart* config fields remain an
-        // explicit-override passthrough only.
         let securityMode = Self.resolvedSecurityMode()
-        // Resolve against the conversation project root (same inventory Settings
-        // installs into), not persona scopeRoot, so UI and execution share one
-        // effective-model projection.
-        let securityGuardModel = await Self.resolvedSecurityGuardModel(
-            securityMode: securityMode,
-            projectRoot: projectRoot
-        )
         guard ownsTurn() else { return }
         var llmEnvironment = modelRoute.environment
         let runtimeProvider = modelRoute.route.runtimeProvider
         let config = AgentPipelineConfig(
             selectedModelId: provider.modelId,
             selectedProvider: runtimeProvider,
-            smartModelId: smartModelID,
             enableReflection: false,
             approvalMode: ApprovalMode.current.permissionApprovalMode,
             approvalResolver: ApprovalMode.current.approvalResolver,
             securityMode: securityMode,
-            securityGuardModel: securityGuardModel,
             conversationLanguage: conversationLanguage
         )
         let context = AgentContext(
@@ -212,18 +188,11 @@ extension ConversationManager {
             executionPlan: executionPlan
         )
         vmConfig.folderIsTrusted = trust.isTrusted
-        // Resolve the runtime and its ACP spelling together. Burin's own
-        // runtime wins here, because `harn serve acp` takes no confinement
-        // input at all and left the IDE as the one surface that selected no
-        // sandbox profile (bc#8381).
-        guard let runtimeLauncher = HarnVMBridge.findRuntimeLauncher(
-            config: vmConfig,
-            preferGuardNeural: config.shouldPreferGuardNeuralRuntime()
-        ) else {
+        guard let runtimeLauncher = HarnVMBridge.findRuntimeLauncher() else {
             // Same condition the bridge reports mid-turn, so it says the same
             // thing: one translator, not a preflight sentence that names a
             // script only a source checkout has (#6669).
-            delegate.agentDidFail(error: HarnPromptFailureNotice.runtimeMissingMessage)
+            delegate.agentDidFail(error: HarnPromptFailureNotice.ownProgramMissingMessage)
             agentProgress = nil
             return
         }
@@ -396,7 +365,6 @@ extension ConversationManager {
         }
 
         activeVMBridge = nil
-        currentACPSessionId = nil
         currentHarnRegistrySessionId = nil
         agentLog.info("[AgentLoop] Harn pipeline '\(pipelineName)' completed")
         agentProgress = nil
@@ -477,7 +445,6 @@ extension ConversationManager {
         defer {
             if activeVMBridge === vmBridge {
                 activeVMBridge = nil
-                currentACPSessionId = nil
                 currentHarnRegistrySessionId = nil
             }
         }
@@ -565,7 +532,6 @@ extension ConversationManager {
                 Self.markAgentLoopStopped(harnSessionId)
                 return .cancelled
             }
-            currentACPSessionId = vmBridge.sessionId
             representedSessionID = vmBridge.sessionId
             publishNotebookRecap(receipt.canonicalRecap?.snapshot)
             pendingSideChatFork = nil
@@ -596,7 +562,7 @@ extension ConversationManager {
                     guard isCurrentAgentLoopAttempt(generation) else { return .cancelled }
                     restoreMessageHistory(restoredHistory)
                 }
-                surfaceFinalResponseIfNeeded(from: bridge.trace, delegate: delegate)
+                surfaceFinalResponseIfNeeded(delegate: delegate)
                 if case .notFinished(let message) = naturalEnd {
                     HarnSessionRegistry.shared.updateState(id: harnSessionId, state: .failed, failureReason: message)
                     return .failed(HarnTurnFailure(message: message))
@@ -619,7 +585,8 @@ extension ConversationManager {
                 HarnPromptFailureNotice.failure(
                     for: $0,
                     lastProviderError: bridge.trace.lastProviderFailureMessage,
-                    keyRejection: bridge.trace.lastKeyRejection
+                    keyRejection: bridge.trace.lastKeyRejection,
+                    budgetStop: hostServer.latestBudgetStop
                 )
             } ?? HarnTurnFailure(message: pipelineFailureMessage(for: vmBridge, exitCode: exitCode))
             HarnSessionRegistry.shared.updateState(id: harnSessionId, state: .failed, failureReason: failure.message)
@@ -752,22 +719,10 @@ extension ConversationManager {
         context.hostCallbacks = hostCallbacks
     }
 
-    /// If the pipeline trace contains a final visible response that was never
-    /// streamed to the conversation as a chat bubble, create one now.
-    private func surfaceFinalResponseIfNeeded(from trace: PipelineTrace, delegate: IDEAgentDelegate) {
-        let lastVisibleLLMText: String? = trace.steps.reversed().lazy.compactMap { step in
-            step.events.reversed().first(where: {
-                $0.kind == .llm && !$0.streamingText.isEmpty && ($0.metadata["user_visible"] as? Bool) == true
-            })?.streamingText
-        }.first
-        let trimmedLLMText = lastVisibleLLMText?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let publishedResultText = pipelineResultText?.trimmingCharacters(in: .whitespacesAndNewlines)
-        // `host.runtime.set_result` is the pipeline's semantic output. The raw
-        // LLM trace is only a recovery source and may still carry protocol
-        // control wrappers such as a terminal-only `<done>` block.
-        let visibleResponseText = publishedResultText?.isEmpty == false
-            ? publishedResultText
-            : trimmedLLMText
+    /// If the pipeline published a result (`host.runtime.set_result`) that was
+    /// never streamed to the conversation as a chat bubble, create one now.
+    private func surfaceFinalResponseIfNeeded(delegate: IDEAgentDelegate) {
+        let visibleResponseText = pipelineResultText?.trimmingCharacters(in: .whitespacesAndNewlines)
 
         if chatMode == .plan, recordPlannerPlanIfNeeded(from: visibleResponseText) {
             return
@@ -788,7 +743,6 @@ extension ConversationManager {
         }
         guard !hasAssistantText else { return }
 
-        // Extract visible text from the last user_visible LLM span's streaming output.
         guard let visibleText = visibleResponseText, !visibleText.isEmpty else {
             // A turn that reached its natural end without producing anything the
             // user can read is still an outcome, and until now it was the only
@@ -869,59 +823,5 @@ extension ConversationManager {
         }
         let raw = UserDefaults.standard.string(forKey: SecurityDetectionMode.defaultsKey)
         return raw.flatMap(SecurityDetectionMode.init(rawValue:)) ?? .spotlight
-    }
-
-    /// Effective neural guard model for Local ML, or `nil` when none can run.
-    /// Preference alone never claims an unavailable model.
-    static func resolvedSecurityGuardModel(
-        securityMode: SecurityDetectionMode?,
-        projectRoot: String?,
-        featureFlags: FeatureFlags = .shared,
-        companionPresent: Bool? = nil,
-        models: [HarnGuardModelInfo]? = nil
-    ) async -> String? {
-        guard securityMode == .localMl else { return nil }
-
-        let neuralRuntimeFeatureEnabled = featureFlags
-            .variant("security.guard_neural_runtime", fallback: "off")
-            .isOn
-        let neuralCompanionPresent = companionPresent ?? (HarnVMBridge.findGuardNeuralCompanion() != nil)
-        let preferredModelID = HarnGuardModelAvailability.preferredModelID()
-
-        // Cheap path: runtime unusable ⇒ no effective neural model.
-        if !neuralRuntimeFeatureEnabled || !neuralCompanionPresent {
-            return HarnGuardModelAvailability.resolvedSecurityGuardModel(
-                securityMode: securityMode,
-                preferredModelID: preferredModelID,
-                models: models ?? [],
-                neuralRuntimeFeatureEnabled: neuralRuntimeFeatureEnabled,
-                neuralCompanionPresent: neuralCompanionPresent
-            )
-        }
-
-        // Always refresh inventory for agent config. A short-lived process cache
-        // can claim a model that was removed or failed verification outside the
-        // Settings panel; execution must not push a stale guard_model id.
-        let resolvedModels: [HarnGuardModelInfo]
-        if let models {
-            resolvedModels = models
-        } else {
-            do {
-                let snapshot = try await HarnGuardModelManager().snapshot(projectRoot: projectRoot)
-                HarnGuardModelSnapshotCache.store(snapshot, projectRoot: projectRoot)
-                resolvedModels = snapshot.models
-            } catch {
-                // Without an inventory we cannot honestly claim a neural model.
-                return nil
-            }
-        }
-
-        return HarnGuardModelAvailability.resolvedSecurityGuardModel(
-            securityMode: securityMode,
-            preferredModelID: preferredModelID,
-            models: resolvedModels,
-            neuralRuntimeFeatureEnabled: neuralRuntimeFeatureEnabled,
-            neuralCompanionPresent: neuralCompanionPresent
-        )
     }
 }

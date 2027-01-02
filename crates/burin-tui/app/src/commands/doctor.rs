@@ -48,6 +48,7 @@ pub(super) fn report(app: &mut App, transport: &dyn AcpClientTransport) -> Strin
         .to_string(),
     );
     lines.push(start_sign_in_check(app, engine_request));
+    lines.extend(tool_server_lines(&app.project_root));
     lines.push(localized_format!(
         "Custom commands: {} loaded",
         app.custom_commands.len()
@@ -72,6 +73,34 @@ pub(super) fn report(app: &mut App, transport: &dyn AcpClientTransport) -> Strin
     lines.push(String::new());
     lines.push(translate("Related commands: /settings, /debug, /stats, /env profile doctor, /env sync doctor, /worktree-prune").to_string());
     lines.join("\n")
+}
+
+/// Name each tool server whose program is missing. Nothing is started, so a
+/// program that is installed but fails is not noticed here.
+fn tool_server_lines(project_root: &str) -> Vec<String> {
+    let servers = match burin_tui_util::mcp_config::local_server_programs(project_root) {
+        Ok(servers) => servers,
+        Err(reason) => {
+            return vec![localized_format!(
+                "MCP servers: the settings could not be read. {reason}",
+                reason = reason
+            )]
+        }
+    };
+    if !servers.is_empty() && servers.iter().all(|server| server.installed) {
+        return vec![translate("MCP servers: their programs are installed").to_string()];
+    }
+    servers
+        .iter()
+        .filter(|server| !server.installed)
+        .map(|server| {
+            localized_format!(
+                "MCP server {server}: {program} was not found. Install it or correct the name.",
+                server = server.server,
+                program = server.program
+            )
+        })
+        .collect()
 }
 
 /// Ask the engine a question that changes nothing, so a dead one shows.

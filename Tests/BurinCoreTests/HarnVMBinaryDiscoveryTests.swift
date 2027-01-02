@@ -31,53 +31,6 @@ final class HarnVMBinaryDiscoveryTests: XCTestCase {
         )
     }
 
-    func testGuardNeuralCompanionOverride() {
-        let key = HarnVMBridge.guardNeuralBinaryOverrideEnv
-        let previous = ProcessInfo.processInfo.environment[key]
-        setenv(key, "/usr/bin/true", 1)
-        defer {
-            if let previous {
-                setenv(key, previous, 1)
-            } else {
-                unsetenv(key)
-            }
-        }
-
-        XCTAssertEqual(
-            HarnVMBridge.findGuardNeuralCompanion(config: HarnVMConfig(searchPATH: false)),
-            "/usr/bin/true"
-        )
-    }
-
-    func testGuardNeuralPreferenceRespectsPrimaryOverride() {
-        let primaryKey = "BURIN_HARN_BINARY"
-        let guardKey = HarnVMBridge.guardNeuralBinaryOverrideEnv
-        let previousPrimary = ProcessInfo.processInfo.environment[primaryKey]
-        let previousGuard = ProcessInfo.processInfo.environment[guardKey]
-        setenv(primaryKey, "/bin/sh", 1)
-        setenv(guardKey, "/usr/bin/true", 1)
-        defer {
-            if let previousPrimary {
-                setenv(primaryKey, previousPrimary, 1)
-            } else {
-                unsetenv(primaryKey)
-            }
-            if let previousGuard {
-                setenv(guardKey, previousGuard, 1)
-            } else {
-                unsetenv(guardKey)
-            }
-        }
-
-        XCTAssertEqual(
-            HarnVMBridge.findPreferredHarnBinary(
-                config: HarnVMConfig(searchPATH: false),
-                preferGuardNeural: true
-            ),
-            "/bin/sh"
-        )
-    }
-
     func testBundledBinary() {
         if let result = HarnVMBridge.findBundledBinary(named: "harn") {
             XCTAssertTrue(result.hasSuffix("/harn"))

@@ -348,6 +348,21 @@ final class PipelineResolutionTests: XCTestCase {
         }
     }
 
+    func testACompleteBundleIsCheckedOnceAndAnIncompleteOneAgain() {
+        let root = URL(fileURLWithPath: "/made-up/resources")
+        let disk = CountingDisk()
+        let bundles = CompleteBundles()
+
+        XCTAssertFalse(bundles.contains(resourceRoot: root, fileManager: disk))
+        disk.hasFiles = true
+        XCTAssertTrue(bundles.contains(resourceRoot: root, fileManager: disk), "a repaired bundle counts at once")
+
+        let checks = disk.checks
+        XCTAssertGreaterThan(checks, 0)
+        XCTAssertTrue(bundles.contains(resourceRoot: root, fileManager: disk))
+        XCTAssertEqual(disk.checks, checks)
+    }
+
     func testProjectionReportsAMissingSkill() throws {
         let tmp = FileManager.default.temporaryDirectory
             .appendingPathComponent("bundle-projection-\(UUID().uuidString)", isDirectory: true)
@@ -376,5 +391,22 @@ final class PipelineResolutionTests: XCTestCase {
         )
         try "x".write(to: dest, atomically: true, encoding: .utf8)
         XCTAssertTrue(BundleProjection.missingArtifacts(in: tmp, manifest: manifest).isEmpty)
+    }
+}
+
+/// A disk that has every file or none, and counts how often it is asked.
+private final class CountingDisk: FileManager, @unchecked Sendable {
+    var hasFiles = false
+    var checks = 0
+
+    override func fileExists(atPath path: String, isDirectory: UnsafeMutablePointer<ObjCBool>?) -> Bool {
+        checks += 1
+        isDirectory?.pointee = false
+        return hasFiles
+    }
+
+    override func attributesOfItem(atPath path: String) throws -> [FileAttributeKey: Any] {
+        checks += 1
+        return [.size: NSNumber(value: Int.max)]
     }
 }

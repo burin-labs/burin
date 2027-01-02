@@ -47,39 +47,27 @@ extension TestbenchReplayStore {
     func recordRun(task: String, model: String, check: String) {
         guard recordUnavailableReason(task: task, model: model) == nil, let projectRoot,
               let binary = HarnVMBridge.findBurinRuntimeBinary() else { return }
-        let runDir = Self.recordingDirectory(projectRoot: projectRoot)
-        let tape = runDir.appendingPathComponent("run.tape").path
-        var arguments = ["headless", "--project", projectRoot, "--print-json"]
-        if WorkspaceTrustStore.effectiveTrustLevel(projectRoot: projectRoot) == .trusted {
-            arguments.append("--trust-workspace")
-        }
-        arguments += ["agent", "--record-tape", runDir.path, "--model", model]
         let check = check.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !check.isEmpty { arguments += ["--verify-command", check] }
-        arguments += ["--task", task.trimmingCharacters(in: .whitespacesAndNewlines)]
-        let invocation = BoundedCLIProcessInvocation(
-            binaryPath: binary, arguments: arguments, projectRoot: projectRoot,
-            environment: ProcessInfo.processInfo.environment, timeoutSeconds: 4 * 60 * 60,
-            maximumLineBytes: 16 << 20
+        let run = StudioRunProcess(
+            binary: binary, projectRoot: projectRoot,
+            directory: StudioRunProcess.directory(projectRoot: projectRoot, prefix: "run"),
+            arguments: ["--model", model] + (check.isEmpty ? [] : ["--verify-command", check])
+                + ["--task", task.trimmingCharacters(in: .whitespacesAndNewlines)]
         )
+        let tape = run.tape.path
         recording = StudioRecording(tapePath: tape, model: model, phase: .running(callsSoFar: 0))
         sourceStatus = nil
-        recordingTask = Task { [weak self] in
-            let output = StudioOutputBuffer()
-            let progress = Task { [weak self] in
-                while !Task.isCancelled {
-                    try? await Task.sleep(nanoseconds: 1_000_000_000)
-                    let calls = await Task.detached(priority: .utility) {
-                        (try? RunTimeline.index(tapeAt: URL(fileURLWithPath: tape)))?.modelCalls.count
-                    }.value
-                    guard let calls, !Task.isCancelled else { continue }
-                    self?.updateRecording(tape) { if $0.isRunning { $0.phase = .running(callsSoFar: calls) } }
-                }
+        runTask = Task { [weak self] in
+            let ending = await run.run { [weak self] calls in
+                self?.updateRecording(tape) { if $0.isRunning { $0.phase = .running(callsSoFar: calls) } }
             }
-            let result = await BoundedCLIProcessRunner.runStreamingStandardOutput(invocation) { output.append($0) }
-            progress.cancel()
-            self?.finishRecording(tape: tape, exitCode: result.exitCode, stopped: Task.isCancelled, output: output.text)
+            self?.finishRecording(tape: tape, ending: ending)
         }
+    }
+
+    /// Stop the recording or replay that is running: its child is terminated.
+    func stopRun() {
+        runTask?.cancel()
     }
 
     /// Read the project's check from Burin's one resolver (`knowledge/memory`,
@@ -96,26 +84,17 @@ extension TestbenchReplayStore {
         }
     }
 
-    func stopRecording() {
-        recordingTask?.cancel()
-    }
-
-    func dismissRecording() {
-        guard recording?.isRunning != true else { return }
-        recording = nil
-    }
-
-    private func finishRecording(tape: String, exitCode: Int32, stopped: Bool, output: String) {
+    private func finishRecording(tape: String, ending: StudioRunProcess.Ending) {
         let saved = StudioRunResult.load(tapePath: tape) != nil
         updateRecording(tape) { recording in
-            if stopped {
+            if ending.stopped {
                 recording.phase = .stopped
-            } else if saved && exitCode == 0 {
+            } else if saved && ending.exitCode == 0 {
                 recording.phase = .finished
             } else {
                 // A saved recording still opens below; the error says why the run ended early.
-                recording.phase = .failed(StudioReplayOutcome.failureText(output)
-                    ?? String(localized: "The run ended with exit status \(Int(exitCode))."))
+                recording.phase = .failed(StudioReplayOutcome.failureText(ending.output)
+                    ?? String(localized: "The run ended with exit status \(Int(ending.exitCode))."))
             }
         }
         refresh()
@@ -126,34 +105,6 @@ extension TestbenchReplayStore {
         guard var current = recording, current.tapePath == tape else { return }
         change(&current)
         recording = current
-    }
-
-    /// A new directory in the project's `.harn-runs/studio/`, named for the time.
-    nonisolated static func recordingDirectory(projectRoot: String) -> URL {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyyMMdd-HHmmss"
-        return URL(fileURLWithPath: projectRoot)
-            .appendingPathComponent(".harn-runs/studio", isDirectory: true)
-            .appendingPathComponent("run-\(formatter.string(from: Date()))", isDirectory: true)
-    }
-}
-
-/// Lines a child printed, gathered from the reader thread.
-final class StudioOutputBuffer: @unchecked Sendable {
-    private let lock = NSLock()
-    private var lines: [String] = []
-
-    func append(_ line: String) {
-        lock.lock()
-        lines.append(line)
-        lock.unlock()
-    }
-
-    var text: String {
-        lock.lock()
-        defer { lock.unlock() }
-        return lines.joined(separator: "\n")
     }
 }
 

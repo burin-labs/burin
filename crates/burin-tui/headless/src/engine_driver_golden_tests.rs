@@ -621,29 +621,6 @@ fn golden_usage_rollup_presenter() {
 }
 
 #[test]
-fn golden_escalation_receipt_presenter() {
-    let turn = AgentTurn {
-        completed: true,
-        assistant_text: "repaired".to_string(),
-        assistant_messages: vec!["repaired".to_string()],
-        session_id: "sess-golden-escalation".to_string(),
-        control_requests: vec!["session/prompt".to_string()],
-        escalation_receipt: Some(json!({
-            "schema": "burin.escalation_receipt.v1",
-            "from_model": { "provider": "local", "model": "gemma" },
-            "to_model": { "provider": "anthropic", "model": "claude-opus-4-8" },
-            "turns_before_escalation": 5,
-            "cost": { "actual_cost_usd": 0.04, "dollars_saved_usd": 0.67 },
-        })),
-        ..Default::default()
-    };
-    assert_golden(
-        "escalation_receipt_presenter",
-        &agent_turn_to_value(&turn, "fix the failing test"),
-    );
-}
-
-#[test]
 fn golden_budget_exhausted_presenter() {
     let turn = AgentTurn {
         completed: true,

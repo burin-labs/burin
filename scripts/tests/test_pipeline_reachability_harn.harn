@@ -3,7 +3,7 @@ import { has_pipeline_entry, pipeline_reachability } from "../lib/pipeline-reach
 pipeline test_coding_entries_exclude_assistant_execution_packages(harness: Harness) {
   const root = path_normalize(path_join(harness.fs.source_dir(), "../.."))
   const harnw = path_join(root, "scripts/harnw")
-  for entry in ["auto", "research", "assistant"] {
+  for entry in ["auto", "assistant"] {
     const graph = harness.process.run(
       {
         program: harnw,

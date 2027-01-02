@@ -63,6 +63,8 @@ final class HooksEngineEnvironmentTests: XCTestCase {
         try hookScript.write(toFile: settingsPath, atomically: true, encoding: .utf8)
 
         let engine = HooksEngine()
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: tempDir.path)
+        defer { WorkspaceTrustStore.shared.forget(projectRoot: tempDir.path) }
         engine.loadHooks(projectRoot: tempDir.path, workspaceTrust: .trusted)
         return await engine.execute(
             HookExecutionRequest(
@@ -119,6 +121,8 @@ final class HooksEngineEnvironmentTests: XCTestCase {
         try canaryHookScript.write(toFile: settingsPath, atomically: true, encoding: .utf8)
 
         let engine = HooksEngine()
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: tempDir.path)
+        defer { WorkspaceTrustStore.shared.forget(projectRoot: tempDir.path) }
         engine.loadHooks(projectRoot: tempDir.path, workspaceTrust: .trusted)
         let canaryResponse = await engine.execute(
             HookExecutionRequest(

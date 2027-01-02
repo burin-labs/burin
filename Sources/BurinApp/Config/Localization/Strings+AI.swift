@@ -271,7 +271,6 @@ extension L10n {
         static let newProjectFailed = String(localized: "Could not create the new project folder")
         static let placeholderNoKey = String(localized: "Configure API key in Settings...")
         static let placeholderAgent = String(localized: "Ask the agent to edit your code... (@ to attach files)")
-        static let placeholderResearch = String(localized: "Ask the agent to investigate your code...")
         static let placeholderPlan = String(localized: "Describe what you want to plan...")
         static let placeholderArchitect = String(localized: "Describe a design question or system to architect...")
         static let placeholderAsk = String(localized: "Ask a question about your code...")

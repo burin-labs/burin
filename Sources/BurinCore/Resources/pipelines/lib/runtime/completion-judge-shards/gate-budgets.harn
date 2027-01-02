@@ -1,6 +1,4 @@
-import { agent_emit_event } from "std/agent/state"
 /** Veto and nudge budgets and the session keys behind them. */
-import { session_goal_verify_command } from "../../agent/session_goal"
 import { record_host_verification_result_for_session_at_epoch } from "../../types/host-verification"
 import { source_version_for_session } from "../evidence/source-version"
 import { resolve_test_command } from "../test-command"
@@ -16,7 +14,7 @@ import { verifier_runner_known_missing } from "../test-runner-availability"
  * yet" veto: it never tells the agent to emit the completion marker, which is
  * owned by the prompt/prefill layer.
  */
-pub const VERIFY_FAILURE_ESCALATION_ATTEMPTS: int = 3
+pub const REPEATED_VERIFICATION_FAILURES: int = 3
 
 /**
  * Per-session budget for deterministic completion-gate vetoes. The Harn runtime
@@ -28,7 +26,7 @@ pub const VERIFY_FAILURE_ESCALATION_ATTEMPTS: int = 3
  * opens a fresh window, so a repair loop keeps its veto, while repeated claims
  * over unchanged source end unverified instead of riding vetoes into the
  * runtime's no-progress stop. 3 matches the other small bounded-retry knobs in
- * this area (VERIFY_FAILURE_ESCALATION_ATTEMPTS, the repeat-tool limits): the
+ * this area (REPEATED_VERIFICATION_FAILURES, the repeat-tool limits): the
  * agent gets the soft nudge, a second chance, and escalated coaching once
  * before lower-risk stop classes stop burning timeout budget.
  */
@@ -77,10 +75,6 @@ fn headless_verify_seed_decision_key(session_id: string) -> string {
   return "burin.headless_verify_command_seed.${session_id}.decision"
 }
 
-fn headless_verify_seed_no_veto_receipt_key(session_id: string) -> string {
-  return "burin.headless_verify_command_seed.${session_id}.no_veto_receipt_emitted"
-}
-
 /** Record the direct outcome of resolving a safe verifier for the headless session. */
 pub fn record_headless_verify_seed_decision(
   runtime: HarnessRuntime,
@@ -96,50 +90,7 @@ pub fn record_headless_verify_seed_decision(
     headless_verify_seed_decision_key(sid),
     {status: status.trim(), reason: reason.trim()},
   )
-  runtime.store_set(headless_verify_seed_no_veto_receipt_key(sid), nil)
   return nil
-}
-
-/**
- * Return true when verify-repair must degrade to log-only because verifier
- * discovery authoritatively returned unavailable. An explicit verifier added
- * later restores normal authority immediately.
- */
-pub fn headless_verify_seed_degraded_lane_no_veto(
-  harness: {agent: HarnessAgent, runtime: HarnessRuntime},
-  session_id: string,
-  origin: string,
-) -> bool {
-  const sid = session_id.trim()
-  if !sid || session_goal_verify_command(harness.agent, sid) {
-    return false
-  }
-  const decision = harness.runtime.store_get(headless_verify_seed_decision_key(sid))
-  if to_string(decision?.status ?? "") != "unavailable" {
-    return false
-  }
-  if !harness.runtime.store_get(headless_verify_seed_no_veto_receipt_key(sid)) {
-    const receipt_kind = "headless_verify_command_seed_no_veto"
-    const _ = try {
-      agent_emit_event(
-        harness.agent,
-        sid,
-        "typed_checkpoint",
-        {
-          schema: "harn.agent_loop_recovery_receipt.v1",
-          kind: receipt_kind,
-          receipt_kind: receipt_kind,
-          status: "fired",
-          action: "log_only_no_veto",
-          reason: to_string(decision?.reason ?? "safe_project_verify_command_unavailable"),
-          origin: origin.trim(),
-          session_id: sid,
-        },
-      )
-    }
-    harness.runtime.store_set(headless_verify_seed_no_veto_receipt_key(sid), true)
-  }
-  return true
 }
 
 /**

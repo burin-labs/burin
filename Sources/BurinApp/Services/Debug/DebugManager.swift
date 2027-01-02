@@ -6,6 +6,7 @@
 //  reactive state for debug UI panels (variables, stack, watches, console).
 //
 
+import Combine
 import SwiftUI
 import BurinCore
 import LSPClient
@@ -137,6 +138,11 @@ class DebugManager: ObservableObject {
 
     var client: DebugAdapterClient?
     private var projectRoot: String = ""
+    private var runningProgram: UUID?
+    private var trustCancellable: AnyCancellable?
+    /// The window the session was started in. There is one debugger for the
+    /// whole app, and it stops while another project is in front.
+    weak var window: EditorServices?
     private var lastLaunchConfig: DebugLaunchConfig?
     private var lastAdapterConfig: DebugAdapterConfig?
     /// Last human prompt used to launch a debug session, persisted across
@@ -187,9 +193,13 @@ class DebugManager: ObservableObject {
 
     // MARK: - Session lifecycle
 
-    func startSession(config: DebugAdapterConfig, projectRoot: String, launchArgs: DebugLaunchConfig) async {
+    func startSession(
+        config: DebugAdapterConfig, projectRoot: String, launchArgs: DebugLaunchConfig, in window: EditorServices? = nil
+    ) async {
         guard ProjectPrograms.mayRun(in: projectRoot) else { return }
+        trustCancellable = FolderTrustWatcher.shared.changes.sink { [weak self] in MainActor.assumeIsolated { self?.stopIfTrustWasTakenAway() } }
         self.projectRoot = projectRoot
+        self.window = window
         self.lastAdapterConfig = config
         self.lastLaunchConfig = launchArgs
         let newClient = DebugAdapterClient()
@@ -238,6 +248,16 @@ class DebugManager: ObservableObject {
 
         do {
             try await newClient.start(config: config, projectRoot: projectRoot)
+            if let adapter = await newClient.processIdentifier {
+                let running = RunningProjectPrograms.shared.add(from: projectRoot, child: adapter)
+                guard running.mayRun, client === newClient else {
+                    RunningProjectPrograms.shared.remove(running.id)
+                    await newClient.stop()
+                    stopIfTrustWasTakenAway()
+                    return
+                }
+                runningProgram = running.id
+            }
 
             // Initialize
             try await newClient.initialize(
@@ -258,6 +278,7 @@ class DebugManager: ObservableObject {
                 HarnSessionRegistry.shared.updateState(id: id, state: .running)
             }
         } catch {
+            guard client === newClient else { return }
             let reason = "Failed to start debug session: \(error.localizedDescription)"
             appendOutput(category: "console", text: reason)
             await stopSession(failureReason: reason)
@@ -316,11 +337,25 @@ class DebugManager: ObservableObject {
             statusMessage = String(localized: "Running")
             isPaused = false
         } catch {
+            guard self.client === client else { return }
             let reason = "Failed to launch: \(error.localizedDescription)"
             appendOutput(category: "console", text: reason)
             await stopSession(failureReason: reason)
         }
     }
+
+    /// The debugger and the program it runs have been ended by then. They come
+    /// from the folder, so they do not get the time a normal stop gives them.
+    private func stopIfTrustWasTakenAway() {
+        guard let client, !WorkspaceTrustStore.shared.allowsProjectPrograms(in: projectRoot) else { return }
+        self.client = nil
+        Task { await client.stop() }
+        appendOutput(category: "console", text: Self.stoppedWithoutTrust)
+        NotificationManager.shared.addNotification(.warning(Self.stoppedWithoutTrust))
+        endSession(failureReason: Self.stoppedWithoutTrust)
+    }
+
+    static let stoppedWithoutTrust = String(localized: "Burin stopped debugging because the folder is no longer trusted.")
 
     func stopSession(failureReason: String? = nil) async {
         guard let client = client else { return }
@@ -330,7 +365,15 @@ class DebugManager: ObservableObject {
             // best effort
         }
         await client.stop()
+        // The folder can lose its trust, or another session start, meanwhile.
+        guard self.client === client else { return }
         self.client = nil
+        endSession(failureReason: failureReason)
+    }
+
+    private func endSession(failureReason: String?) {
+        if let runningProgram { RunningProjectPrograms.shared.remove(runningProgram) }
+        runningProgram = nil
         isDebugging = false
         isPaused = false
         currentFile = nil
@@ -462,7 +505,7 @@ class DebugManager: ObservableObject {
         }
 
         await stopSession()
-        await startSession(config: adapterConfig, projectRoot: root, launchArgs: launchConfig)
+        await startSession(config: adapterConfig, projectRoot: root, launchArgs: launchConfig, in: window)
         preLaunchHook = nil
     }
 

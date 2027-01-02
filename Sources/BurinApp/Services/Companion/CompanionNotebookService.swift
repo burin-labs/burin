@@ -57,8 +57,9 @@ enum CompanionNotebookService {
         var reply = try await draw(submission: submission, conversation: conversation, recap: recap)
         try Task.checkCancellation()
         reply.id = "recap:\(key)"
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try JSONEncoder().encode(reply).write(to: path, options: .atomic)
+        try ProjectHousekeeping.write(
+            JSONEncoder().encode(reply), to: ".burin/companion-replies/\(key).json", in: target.projectID
+        )
         return reply
     }
 

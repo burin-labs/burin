@@ -198,7 +198,6 @@ pub fn burin_failed_run_identity(harness: Harness, message: dict) -> FailedRunId
     declared_command: "",
     project_command: "",
     host_run_verification: false,
-    max_change_credit: 0,
   }
   const fact = observation(harness, message, rules, "callback", 0)
   guard ["failed", "could_not_start"].contains(fact?.command?.result ?? "") else {

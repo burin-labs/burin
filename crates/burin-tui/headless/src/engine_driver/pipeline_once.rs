@@ -72,11 +72,15 @@ pub(super) fn non_agent_pipeline_drain_window(
 /// `prompt_turn_timeout` bounds a quiet stretch; `wall_clock_timeout` is the
 /// mandatory total backstop that lets an outstanding host call spend the quiet
 /// window without letting a wedged call hold this synchronous API forever.
+///
+/// `session_mode` is the Harn session mode. Without one the pipeline runs in
+/// Harn's default mode, which may not save anything.
 pub fn run_pipeline_once(
     project_root: &str,
     pipeline: String,
     task: &str,
     pipeline_input: Value,
+    session_mode: Option<&str>,
     prompt_turn_timeout: Duration,
     wall_clock_timeout: Duration,
 ) -> Result<Value> {
@@ -130,7 +134,7 @@ pub fn run_pipeline_once(
                 workspace_checkpoint: false,
                 request: StartupSessionRequest::New,
                 new_session_model: None,
-                set_mode: None,
+                set_mode: session_mode.map(str::to_string),
                 // The delegated-pipeline runner executes a named Harn
                 // pipeline, not a model's tool calls, and declares no
                 // prepared-run environment to grant from. It inherits until

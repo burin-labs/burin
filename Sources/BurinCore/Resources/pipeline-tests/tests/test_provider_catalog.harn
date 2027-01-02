@@ -1,0 +1,18 @@
+import { with_temp_dir } from "std/testing"
+import { read_provider_catalog_from } from "../../pipelines/lib/runtime/provider-catalog"
+
+/** A broken catalog file is skipped; the next readable one is used. */
+pipeline test_a_broken_catalog_file_does_not_stop_a_run(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { dir ->
+      const broken = path_join(dir, "broken.json")
+      const good = path_join(dir, "good.json")
+      const missing = path_join(dir, "missing.json")
+      harness.fs.write_text(broken, "not-json{{{")
+      harness.fs.write_text(good, json_stringify({models: [{id: "m"}]}))
+      assert_eq(read_provider_catalog_from(harness.fs, [broken, missing]), {models: []})
+      assert_eq(read_provider_catalog_from(harness.fs, [broken, good]), {models: [{id: "m"}]})
+    },
+  )
+}
