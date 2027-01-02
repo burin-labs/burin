@@ -57,28 +57,38 @@ final class EditorServices: ObservableObject {
         let count = commandViews[name, default: 0] + change
         commandViews[name] = count > 0 ? count : nil
         ProjectWindows.shared.updateCommands()
-        if name == .focusAIChatInput { insertWaitingTexts() }
+        if name == .focusAIChatInput { updateMessageBox() }
     }
 
-    /// Texts for the message box, which may not be on screen yet.
-    private var textsForMessageBox: [String] = []
+    /// What the message box gets with the keyboard. It may not be on screen yet.
+    private var waitingForMessageBox: (texts: [String], start: String)?
 
     static let buildRequest = "Run the build command for this project and report any errors."
 
     /// Opens the chat and adds to what is in its message box. Only the person sends it.
     func fillMessageBox(_ text: String) {
-        textsForMessageBox.append(text)
+        waitingForMessageBox = ((waitingForMessageBox?.texts ?? []) + [text], "")
         NotificationCenter.default.post(name: .focusAIChat, object: self)
-        insertWaitingTexts()
+        updateMessageBox()
     }
 
-    private func insertWaitingTexts() {
+    /// Gives the message box the keyboard. `start` goes only into an empty one.
+    func focusMessageBox(start: String = "") {
+        waitingForMessageBox = (waitingForMessageBox?.texts ?? [], start)
+        updateMessageBox()
+    }
+
+    private func updateMessageBox() {
         DispatchQueue.main.async { [self] in
-            guard commandViews[.focusAIChatInput] != nil, !textsForMessageBox.isEmpty else { return }
-            let text = textsForMessageBox.joined(separator: "\n")
-            textsForMessageBox = []
+            guard commandViews[.focusAIChatInput] != nil, let (texts, start) = waitingForMessageBox else { return }
+            waitingForMessageBox = nil
+            let text = texts.isEmpty ? start : texts.joined(separator: "\n")
             NotificationCenter.default.post(
-                name: .focusAIChatInput, object: conversation, userInfo: [AssistiveCommandUserInfoKey.insertText: text]
+                name: .focusAIChatInput, object: text.isEmpty ? self : conversation,
+                userInfo: [
+                    AssistiveCommandUserInfoKey.insertText: text,
+                    AssistiveCommandUserInfoKey.onlyIfEmpty: texts.isEmpty
+                ]
             )
         }
     }

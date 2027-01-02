@@ -217,7 +217,8 @@ extension LLMPanelView {
             deliverReadyProjectPrompt(expectedID: id)
             return
         }
-        if let inserted = notification.userInfo?[AssistiveCommandUserInfoKey.insertText] as? String {
+        if let inserted = notification.userInfo?[AssistiveCommandUserInfoKey.insertText] as? String,
+           inputText.isEmpty || notification.userInfo?[AssistiveCommandUserInfoKey.onlyIfEmpty] as? Bool != true {
             let append = notification.userInfo?[AssistiveCommandUserInfoKey.appendText] as? Bool ?? true
             if append && !inputText.isEmpty {
                 inputText += "\n\(inserted)"

@@ -211,7 +211,7 @@ extension EditorView {
                         detail: "It will apply on future turns in this conversation."
                     )
                 )
-                NotificationCenter.default.post(name: .focusAIChatInput, object: services)
+                services.focusMessageBox()
             } catch {
                 NotificationManager.shared.addNotification(
                     .error(
@@ -261,7 +261,11 @@ extension EditorView {
         }
         .onWindowCommand(.focusAIChat) { _ in
             showLLMPanel = true
-            NotificationCenter.default.post(name: .focusAIChatInput, object: services)
+            services.focusMessageBox()
+        }
+        .onWindowCommand(.startPlanMode) { _ in
+            showLLMPanel = true
+            services.focusMessageBox(start: "/plan ")
         }
         .onWindowCommand(.sendSelectionToAI, when: selectedFilePath != nil) { _ in
             NotificationCenter.default.post(name: .getEditorSelection, object: nil)
@@ -348,6 +352,8 @@ extension EditorView {
             openSidebar(.trust)
         }
         .onWindowCommand(.openFileInEditor, perform: handleAgentModeOpenFile)
+        .onWindowCommand(.focusAIChat) { _ in services.focusMessageBox() }
+        .onWindowCommand(.startPlanMode) { _ in services.focusMessageBox(start: "/plan ") }
     }
 
     private var agentModePresentationContent: some View {
