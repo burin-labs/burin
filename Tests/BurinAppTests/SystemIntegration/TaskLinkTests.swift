@@ -114,6 +114,28 @@ final class TaskLinkTests: XCTestCase {
         assertBoxShows("Hi")
     }
 
+    func testCommandLShowsAChatThatHasNoRoom() throws {
+        try openProject()
+        window.hosting.window?.setContentSize(MainWindowFramePolicy.minimumContentSize)
+        window.settle(0.5)
+        NotificationCenter.default.post(name: .toggleFileSidebar, object: window.services)
+        XCTAssertTrue(window.wait { !hasBox }, "the files left room for the chat")
+        NotificationCenter.default.post(name: .focusAIChat, object: nil)
+        typeIntoTheBox("Hi")
+        assertBoxShows("Hi")
+    }
+
+    func testAChatOpenedLaterDoesNotTakeTheKeyboard() throws {
+        try openProject()
+        try closePane()
+        window.services.focusMessageBox(start: "/plan ")
+        window.settle(6)
+        NotificationCenter.default.post(name: .toggleSidebar, object: window.services)
+        XCTAssertTrue(window.wait { hasBox }, "the pane never opened")
+        window.settle(1)
+        XCTAssertFalse(boxTexts.contains("/plan "), "an old command reached the box")
+    }
+
     func testPlanModeStartsAPlanOnlyInAnEmptyBox() throws {
         try openProject()
         try closePane()
