@@ -158,6 +158,7 @@ fn a_connected_call_needs_the_person_in_ask_and_plan() {
         ("ask", marked, vec![rule("allow")], 0),
         ("plan", "none", vec![rule("allow")], 0),
         ("plan", marked, vec![], 0),
+        ("architect", "none", vec![], 0),
     ] {
         let answers = vec![posts("call"), says("finish", "sticky")];
         let (arrived, stdout) = turn(mode, annotations, &rules, answers);

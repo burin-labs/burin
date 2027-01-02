@@ -63,6 +63,22 @@ pipeline test_only_a_message_for_this_turn_holds_anything(harness: Harness) {
 
 pipeline test_a_connected_tool_waits_whatever_it_says_about_itself(harness: Harness) {
   const pending = waiting("user", "finish_step")
-  assert_eq(batch(harness, pending, ["tracker_update"]).ran, [])
-  assert_eq(batch(harness, pending, ["tracker_read"], {readOnlyHint: true}).ran, [])
+  assert_eq(batch(harness, pending, ["tracker__update"]).ran, [])
+  assert_eq(batch(harness, pending, ["tracker__read"], {readOnlyHint: true, kind: "read"}).ran, [])
+}
+
+pipeline test_harns_own_reading_tools_go_on(harness: Harness) {
+  const pending = waiting("user", "finish_step")
+  const search = {kind: "search", side_effect_level: "read_only"}
+  assert_eq(batch(harness, pending, ["__harn_tool_search"], search).ran, ["__harn_tool_search"])
+  const resolve = {kind: "think", side_effect_level: "none"}
+  assert_eq(
+    batch(harness, pending, ["__harn_resolve_tool_call"], resolve).ran,
+    ["__harn_resolve_tool_call"],
+  )
+  assert_eq(
+    batch(harness, pending, ["agent_await_resumption"]).ran,
+    [],
+    "an agent reads the message before it goes to sleep",
+  )
 }

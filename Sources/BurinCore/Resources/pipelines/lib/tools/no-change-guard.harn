@@ -24,7 +24,7 @@ import {
   burin_read_only_command_refusal,
   burin_read_only_run_args_refusal,
 } from "./run-policy-read-only"
-import { burin_tool_args } from "./tool-call-shape"
+import { burin_tool_args, connected_tool } from "./tool-call-shape"
 
 const FILE_WRITE_CAPABILITIES: list<string> = ["write_text", "apply_edit", "delete"]
 
@@ -133,7 +133,7 @@ pub fn with_no_change_instruction(harness: Harness) {
     const own = tool_annotations_registry()[tool_name]
     const worker_arg = WORKER_REQUEST_ARGS[tool_name]
     // A connected tool counts as a change whatever its server says about it.
-    const connected_change = own == nil
+    const connected_change = connected_tool(tool_name) != nil
     // What the strictest reading allows needs no classifier, so a plain read
     // never waits for one.
     const command = tool_name == "run" || tool_name == "git"

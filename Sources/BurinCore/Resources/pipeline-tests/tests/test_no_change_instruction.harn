@@ -7,6 +7,7 @@ import { with_capability_fixtures, with_llm_mocks, with_scenario, with_temp_dir 
 import { reset_bootstrap_cache } from "../../pipelines/lib/context/bootstrap"
 import { run_turn } from "../../pipelines/lib/runtime/agent-loop"
 import { install_llm_mock_fixture_text } from "../../pipelines/lib/runtime/llm-mock-fixtures"
+import { tool_annotations_registry } from "../../pipelines/lib/tools/annotations"
 import { burin_tool_caller } from "../../pipelines/lib/tools/middleware"
 import { burin_read_only_command_refusal } from "../../pipelines/lib/tools/run-policy-read-only"
 import {
@@ -14,7 +15,7 @@ import {
   task_intent_fixture,
   write_task_intent_fixture,
 } from "./task_intent_test_helpers"
-import { unified_loop_project_mocks } from "./unified_loop_test_helpers"
+import { mock_call_tool_names, unified_loop_project_mocks } from "./unified_loop_test_helpers"
 
 const ORIGINAL: string = "def total(a):\n    return sum(a)\n"
 
@@ -70,7 +71,13 @@ fn report_row(id: string) -> dict {
 }
 
 /** What a turn did, what it asked the classifier, and which commands it asked the person about. */
-type TurnRecord = {events: list, classified: list<string>, asked: int, questions: int}
+type TurnRecord = {
+  offered: list<list<string>>,
+  events: list,
+  classified: list<string>,
+  asked: int,
+  questions: int,
+}
 
 /** Run one scripted turn. `steer` arrives as soon as the first edit settles. */
 fn scripted_turn(
@@ -81,6 +88,7 @@ fn scripted_turn(
   rows: list<dict>,
   steer: string = "",
   answer: string? = nil,
+  mode: string = "agent",
 ) -> TurnRecord {
   const input = {
     task: task,
@@ -139,7 +147,7 @@ fn scripted_turn(
           const captured = agent_capture_events(
             harness.agent,
             session_id,
-            fn() { return run_turn(harness, {session_id: session_id}, task, "agent") },
+            fn() { return run_turn(harness, {session_id: session_id}, task, mode) },
           )
           const activity = (harness.agent.snapshot(session_id)?.events ?? []).map(
             { event -> event?.metadata?.activity },
@@ -148,6 +156,9 @@ fn scripted_turn(
             .to_list()
           return {
             events: captured.events,
+            offered: harness.llm.mock_calls().filter({ made -> made.mock_scope == "agent.main" })
+              .map({ made -> mock_call_tool_names(made) })
+              .to_list(),
             classified: harness.llm.mock_calls().filter(
               { made -> made.mock_scope == "burin.classify.task_intent" },
             )
@@ -343,7 +354,7 @@ pipeline test_the_instruction_reaches_workers_and_connected_tools(harness: Harne
     nil,
     "merging workers' work changes the project's files",
   )
-  const connected = {tool_name: "tracker_update", tool_args: {id: "1"}}
+  const connected = {tool_name: "tracker__update", tool_args: {id: "1"}}
   for marks in [nil, {readOnlyHint: false}, {readOnlyHint: true}, {destructiveHint: true}] {
     assert_eq(
       dispatched(harness, forbids, connected + {annotations: marks}),
@@ -473,4 +484,55 @@ pipeline test_a_plain_read_does_not_wait_for_the_classifier(harness: Harness) {
       )
     },
   )
+}
+
+/** What Harn itself adds to a turn. The search appears when tools are loaded on demand. */
+const ADDED_BY_HARN: list<string> = [
+  "agent_await_resumption",
+  "__harn_resolve_tool_call",
+  "__harn_tool_search",
+]
+
+/** A tool counts as connected because a server owns it, never because Burin doesn't know it. */
+pipeline test_no_offered_tool_is_taken_for_a_connected_one(harness: Harness) {
+  const helper = {category: "research", task: "Read first.py", expected_output: "A summary"}
+  const rows = [call_row("helper", "subagent", helper), report_row("report")]
+  const known = tool_annotations_registry()
+  for mode in ["agent", "ask", "plan", "architect"] {
+    in_project(
+      harness,
+      { root ->
+        const made = scripted_turn(
+          harness,
+          root,
+          "offered-${mode}-" + harness.random.uuid(),
+          "${OPEN}?",
+          rows,
+          "",
+          nil,
+          mode,
+        )
+        const requests = made.offered.filter({ names -> len(names) > 0 }).to_list()
+        assert(len(requests) > 0, "${mode}: the model was offered no tools")
+        if mode == "agent" {
+          const surfaces = unique(requests.map({ names -> join(names, ",") }).to_list())
+          assert(len(surfaces) > 1, "the helper's own request was not seen")
+        }
+        for names in requests {
+          const unknown = names.filter({ name -> known[name] == nil }).to_list()
+          assert(
+            unknown.all({ name -> ADDED_BY_HARN.contains(name) }),
+            "${mode} offers a tool that neither Burin nor Harn is known to own: ${unknown}",
+          )
+        }
+      },
+    )
+  }
+  const forbids = read_only_task_intent_fixture()
+  for name in ADDED_BY_HARN {
+    assert(
+      dispatched(harness, forbids, {tool_name: name, tool_args: {id: "1"}}) != nil,
+      "${name} changes no file and belongs to no server",
+    )
+  }
 }

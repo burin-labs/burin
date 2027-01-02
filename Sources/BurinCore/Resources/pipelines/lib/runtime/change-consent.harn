@@ -5,6 +5,8 @@
 // the agent's last reply ("go ahead") is an answer too, and is read by rule
 // from that reply: the words alone do not say what they agree to, so the
 // task-intent classifier cannot tell.
+import { connected_tool } from "../tools/tool-call-shape"
+
 const CHANGE_FILES: string = "Change files"
 
 const ONLY_ANSWER: string = "Only answer"
@@ -200,17 +202,12 @@ const THIS_TIME: string = "Just this time"
  * said to change nothing. Asked each time, and nothing is remembered.
  */
 pub fn person_allows_connected_call(harness: Harness, tool_name: string) -> bool {
-  const parts = tool_name.split("__")
-  const server = parts[0] ?? ""
-  const named = len(parts) > 1 && server != ""
+  const connected = connected_tool(tool_name)
   return harness.interaction.ask(
     {
       question: harness.fs.render_prompt(
         "prompts/change-consent/connected-call.harn.prompt",
-        {
-          server: named ? server : "",
-          tool: named ? tool_name.substring(len(server) + 2) : tool_name,
-        },
+        {server: connected?.server ?? "", tool: connected?.tool ?? tool_name},
       )
         .trim(),
       type: "approval",
