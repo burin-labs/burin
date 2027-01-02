@@ -24,10 +24,10 @@ class GutterView: NSView {
             needsDisplay = true
         }
     }
-    /// Room for four digits, and for more in a file that has that many lines.
+    /// Room for three digits beside the marks, and for more in a file that has that many lines.
     var baseGutterWidth: CGFloat {
         let digits = String(gutterTextView?.burinLineStarts.count ?? 0).count
-        return (62 * zoom + CGFloat(max(0, digits - 4)) * digitWidth).rounded()
+        return (62 * zoom + CGFloat(max(0, digits - 3)) * digitWidth).rounded()
     }
     private var blameColumnWidth: CGFloat { (160 * zoom).rounded() }
     private var leadingActionLaneWidth: CGFloat { 14 * zoom }

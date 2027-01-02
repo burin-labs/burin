@@ -62,48 +62,60 @@ final class EditorViewportTests: XCTestCase {
         settle()
         let topLine = try lineNumber(at: firstVisibleCharacter())
         let clipView = try XCTUnwrap(textView.enclosingScrollView).contentView
+        let normalWidth = gutter.frame.width
         for (factor, width) in [(0.8, 600), (1.4, 500), (1.6, 700), (1, 600)] {
             source.fontSize = 13 * factor
             window.setContentSize(NSSize(width: width, height: 400))
             settle()
             XCTAssertEqual(gutter.regularLineNumberFont.pointSize, 10 * factor, accuracy: 0.01)
-            XCTAssertEqual(gutter.frame.width, 62 * factor, accuracy: 0.5)
+            XCTAssertEqual(gutter.frame.width, normalWidth * factor, accuracy: 1.5)
             XCTAssertEqual(textView.frame.minX, gutter.frame.maxX)
             XCTAssertEqual(textView.frame.maxX, clipView.bounds.width, "The text wraps at an old width.")
             XCTAssertEqual(try lineNumber(at: firstVisibleCharacter()), topLine, "at \(factor)")
         }
     }
 
-    /// The line numbers get more room with the line that needs a fifth digit.
-    func testALongFileShowsItsWholeLineNumbers() throws {
+    /// The column gets wider with the line that needs one more digit.
+    func testLineNumbersStayWholeAndClearOfTheMarks() throws {
         let gutter = try XCTUnwrap(textView.superview?.subviews.lazy.compactMap { $0 as? GutterView }.first)
-        textView.scrollRangeToVisible(NSRange(location: textView.string.utf16.count, length: 0))
-        settle()
-        let space = try spaceBeforeLineNumbers(in: gutter)
-        XCTAssertGreaterThan(space, 0)
+        var width: CGFloat = 62
+        for lines in [999, 9_999] {
+            source.text = (1...lines).map { "line \($0)" }.joined(separator: "\n")
+            settle()
+            XCTAssertEqual(gutter.frame.width, width, "\(lines) lines")
+            textView.setSelectedRange(NSRange(location: textView.string.utf16.count, length: 0))
+            textView.insertText("\nx", replacementRange: NSRange(location: NSNotFound, length: 0))
+            settle()
+            textView.scrollRangeToVisible(textView.selectedRange())
+            settle()
 
-        source.text = (1...9_999).map { "line \($0)" }.joined(separator: "\n")
-        settle()
-        let narrow = gutter.frame.width
-        textView.setSelectedRange(NSRange(location: textView.string.utf16.count, length: 0))
-        textView.insertText("\nx", replacementRange: NSRange(location: NSNotFound, length: 0))
-        settle()
-        textView.scrollRangeToVisible(textView.selectedRange())
-        settle()
+            XCTAssertGreaterThan(gutter.frame.width, width)
+            XCTAssertEqual(textView.frame.minX, gutter.frame.maxX)
+            XCTAssertEqual(textView.frame.maxX, try XCTUnwrap(textView.enclosingScrollView).contentView.bounds.width)
+            width = gutter.frame.width
 
-        XCTAssertGreaterThan(gutter.frame.width, narrow)
-        XCTAssertEqual(textView.frame.minX, gutter.frame.maxX)
-        XCTAssertEqual(textView.frame.maxX, try XCTUnwrap(textView.enclosingScrollView).contentView.bounds.width)
-        XCTAssertEqual(try spaceBeforeLineNumbers(in: gutter), space, accuracy: 1)
+            let plain = try picture(of: gutter)
+            let empty = plain.colorAt(x: 0, y: 0)
+            let numbers = columns(of: plain) { color, _, _ in color != empty }
+            gutter.diagnosticMarks = Dictionary(uniqueKeysWithValues: (0...lines).map {
+                ($0, DiagnosticGutterMark(id: $0, severity: .error, count: 1, messages: []))
+            })
+            let marked = try picture(of: gutter)
+            gutter.diagnosticMarks = [:]
+            let marks = columns(of: marked) { $0 != plain.colorAt(x: $1, y: $2) }
+            XCTAssertLessThan(try XCTUnwrap(marks.last), try XCTUnwrap(numbers.first), "a mark covers a number of \(lines + 1) lines")
+        }
     }
 
-    /// Points from the left edge to the longest line number on screen.
-    private func spaceBeforeLineNumbers(in gutter: GutterView) throws -> CGFloat {
+    private func picture(of gutter: GutterView) throws -> NSBitmapImageRep {
         let image = try XCTUnwrap(gutter.bitmapImageRepForCachingDisplay(in: gutter.visibleRect))
         gutter.cacheDisplay(in: gutter.visibleRect, to: image)
-        let background = image.colorAt(x: 0, y: 0)
-        let column = (0..<image.pixelsWide).first { x in (0..<image.pixelsHigh).contains { image.colorAt(x: x, y: $0) != background } }
-        return CGFloat(try XCTUnwrap(column)) * image.size.width / CGFloat(image.pixelsWide)
+        return image
+    }
+
+    /// The pixel columns where a pixel passes `test`, which gets its color and place.
+    private func columns(of image: NSBitmapImageRep, where test: (NSColor?, Int, Int) -> Bool) -> [Int] {
+        (0..<image.pixelsWide).filter { x in (0..<image.pixelsHigh).contains { test(image.colorAt(x: x, y: $0), x, $0) } }
     }
 
     /// An agent or another program rewrites the open file. The new text has no
