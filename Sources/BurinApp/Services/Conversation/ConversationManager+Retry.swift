@@ -42,10 +42,10 @@ extension ConversationManager {
 
     /// Only on the newest answer: a retry always sends the newest message again.
     func canRetry(_ entry: ChatEntry) -> Bool {
-        !isProcessing && entry.id == entries.last(where: {
-            $0.kind == .assistantText && $0.stream == .conversation && !$0.isInternalStep
-                && $0.advisoryKind == nil && !$0.isUncheckedFinishNotice
-        })?.id
+        !isProcessing && entry.kind == .assistantText && entry.id == tree.lastActiveNode {
+            $0.entry.kind == .assistantText && $0.entry.stream == .conversation && !$0.entry.isInternalStep
+                && $0.entry.advisoryKind == nil && !$0.entry.isUncheckedFinishNotice
+        }?.id
     }
 
     /// Rebuild `messageHistory` from visible conversation entries.
