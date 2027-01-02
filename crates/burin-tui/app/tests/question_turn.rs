@@ -179,12 +179,15 @@ async fn turn(prompt: &str, model: Vec<Value>, answer: Vec<KeyCode>) -> Turn {
             true,
             |app| {
                 if let Some(card) = &app.approval {
+                    let choices = card.request.options.iter();
+                    let card: (String, Vec<String>) = (
+                        card.request.detail.clone().unwrap_or_default(),
+                        choices.map(|choice| choice.label.clone()).collect(),
+                    );
+                    if cards.last() != Some(&card) {
+                        cards.push(card);
+                    }
                     if let Some(keys) = keys.take() {
-                        let choices = card.request.options.iter();
-                        cards.push((
-                            card.request.detail.clone().unwrap_or_default(),
-                            choices.map(|choice| choice.label.clone()).collect(),
-                        ));
                         let answer = answer.clone();
                         // The card ignores keys for its first half second.
                         tokio::spawn(async move {
