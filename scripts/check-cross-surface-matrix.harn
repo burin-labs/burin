@@ -1,15 +1,9 @@
-import { apply_auto_sections, escape_markdown_cell } from "./lib/markdown-auto-sections"
-
 fn root_dir(fs: HarnessFs) -> string {
   return path_normalize(path_join(fs.source_dir(), ".."))
 }
 
 fn spec_path(fs: HarnessFs) -> string {
   return path_join(root_dir(fs), "spec", "cross-surface-feature-matrix.json")
-}
-
-fn doc_path(fs: HarnessFs) -> string {
-  return path_join(root_dir(fs), "docs", "cross-surface-feature-matrix.md")
 }
 
 fn command_catalog_path(fs: HarnessFs) -> string {
@@ -24,7 +18,7 @@ fn tui_command_catalog_path(fs: HarnessFs) -> string {
   return path_join(root_dir(fs), "crates", "burin-tui", "commands", "src", "catalog.generated.rs")
 }
 
-const STATUSES = {supported: "✅", partial: "🟡", non_goal: "📝", planned: "⏳"}
+const STATUSES = ["supported", "partial", "non_goal", "planned"]
 
 const SURFACE_IDS = ["ide", "tui"]
 
@@ -519,7 +513,7 @@ fn validate_cell(cell: any, context: string) -> list {
   }
   errors = errors + validate_no_deleted_node_tui_references(cell, context)
   const status = to_string(cell?.status ?? "")
-  if STATUSES[status] == nil {
+  if !STATUSES.contains(status) {
     return [context + ": invalid status \"" + status + "\""]
   }
   if status == "supported" {
@@ -1020,203 +1014,6 @@ pub fn validate_against_sources(fs: HarnessFs, spec: dict, overrides: dict = {})
   return errors
 }
 
-fn render_status_legend() -> list {
-  return [
-    "| Symbol | Meaning |",
-    "| --- | --- |",
-    "| ✅ | **supported** — the surface has a first-class affordance for this capability. |",
-    "| 🟡 | **partial** — work in progress; the cell links to an owner issue. |",
-    "| 📝 | **non_goal** — explicitly out of scope for this surface, with a written reason. |",
-    "| ⏳ | **planned** — accepted future work; the cell links to an owner issue. |",
-    "| Headless: ✅ | TUI headless mode has a supported envelope-backed path for this row. |",
-    "| Headless: ⏳ | TUI headless mode must declare the row but does not support it yet. |",
-    "| Headless: 📝 | The row is explicitly not a TUI headless goal. |",
-  ]
-}
-
-fn render_issue_link(cell: any) -> string {
-  const issue = to_string(cell?.tracking_issue ?? "")
-  const parts = split(issue, "#")
-  const issue_number = parts[1] ?? "?"
-  return "[#" + issue_number + "][issue-" + issue_number + "]"
-}
-
-fn render_cell_markdown(cell: any) -> string {
-  const status = to_string(cell?.status ?? "")
-  const symbol = to_string(STATUSES[status] ?? "")
-  if status == "supported" {
-    return symbol + " " + escape_markdown_cell(to_string(cell?.seam ?? ""))
-  }
-  if status == "partial" {
-    return symbol + " " + render_issue_link(cell) + " — "
-      + escape_markdown_cell(to_string(cell?.note ?? ""))
-  }
-  if status == "non_goal" {
-    return symbol + " " + escape_markdown_cell(to_string(cell?.reason ?? ""))
-  }
-  if status == "planned" {
-    return symbol + " " + render_issue_link(cell) + " — "
-      + escape_markdown_cell(to_string(cell?.note ?? ""))
-  }
-  return escape_markdown_cell(json_stringify(cell ?? {}))
-}
-
-fn render_tui_cell_markdown(cell: any) -> string {
-  const verdict = cell?.headless_supported
-  let headless = ""
-  if type_of(verdict) == "bool" && verdict {
-    headless = "Headless: ✅ supported"
-  } else if type_of(verdict) == "bool" && !verdict {
-    headless = "Headless: ⏳ not yet supported"
-  } else {
-    headless = "Headless: 📝 non-goal"
-    if to_string(cell?.headless_reason ?? "") != "" {
-      headless = headless + " — " + escape_markdown_cell(to_string(cell.headless_reason))
-    }
-  }
-  return render_cell_markdown(cell) + "; " + headless
-}
-
-fn slash_command_sort_key(row: any) -> string {
-  return to_string(row?.name ?? "")
-}
-
-fn render_slash_command_table(spec: dict) -> list {
-  const sorted = (spec?.slash_commands ?? []).sorted_by({ row -> slash_command_sort_key(row) })
-  let rows = ["| Command | Description | IDE | TUI |", "| --- | --- | --- | --- |"]
-  for row in sorted {
-    rows = rows
-      + [
-        "| `"
-          + to_string(row?.name ?? "")
-          + "` | "
-          + escape_markdown_cell(to_string(row?.description ?? ""))
-          + " | "
-          + render_cell_markdown(row?.ide)
-          + " | "
-          + render_tui_cell_markdown(row?.tui)
-          + " |",
-      ]
-  }
-  return rows
-}
-
-fn render_capability_table(spec: dict) -> list {
-  let rows = ["| Capability | IDE | TUI |", "| --- | --- | --- |"]
-  for row in spec?.capabilities ?? [] {
-    rows = rows
-      + [
-        "| "
-          + escape_markdown_cell(to_string(row?.title ?? ""))
-          + " | "
-          + render_cell_markdown(row?.ide)
-          + " | "
-          + render_tui_cell_markdown(row?.tui)
-          + " |",
-      ]
-  }
-  return rows
-}
-
-fn render_opencode_audit_table(spec: dict) -> list {
-  let surface_labels = {}
-  for surface in spec?.opencode_audit_surfaces ?? [] {
-    surface_labels[to_string(surface?.id ?? "")] = to_string(surface?.label ?? "")
-  }
-  let headers = ["Capability", "Category"]
-  for surface in OPENCODE_AUDIT_SURFACE_IDS {
-    headers = headers + [to_string(surface_labels[surface] ?? surface)]
-  }
-  let rows = [
-    "| " + join(headers, " | ") + " |",
-    "| " + join(headers.map({ _ -> "---" }), " | ") + " |",
-  ]
-  for row in spec?.opencode_audit_capabilities ?? [] {
-    let cells = [
-      escape_markdown_cell(to_string(row?.title ?? "")),
-      escape_markdown_cell(to_string(row?.category ?? "")),
-    ]
-    for surface in OPENCODE_AUDIT_SURFACE_IDS {
-      cells = cells + [render_cell_markdown(row[surface])]
-    }
-    rows = rows + ["| " + join(cells, " | ") + " |"]
-  }
-  return rows
-}
-
-fn owner_issue_sort_key(entry: any) -> string {
-  const ref = to_string(entry?.ref ?? "")
-  const number = to_int(split(ref, "#")[1]) ?? 0
-  let out = to_string(number)
-  while len(out) < 12 {
-    out = "0" + out
-  }
-  return out
-}
-
-fn render_owner_issue_list(spec: dict) -> list {
-  const issues = spec?.tracked_owner_issues ?? []
-  if len(issues) == 0 {
-    return ["_No tracked partial or planned cells. Every row is supported or non_goal._"]
-  }
-  let rows = []
-  for entry in issues.sorted_by({ item -> owner_issue_sort_key(item) }) {
-    const ref = to_string(entry?.ref ?? "")
-    const issue_number = split(ref, "#")[1] ?? "?"
-    rows = rows
-      + [
-        "- [#" + issue_number + "][issue-" + issue_number + "] — "
-          + to_string(entry?.description ?? ""),
-      ]
-  }
-  return rows
-}
-
-/** Render reference-style GitHub issue links used by generated markdown tables. */
-pub fn render_issue_links(spec: dict) -> list {
-  // The spec's own owner issue names the tracker repository every link points at.
-  const repository = split(to_string(spec?.owner_issue ?? ""), "#")[0] ?? ""
-  let numbers = {"505": true, "685": true}
-  for entry in spec?.tracked_owner_issues ?? [] {
-    const number = to_int(split(to_string(entry?.ref ?? ""), "#")[1]) ?? 0
-    if number > 0 {
-      numbers[to_string(number)] = true
-    }
-  }
-  let rows = []
-  for number in keys(numbers).sorted_by(
-    { value -> owner_issue_sort_key({ref: "x#" + to_string(value)}) },
-  ) {
-    rows = rows
-      + [
-        "[issue-" + to_string(number) + "]: https://github.com/" + repository + "/issues/"
-          + to_string(number),
-      ]
-  }
-  return rows
-}
-
-/** Build every generated markdown section consumed by the cross-surface doc. */
-pub fn build_sections(spec: dict) -> list {
-  return [
-    {marker: "status-legend", lines: render_status_legend()},
-    {marker: "slash-commands", lines: render_slash_command_table(spec)},
-    {marker: "capabilities", lines: render_capability_table(spec)},
-    {marker: "opencode-audit", lines: render_opencode_audit_table(spec)},
-    {marker: "owner-issues", lines: render_owner_issue_list(spec)},
-    {marker: "issue-links", lines: render_issue_links(spec)},
-  ]
-}
-
-fn has_arg(value: string) -> bool {
-  for arg in argv {
-    if arg == value {
-      return true
-    }
-  }
-  return false
-}
-
 fn main(harness: Harness) {
   const spec = load_spec(harness.fs)
   const seams = collect_seam_report(harness.fs, spec)
@@ -1239,25 +1036,5 @@ fn main(harness: Harness) {
       harness.stdio.println("  - " + entry)
     }
   }
-  const original = harness.fs.read_text(doc_path(harness.fs))
-  const rendered = apply_auto_sections(original, build_sections(spec))
-  if has_arg("--write") {
-    if rendered == original {
-      harness.stdio.println("cross-surface-feature-matrix.md is already up to date.")
-      return nil
-    }
-    harness.fs.write_text(doc_path(harness.fs), rendered)
-    harness.stdio.println("Wrote docs/cross-surface-feature-matrix.md.")
-    return nil
-  }
-  if rendered != original {
-    harness.stdio.eprintln(
-      "docs/cross-surface-feature-matrix.md is stale relative to spec/cross-surface-feature-matrix.json.",
-    )
-    harness.stdio.eprintln("Run `pnpm run docs:cross-surface-matrix` to regenerate.")
-    harness.runtime.exit(1)
-  }
-  harness.stdio.println(
-    "cross-surface-feature-matrix.md is in sync with the spec and source surfaces.",
-  )
+  harness.stdio.println("cross-surface-feature-matrix.json matches the source surfaces.")
 }

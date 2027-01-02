@@ -14,6 +14,7 @@ struct CodeEditorView: View {
     @ObservedObject var document: DocumentModel
     @ObservedObject var themeManager: ThemeManager
     let filePath: String
+    let pane: EditorPane
     /// Set for the pane that files open in.
     var selection: SelectedFile?
 
@@ -25,9 +26,6 @@ struct CodeEditorView: View {
     var isFocusedPane = true
     /// The user clicked into the text, which the pane around it can't see.
     var onFocus: (() -> Void)?
-
-    /// The pane this editor fills.
-    let pane: PaneID
 
     @Environment(\.codeDestination) var codeDestination
     @ObservedObject var lspManager = LSPManager.shared
@@ -46,7 +44,7 @@ struct CodeEditorView: View {
     @State var showMinimap = EditorFeatureSettings.shared.isEnabled(.minimap)
     @State var showReferencesPanel = false
     @State var referencesResults: [LSPLocation] = []
-    @StateObject var foldingState = CodeFoldingState()
+    @StateObject var foldingState: CodeFoldingState
     @ObservedObject var blameService = GitBlameService.shared
     @ObservedObject var debugManager = DebugManager.shared
     @State var showBlame = false
@@ -215,7 +213,7 @@ struct CodeEditorView: View {
                                     instruction: $inlineEdit.instruction,
                                     selectedCode: inlineEdit.selectedCode,
                                     selectionRange: inlineEdit.selectionRange ?? NSRange(location: 0, length: 0),
-                                    onSubmit: { inlineEdits.request($0, in: pane, of: document) }
+                                    onSubmit: { inlineEdits.request($0, in: pane.id, of: document) }
                                 )
                                 Spacer()
                             }
@@ -224,21 +222,21 @@ struct CodeEditorView: View {
                         }
 
                         // Inline edit result diff preview
-                        if case .ready(let result) = inlineEdits.state(in: pane, of: document) {
+                        if case .ready(let result) = inlineEdits.state(in: pane.id, of: document) {
                             VStack {
                                 Spacer()
                                 InlineEditResultView(
                                     original: result.originalCode,
                                     edited: result.editedCode,
-                                    onAccept: { inlineEdits.accept(result, in: pane, of: document) },
-                                    onReject: { inlineEdits.discard(in: pane, of: document) }
+                                    onAccept: { inlineEdits.accept(result, in: pane.id, of: document) },
+                                    onReject: { inlineEdits.discard(in: pane.id, of: document) }
                                 )
                             }
                             .padding(20)
                         }
 
                         // Processing indicator
-                        if inlineEdits.state(in: pane, of: document) == .writing {
+                        if inlineEdits.state(in: pane.id, of: document) == .writing {
                             VStack {
                                 Spacer()
                                 HStack(spacing: 8) {

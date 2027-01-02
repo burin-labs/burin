@@ -111,14 +111,14 @@
       "iteration": "Stopped after {steps} steps. Say continue to give it more.",
       "spend": "Stopped at the {limit} session limit ({spent} spent). Raise the limit to continue.",
       "spend_no_limit": "Stopped at the session spend limit ({spent} spent). Raise the limit to continue.",
-      "tokens": "Stopped at the {limit}-token session limit.",
-      "tokens_no_limit": "Stopped at the session token limit.",
+      "tokens": "Stopped at the {limit}-token limit for one message.",
+      "tokens_no_limit": "Stopped at the token limit for one message.",
       "time": "Stopped after {minutes} minutes.",
       "time_one_minute": "Stopped after 1 minute.",
-      "time_no_limit": "Stopped at the session time limit.",
+      "time_no_limit": "Stopped at the time limit for one message.",
       "unpriced_call": "Stopped because this model has no known price, so the spend limit cannot be checked.",
-      "verify_failed": "Stopped at a session limit with the last check still failing.",
-      "unknown": "Stopped at a session limit."
+      "verify_failed": "Stopped at a limit with the last check still failing.",
+      "unknown": "Stopped at a limit."
     },
     "examples": [
       {
@@ -128,7 +128,7 @@
       },
       {
         "kind": "max_iterations",
-        "sentence": "Stopped at a session limit."
+        "sentence": "Stopped at a limit."
       },
       {
         "kind": "total_cost",
@@ -149,16 +149,16 @@
       },
       {
         "kind": "total_budget_usd",
-        "sentence": "Stopped at a session limit."
+        "sentence": "Stopped at a limit."
       },
       {
         "kind": "llm_tokens",
         "limitValue": 2000000,
-        "sentence": "Stopped at the 2,000,000-token session limit."
+        "sentence": "Stopped at the 2,000,000-token limit for one message."
       },
       {
         "kind": "token_budget",
-        "sentence": "Stopped at the session token limit."
+        "sentence": "Stopped at the token limit for one message."
       },
       {
         "kind": "wall_clock",
@@ -172,7 +172,7 @@
       },
       {
         "kind": "deadline",
-        "sentence": "Stopped at the session time limit."
+        "sentence": "Stopped at the time limit for one message."
       },
       {
         "kind": "unpriced_call",
@@ -180,11 +180,11 @@
       },
       {
         "kind": "reserved_terminal_verify_failed",
-        "sentence": "Stopped at a session limit with the last check still failing."
+        "sentence": "Stopped at a limit with the last check still failing."
       },
       {
         "kind": "something_new",
-        "sentence": "Stopped at a session limit."
+        "sentence": "Stopped at a limit."
       }
     ]
   },

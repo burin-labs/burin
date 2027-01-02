@@ -113,6 +113,7 @@ extension NativeCodeEditorView {
         /// is still composing are not the document's yet, and what an agent
         /// changed meanwhile is not this editor's.
         var documentText = ""
+        var pane: EditorPane?
         weak var document: DocumentModel? {
             didSet {
                 guard document !== oldValue else { return }
