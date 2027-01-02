@@ -40,7 +40,7 @@ import { planned_change_arguments, tool_plans_its_files } from "./checked-change
 import { with_edit_target_mistake_counter } from "./edit-target-mistake-counter"
 import { with_missing_dep_diagnostic } from "./missing-dep-diagnostic"
 import { with_no_change_instruction } from "./no-change-guard"
-import { checked_path_arguments } from "./path-arguments"
+import { checked_path_arguments, closed_place_refusal } from "./path-arguments"
 import { outline_contains_symbol } from "./result-format"
 import { argv_command_from_value, shell_command_from_value } from "./run-command-normalize"
 import { annotate_run_outcome } from "./run-outcome-middleware"
@@ -1094,7 +1094,9 @@ fn checked_burin_tool_call(harness: Harness, call: dict) -> CheckedToolCall {
   if next_args == args {
     return {call: call, refusal: ""}
   }
-  return {call: call + {tool_args: next_args, arguments: next_args}, refusal: ""}
+  // A change that works out its own files names them only now.
+  const refusal = closed_place_refusal(harness, tool_name, next_args?.affected_paths ?? [])
+  return {call: call + {tool_args: next_args, arguments: next_args}, refusal: refusal}
 }
 
 fn refused_path_result(call: dict, message: string) -> dict {

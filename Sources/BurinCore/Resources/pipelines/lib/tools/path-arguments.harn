@@ -10,6 +10,7 @@ import {
   UNCHECKED,
   holds_kept_copies,
   kept_copy_path,
+  own_folder_refusal,
   path_rule_action,
   stored_path,
   written_path,
@@ -122,6 +123,17 @@ fn link_refusal(harness: Harness, tool_name: string, args: dict) -> string {
   return ""
 }
 
+/** Why no call of this tool may use one of `paths`, whatever the rules say, or "". */
+pub fn closed_place_refusal(harness: Harness, tool_name: string, paths: list<string>) -> string {
+  const level = tool_annotations_registry()[tool_name]?.side_effect_level ?? "workspace_write"
+  const own = own_folder_refusal(harness, paths, level != "workspace_write")
+  if own != "" {
+    return own
+  }
+  const copy = kept_copy_path(harness, paths)
+  return copy == nil ? "" : "`${copy}` is where Burin keeps its own copies of files and results. Open the file itself instead."
+}
+
 /** The arguments of one call as the path rules and its handler both read them. */
 pub fn checked_path_arguments(harness: Harness, tool_name: string, args: dict) -> PathArguments {
   const declared = declared_path_arguments(tool_name, args)
@@ -129,13 +141,9 @@ pub fn checked_path_arguments(harness: Harness, tool_name: string, args: dict) -
     return declared
   }
   const paths = named_paths(tool_name, declared.args)
-  const copy = kept_copy_path(harness, paths)
-  if copy != nil {
-    return {
-      args: declared.args,
-      refusal:
-        "`${copy}` is where Burin keeps its own copies of files and results. Open the file itself instead.",
-    }
+  const closed = closed_place_refusal(harness, tool_name, paths)
+  if closed != "" {
+    return {args: declared.args, refusal: closed}
   }
   if tool_annotations_registry()[tool_name]?.kind == "delete" {
     for path in paths {
