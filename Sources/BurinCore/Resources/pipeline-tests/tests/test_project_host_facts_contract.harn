@@ -1,5 +1,4 @@
 import { with_capability_fixtures, with_temp_dir } from "std/testing"
-import { directory_entry_names } from "../../pipelines/lib/context/primitives/path-evidence-core"
 import { ProjectFileIndexEntry, host_project_file_index } from "../../pipelines/lib/host/context"
 import {
   WorkspaceDirectoryEntry,
@@ -83,10 +82,6 @@ pipeline test_workspace_entries_are_typed_facts_across_cache_reads(harness: Harn
           }
           assert(found_directory, "workspace list must surface a typed directory entry")
           assert(found_file, "workspace list must surface a typed file entry")
-          const names = directory_entry_names(harness, root)
-          assert(names.contains("Sources"), "context names keep normalized directory facts")
-          assert(names.contains("README.md"), "context names keep normalized file facts")
-          assert_eq(names.count, first.count, "context names trust the owning list contract")
           const cached: list<WorkspaceDirectoryEntry> = host_list_entries(harness, root)
           assert_eq(cached.count, first.count, "cache replays the same typed workspace facts")
           return nil

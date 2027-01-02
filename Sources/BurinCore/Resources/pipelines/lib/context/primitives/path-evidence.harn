@@ -1,8 +1,0 @@
-/**
- * lib/context/primitives/path-evidence.harn
- *
- * Public facade for typed evidence helpers. Keep callers importing this
- * module while the implementation lives in focused shards.
- */
-pub import "path-evidence-core"
-pub import "verification-command"
