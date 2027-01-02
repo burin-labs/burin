@@ -171,7 +171,7 @@ public struct ProjectSessionClient: Sendable {
         var request = URLRequest(url: endpoint(path))
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue(HarnAgentsProtocol.version,forHTTPHeaderField: "Harn-Agents-Protocol-Version")
+        request.setValue(HarnAgentsProtocol.version, forHTTPHeaderField: "Harn-Agents-Protocol-Version")
         if let key = apiKey {
             request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         }
