@@ -38,7 +38,9 @@ extension ConversationManager {
     /// a command, as when a plan change request begins with one.
     /// `displayText` is the short action label the bubble shows when the host,
     /// not the person, composed `text`; the model still receives `text`.
-    func sendMessage(_ text: String, literal: Bool = false, displayText: String? = nil) {
+    /// `typed` is what the message box held, which gets it back if the message
+    /// joins a running reply that ends before the agent reads it.
+    func sendMessage(_ text: String, literal: Bool = false, displayText: String? = nil, typed: TypedMessage? = nil) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
 
         // One-shot debug-launch interceptor (set by DebugTaskPromptSheet
@@ -69,7 +71,7 @@ extension ConversationManager {
             if handleBuiltInSlashCommand(trimmed) { return }
 
             // Handle custom slash commands
-            if handleCustomSlashCommand(trimmed) { return }
+            if handleCustomSlashCommand(trimmed, typed: typed) { return }
         }
 
         if let pending = pendingPlannerQuestion {
@@ -81,7 +83,7 @@ extension ConversationManager {
         // `session/prompt` steer joins the turn at its next safe point, as in
         // the TUI. Hard-cancel stays on the explicit Cancel button.
         if isProcessing, runtimeState.activeExecutionState == .local {
-            sendMidTurnSteering(trimmed, displayText: displayText)
+            sendMidTurnSteering(trimmed, displayText: displayText, typed: typed)
             return
         }
 
@@ -109,7 +111,8 @@ extension ConversationManager {
         entryID: UUID = UUID(),
         content: UserTurnContent? = nil,
         objective: String? = nil,
-        displayText: String? = nil
+        displayText: String? = nil,
+        typed: TypedMessage? = nil
     ) {
         var userEntry = ChatEntry(id: entryID, kind: .userMessage, text: text)
         userEntry.origin = .ideUser
@@ -137,6 +140,7 @@ extension ConversationManager {
             payload: content.map { .blocks($0.blocks) } ?? .text(text),
             objective: objective,
             interrupt: delivery == .now,
+            typed: typed,
             bridge: bridge
         )
     }
@@ -148,6 +152,7 @@ extension ConversationManager {
         payload: SteeringPayload,
         objective: String?,
         interrupt: Bool,
+        typed: TypedMessage?,
         bridge: HarnVMBridge
     ) {
         let ownerGeneration = executionGeneration
@@ -171,20 +176,27 @@ extension ConversationManager {
                 outcome = .unavailable
             }
             await MainActor.run {
-                guard let self, self.executionGeneration == ownerGeneration else { return }
-                self.settleSteering(entryId: entryId, outcome: outcome, bridge: bridge)
+                guard let self else { return }
+                let stopped = self.executionGeneration != ownerGeneration
+                self.settleSteering(entryId: entryId, typed: typed, outcome: outcome, stopped: stopped, bridge: bridge)
             }
         }
     }
 
-    private func settleSteering(entryId: UUID, outcome: PromptDeliveryOutcome, bridge: HarnVMBridge) {
+    private func settleSteering(
+        entryId: UUID, typed: TypedMessage?, outcome: PromptDeliveryOutcome, stopped: Bool, bridge: HarnVMBridge
+    ) {
         let state = tree.nodes[entryId]?.entry.injectState
+        let replacement = runtimeState.pendingSteeringReplacements.removeValue(forKey: entryId)
+        let replacementDraft = replacement.map { TypedMessage(text: $0) }
+        var unread: TypedMessage?
         switch outcome {
         case .inserted:
-            runtimeState.pendingSteeringReplacements.removeValue(forKey: entryId)
             updateInjectState(entryId: entryId, state: .delivered)
-        case .withdrawn:
-            if state == .replacing, let replacement = runtimeState.pendingSteeringReplacements.removeValue(forKey: entryId) {
+            // The agent has the first wording and never gets the new one.
+            if stopped { unread = replacementDraft }
+        case .withdrawn where !stopped && state == .replacing:
+            if let replacement {
                 let replacementContent = tree.nodes[entryId]?.entry.userTurnContent?
                     .replacingPrompt(replacement)
                 tree.updateEntry(id: entryId) { entry in
@@ -195,16 +207,45 @@ extension ConversationManager {
                 let payload = replacementContent.map { SteeringPayload.blocks($0.blocks) }
                     ?? .text(replacement)
                 deliverSteering(entryId: entryId, payload: payload, objective: nil,
-                                interrupt: false, bridge: bridge)
-                return
+                                interrupt: false, typed: replacementDraft, bridge: bridge)
             }
-            updateInjectState(entryId: entryId, state: .revoked)
-            completeCanonicalAcceptance(messageID: entryId, accepted: false)
-        case .unavailable:
-            runtimeState.pendingSteeringReplacements.removeValue(forKey: entryId)
+            return
+        case .unavailable where !stopped:
             updateInjectState(entryId: entryId, state: .failed)
             completeCanonicalAcceptance(messageID: entryId, accepted: false)
+        case .withdrawn, .unavailable:
+            completeCanonicalAcceptance(messageID: entryId, accepted: false)
+            // The person withdrew it, or another chat is shown now.
+            if state != nil, state != .revoking { unread = replacementDraft ?? typed }
+            if state == .revoking || unread != nil {
+                removeUnreadMessage(entryId)
+            } else {
+                updateInjectState(entryId: entryId, state: .failed)
+            }
         }
+        handBack(unread, entryId: entryId)
+    }
+
+    /// Takes a message the agent never read out of the chat, with the line that
+    /// says it was sent.
+    private func removeUnreadMessage(_ entryId: UUID) {
+        let notice = tree.nodes[entryId]?.children.first { tree.nodes[$0]?.entry.text == Self.steeringSentNotice }
+        if let notice { tree.remove(id: notice) }
+        tree.remove(id: entryId)
+    }
+
+    /// Returns what the person typed to the message box. The messages of one
+    /// stop return together, so they keep their order however Harn answers.
+    private func handBack(_ message: TypedMessage?, entryId: UUID) {
+        guard let index = runtimeState.stoppedMessages.firstIndex(where: { $0.entryId == entryId }) else {
+            if let message { returnedMessages.append(message) }
+            return
+        }
+        runtimeState.stoppedMessages[index].typed = message
+        runtimeState.stoppedMessages[index].isSettled = true
+        guard runtimeState.stoppedMessages.allSatisfy(\.isSettled) else { return }
+        returnedMessages += runtimeState.stoppedMessages.compactMap(\.typed)
+        runtimeState.stoppedMessages = []
     }
 
     /// Update a pending bubble's delivery state. No-op when the entry can no
@@ -275,9 +316,11 @@ extension ConversationManager {
         return true
     }
 
+    private static let steeringSentNotice = "Sent to the running agent — it will see this at the next step."
+
     private func appendMidTurnSteeringNotice(delivered: Bool) {
         let notice = delivered
-            ? "Sent to the running agent — it will see this at the next step."
+            ? Self.steeringSentNotice
             : "Added to the transcript, but the running agent is not ready for steering yet."
         var noticeEntry = ChatEntry(kind: .assistantText, text: notice)
         noticeEntry.origin = .system
@@ -298,6 +341,8 @@ extension ConversationManager {
         runtimeState.activePresentationDelegate = nil
         pauseMonitorDelivery()
         deferredProjectPromptID = nil
+        let listed = Set(runtimeState.stoppedMessages.map(\.entryId))
+        runtimeState.stoppedMessages += pendingSteeringEntries.filter { !listed.contains($0.id) }.map { StoppedMessage(entryId: $0.id) }
         // No transcript line: the reply ends where it stopped and the idle
         // composer says the turn is over.
         executionGeneration = UUID()
