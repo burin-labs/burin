@@ -128,7 +128,7 @@ extension HarnHostServer {
         let store = context.directoryMetadata ?? DirectoryMetadataStore()
         let metadataManager = MetadataManager(projectRoot: environment.projectRoot)
         metadataManager.metadataStore = store
-        let payload = ProjectRPC.metadataInspectPayload(
+        let payload = Self.metadataInspectPayload(
             dir: dir,
             namespace: namespace,
             key: key,
@@ -139,6 +139,63 @@ extension HarnHostServer {
         }
         return .object(payload)
     }
+
+    private static func metadataInspectPayload(
+        dir: String,
+        namespace: String,
+        key: String?,
+        metadataManager: MetadataManager
+    ) -> [String: ACPValue] {
+        let resolved = metadataManager.metadataStore.resolve(directory: dir)
+        let originDir = metadataManager.metadataStore.originDirectory(
+            for: dir,
+            namespace: namespace,
+            key: key
+        )
+        let inspectionDir = originDir ?? dir
+        let missingStructureHash = resolved.structureHash == nil
+        let missingContentHash = resolved.contentHash == nil
+        let changeTier: MetadataChangeTier
+        if !missingStructureHash && !missingContentHash {
+            changeTier = metadataManager.classifyChange(directory: inspectionDir)
+        } else {
+            changeTier = .none
+        }
+
+        var payload: [String: ACPValue] = [
+            "dir": .string(dir),
+            "namespace": .string(namespace),
+            "origin_dir": originDir.map(ACPValue.string) ?? .null,
+            "inspected_dir": .string(inspectionDir),
+            "missing_structure_hash": .bool(missingStructureHash),
+            "missing_content_hash": .bool(missingContentHash),
+            "stale_tier1": .bool(changeTier == .structure || changeTier == .content),
+            "stale_tier2": .bool(changeTier == .content),
+            "has_enriched_at": .bool(resolved.enrichedAt != nil),
+            "enriched_at_ms": resolved.enrichedAt.map {
+                .double($0.timeIntervalSince1970 * 1000)
+            } ?? .null,
+            "structure_hash": resolved.structureHash.map(ACPValue.string) ?? .null,
+            "content_hash": resolved.contentHash.map(ACPValue.string) ?? .null
+        ]
+
+        if !namespace.isEmpty {
+            let resolvedFields = resolved.namespace(namespace) ?? [:]
+            payload["resolved"] = .object(resolvedFields.mapValues(\.asACPValue))
+            if let originDir,
+               let originFields = metadataManager.metadataStore.entries[originDir]?.namespace(namespace) {
+                payload["origin"] = .object(originFields.mapValues(\.asACPValue))
+            } else {
+                payload["origin"] = .null
+            }
+        } else {
+            payload["resolved"] = .object(resolved.namespaces.mapValues { .object($0.mapValues(\.asACPValue)) })
+            payload["origin"] = .null
+        }
+
+        return payload
+    }
+
     func handleSessionChangedPaths() -> ACPValue {
         guard let toolExec = environment.toolExecutor else {
             return .array([])
