@@ -820,10 +820,10 @@ mod control_socket {
         write_provider_catalog_with_tool_support, HeadlessProcessLane,
     };
     use super::{
-        assert_fixture_write, assert_redirect_replaced_goal, assert_verifier_passed,
-        create_file_row, done_row, llm_mock_auxiliary_absorber, verify_row, write_control_verifier,
-        write_mock, AGENT_TEST_INACTIVITY_TIMEOUT_SECONDS, AGENT_TEST_TIMEOUT_SECONDS, STEER_TEXT,
-        VERIFY_COMMAND,
+        assert_fixture_write, assert_redirect_replaced_goal, assert_stop_reason,
+        assert_verifier_passed, create_file_row, done_row, llm_mock_auxiliary_absorber, verify_row,
+        write_control_verifier, write_mock, AGENT_TEST_INACTIVITY_TIMEOUT_SECONDS,
+        AGENT_TEST_TIMEOUT_SECONDS, STEER_TEXT, VERIFY_COMMAND,
     };
     use burin_tui_headless::control_socket::MAX_SOCKET_PATH_BYTES;
     use serde_json::{json, Value};
