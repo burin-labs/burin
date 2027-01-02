@@ -642,7 +642,17 @@ final class IDEAgentDelegate: AgentDelegate {
     func agentDidMeasureInferenceSpeed(_ speed: HarnACPInferenceSpeedUpdateMetaHarn) {
         enqueueUpdate { [weak self] in
             guard let manager = self?.manager, speed.isFinal || manager.isProcessing else { return }
+            let previous = manager.runtimeState.inferenceSpeed
             manager.runtimeState.inferenceSpeed = speed
+            let newCall = previous?.callId != speed.callId || previous?.isFinal == true
+            guard !speed.isFinal, speed.replayed != true, speed.phase == "responding",
+                  speed.outputTokens > 0, newCall || speed.outputTokens > (previous?.outputTokens ?? 0),
+                  var progress = manager.agentProgress else { return }
+            progress.lastActivityAt = Date()
+            if progress.description == HarnHostServer.turnRunningDescription {
+                progress.description = "Writing an answer..."
+            }
+            manager.agentProgress = progress
         }
     }
 

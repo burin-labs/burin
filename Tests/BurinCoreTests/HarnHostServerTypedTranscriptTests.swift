@@ -133,6 +133,22 @@ final class HarnHostServerTypedTranscriptTests: XCTestCase {
         try XCTUnwrap(TypedSessionUpdateTests.fixtures.first { $0.kind == kind }?.update)
     }
 
+    func testTurnPhasesReportProgressWithoutPublishingTheCandidate() {
+        let (server, delegate) = makeServer()
+        for phase in ["generating", "verifying", "generating"] {
+            var event: [String: ACPValue] = [
+                "kind": .string("turn_phase_changed"),
+                "sessionId": .string("s"),
+                "phase": .string(phase)
+            ]
+            if phase == "verifying" { event["candidate_reply"] = .string("unverified draft") }
+            server.handleNotification(method: "_harn/agentEvent", params: .object(event))
+        }
+        XCTAssertEqual(delegate.progressDescriptions, [
+            HarnHostServer.turnRunningDescription, "Checking the answer...", HarnHostServer.turnRunningDescription
+        ])
+    }
+
     func testCompletedModulePreparationHandsTheStatusBackToTheTurn() throws {
         let (server, delegate) = makeServer()
         for (message, state) in [("Preparing modules", "started"), ("Modules prepared", "completed")] {
