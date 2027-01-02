@@ -52,8 +52,9 @@ enum SessionTitleService {
             self.model = model
         }
 
-        init?(_ model: LLMModel) {
-            self.init(provider: model.provider.harnName, model: model.id)
+        /// The model a turn ran on, as the session registry recorded it.
+        init?(_ entry: HarnSessionEntry?) {
+            self.init(provider: entry?.provider ?? "", model: entry?.model ?? "")
         }
 
         func add(to input: inout [String: HarnValue]) {
@@ -107,6 +108,7 @@ enum SessionTitleService {
             pipeline: "oneshot/title-gen",
             projectRoot: request.projectRoot,
             input: input,
+            route: request.sessionRoute,
             timeout: timeout
         )
         switch result {

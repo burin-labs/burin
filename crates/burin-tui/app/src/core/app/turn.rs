@@ -409,6 +409,7 @@ impl App {
         // Drop any prior turn's captured `runtime.set_result` so a Response-only
         // reply fallback never surfaces a stale message on the next turn.
         self.turn_final_reply = None;
+        self.turn_route = self.host_session_controls.selected_model().route();
         // A new turn starts a fresh review window (mirrors the TS `clearTurn`).
         self.overlay_data.review.clear_turn();
         self.runtime.mark_running(None);

@@ -14,6 +14,7 @@ private final class RecordingSummarizer {
         let sessionTitle: String
         let detail: String
         let model: String
+        let sessionRoute: SessionTitleService.SessionRoute?
     }
 
     private(set) var calls: [Call] = []
@@ -28,9 +29,12 @@ private final class RecordingSummarizer {
         projectRoot: String,
         sessionTitle: String,
         detail: String,
-        model: String
+        model: String,
+        sessionRoute: SessionTitleService.SessionRoute?
     ) async -> NotificationSummaryOutcome? {
-        calls.append(Call(event: event, sessionTitle: sessionTitle, detail: detail, model: model))
+        calls.append(Call(
+            event: event, sessionTitle: sessionTitle, detail: detail, model: model, sessionRoute: sessionRoute
+        ))
         return stubbed
     }
 }
@@ -352,8 +356,7 @@ final class NotificationManagerTests: XCTestCase {
             projectRoot: "",
             sessionTitle: "session",
             detail: "did some work",
-            model: "auto",
-            sessionRoute: nil
+            model: "auto"
         )
         XCTAssertNil(headline)
     }
@@ -420,6 +423,33 @@ final class NotificationManagerTests: XCTestCase {
         // The actual question — not the toast label — is what reaches the summary.
         XCTAssertEqual(recorder.calls.first?.detail, "Should I refactor the parser or leave it?")
         XCTAssertEqual(deliverer.deliveries.first?.body, "Answer the scope question")
+    }
+
+    func testTheFinishedTurnsModelWritesItsSummaryAfterThePickerMoves() async {
+        writeSettings {
+            $0.enabled = true
+            $0.onlyWhenUnfocused = false
+            $0.summary.enabled = true
+        }
+        let registry = ModelRegistry.shared
+        await NotebookProbe.preserveModelSelection(in: self)
+        XCTAssertTrue(registry.selectProvider(.openai))
+        await registry.waitForSelection()
+        XCTAssertEqual(registry.selectedModel.provider, .openai)
+        let recorder = RecordingSummarizer(stubbed: nil)
+
+        BackgroundCompletionNotifier.shared.deliver(
+            for: HarnSessionEntry(
+                kind: .agentLoop, label: "chat", projectRoot: "/tmp/proj", task: "Explain the parser",
+                model: "chat-model", provider: "mlx", state: .finished
+            ),
+            through: makeManager(summarizer: recorder)
+        )
+        await drainDeliveries()
+
+        XCTAssertEqual(
+            recorder.calls.map(\.sessionRoute), [SessionTitleService.SessionRoute(provider: "mlx", model: "chat-model")]
+        )
     }
 
     func testNeedsInputIsAttentionEvenWithoutSummary() {

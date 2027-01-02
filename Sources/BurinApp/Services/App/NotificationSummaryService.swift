@@ -52,7 +52,7 @@ enum NotificationSummaryService {
         sessionTitle: String,
         detail: String,
         model: String,
-        sessionRoute: SessionTitleService.SessionRoute?,
+        sessionRoute: SessionTitleService.SessionRoute? = nil,
         timeout: TimeInterval = 20
     ) async -> NotificationSummaryOutcome? {
         guard !projectRoot.isEmpty else { return nil }
@@ -74,6 +74,7 @@ enum NotificationSummaryService {
             pipeline: "oneshot/notification-summary",
             projectRoot: projectRoot,
             input: input,
+            route: sessionRoute,
             timeout: timeout
         )
         switch result {

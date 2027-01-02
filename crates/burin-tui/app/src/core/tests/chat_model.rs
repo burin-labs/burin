@@ -4,16 +4,18 @@
 
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 use burin_tui_engine::{ChannelTransport, EngineConfig, ModelChildCapability};
-use burin_tui_util::notification_config::NotificationEvent;
+use burin_tui_util::notification_config::{NotificationChannels, NotificationEvent};
 use burin_tui_util::notification_delivery::resolve_summary_message;
 use burin_tui_util::session_title::generate_title;
 use burin_tui_util::session_title_config::SessionTitleConfig;
 use burin_tui_util::test_env::EnvGuard;
 use serde_json::{json, Value};
 
-harn_hostlib::process_guardian_test_fixture!();
+use super::{apply_render_event, chunk, App};
+use crate::core::events::{finish_turn, TurnOutcome};
 
 const CHAT: (&str, &str) = ("mlx", "chat-model");
 const CLOUD: (&str, &str) = ("openai", "gpt-4o-mini");
@@ -27,7 +29,7 @@ struct Server {
 }
 
 impl Server {
-    /// Answers with a name first and a summary second.
+    /// Answers with a name and a summary in turn.
     fn start(root: &Path, label: &str, model: &str) -> Self {
         let answer = |content: Value| {
             json!({"model": model, "response": {
@@ -38,10 +40,9 @@ impl Server {
             }})
         };
         let plan = root.join(format!("{label}-plan.json"));
-        let answers = json!([
-            answer(json!({"title": NAME})),
-            answer(json!({"headline": HEADLINE, "urgency": "normal"})),
-        ]);
+        let name = answer(json!({"title": NAME}));
+        let headline = answer(json!({"headline": HEADLINE, "urgency": "normal"}));
+        let answers = json!([name, headline, name, headline]);
         std::fs::write(&plan, answers.to_string()).unwrap();
         let receipt = root.join(format!("{label}-requests.json"));
         let mut child = Command::new(if cfg!(windows) { "python" } else { "python3" })
@@ -195,9 +196,42 @@ fn names_and_summaries_ask_only_the_chats_own_model() {
     assert_eq!(name_of_chat.as_deref(), Some(NAME));
     assert_eq!(headline.as_deref(), Some(HEADLINE));
 
+    // Two turns of the app run on the local server, and each time the picker
+    // moves to the cloud provider before the turn ends. The first turn names the
+    // chat, the second has its summary written.
+    let mut app = App::new_with_project_root(root);
+    app.session_id = Some("s1".into());
+    app.settings_config_path = Some(home.path().join("config.json"));
+    app.model_children = Some(children.clone());
+    app.notification_config.only_when_unfocused = false;
+    app.notification_config.summary.enabled = true;
+    app.notification_config.channels = NotificationChannels {
+        desktop: false,
+        sound: false,
+        bell: false,
+    };
+    let (transport, _requests) = ChannelTransport::for_test();
+    for (notify, expected) in [(false, (3, 0)), (true, (4, 0))] {
+        let before = asked();
+        app.notification_config.enabled = notify;
+        let controls = app.host_session_controls.clone();
+        controls.set_selected_model(CHAT.0, CHAT.1, 128_000, None);
+        app.submit_text(&transport, "Explain how the parser works")
+            .unwrap();
+        assert!(app.is_turn_active());
+        apply_render_event(&mut app, &chunk("The parser reads tokens."));
+        controls.set_selected_model(CLOUD.0, CLOUD.1, 128_000, None);
+        finish_turn(&mut app, TurnOutcome::Completed);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while asked() == before && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(asked(), expected, "notify: {notify}");
+    }
+
     // A chat on the cloud provider does reach it, so its silence above means something.
     name(root, Some(CLOUD), &children);
-    assert_eq!(chat.requests(), 2);
+    assert_eq!(chat.requests(), 4);
     assert!(
         cloud.requests() > 0,
         "the cloud stand-in was never reachable"

@@ -137,6 +137,9 @@ pub struct App {
     /// silently dropped (burin#3762). Mirrors the headless driver's
     /// `responder.take_result()`. Reset at each fresh turn start.
     pub turn_final_reply: Option<Value>,
+    /// Provider and model the running or last turn started with. A model picked
+    /// since then does not write that turn's name or notification summary.
+    pub(crate) turn_route: Option<(String, String)>,
     pub composer: Composer,
     /// Project-local prompt input history (#4051): submitted prompts, oldest
     /// first / newest last. Seeded at startup, appended on submit, and read by
@@ -810,6 +813,7 @@ impl App {
             lane,
             turn_acc: TurnAccumulator::default(),
             turn_final_reply: None,
+            turn_route: None,
             composer: Composer::new(),
             input_history,
             history_recall_cursor: None,

@@ -52,7 +52,7 @@ pub(super) fn name_session_once(app: &mut App) {
         return;
     };
     let recon = session_recon_summary(app);
-    let session_route = app.host_session_controls.selected_model().route();
+    let session_route = app.turn_route.clone();
     let project_root = app.project_root.clone();
     let _ = std::thread::Builder::new()
         .name("burin-session-name".to_string())

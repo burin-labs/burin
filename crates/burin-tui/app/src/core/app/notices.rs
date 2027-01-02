@@ -386,7 +386,7 @@ impl App {
         let summary_project = project.clone();
         let summary_title = session_title.clone();
         let model_children = self.model_children.clone();
-        let session_route = self.host_session_controls.selected_model().route();
+        let session_route = self.turn_route.clone();
         let spawn = std::thread::Builder::new()
             .name("burin-notify-summary".to_string())
             .spawn(move || {
