@@ -305,6 +305,13 @@ fn the_question_before_a_connected_call_shows_its_choices_and_obeys_the_answer()
             "tool_calls": [{"name": "notes__post_note", "arguments": {"text": "made up"}}]
         }),
         say("finish", "*", "Finished."),
+        // The level a new session starts at has a reviewer model as well.
+        json!({
+            "id": "review", "scope": "agent.approval_review", "consume": "sticky", "match": "*",
+            "text": json!({
+                "risk": "low", "authorization": "high", "rationale": "fixture"
+            }).to_string()
+        }),
     ];
     for (choice, connected_calls) in [('1', 1), ('2', 0)] {
         let keys = vec![KeyCode::Char(choice), KeyCode::Enter];
