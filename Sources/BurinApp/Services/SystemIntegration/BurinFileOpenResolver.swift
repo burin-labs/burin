@@ -3,10 +3,16 @@
 //  BurinApp
 //
 
+import BurinCore
 import Foundation
 
 enum BurinFileOpenResolver {
-    static func action(for url: URL, fileManager: FileManager = .default) -> SystemIntegrationAction? {
+    static func action(
+        for url: URL,
+        fileManager: FileManager = .default,
+        home: String = BurinPlatformPaths.homeDirectory,
+        burinHome: String = BurinPlatformPaths.burinDirectory
+    ) -> SystemIntegrationAction? {
         guard url.isFileURL else { return nil }
 
         let standardizedPath = (url.path as NSString).standardizingPath
@@ -19,30 +25,32 @@ enum BurinFileOpenResolver {
             return .openProject(path: standardizedPath)
         }
 
-        let projectPath = projectRoot(containingFile: URL(fileURLWithPath: standardizedPath), fileManager: fileManager)
-            ?? (standardizedPath as NSString).deletingLastPathComponent
+        let boundaries = BurinPlatformPaths.projectSearchBoundaries(home: home, burinHome: burinHome)
+        let folder = (standardizedPath as NSString).deletingLastPathComponent
+        // Without a project around it, the file's own folder is the project, or
+        // none where the search ends.
+        let isTooWide = boundaries.map(canonicalPath).contains(canonicalPath(folder))
+            || URL(fileURLWithPath: canonicalPath(home)).pathComponents
+                .starts(with: URL(fileURLWithPath: canonicalPath(folder)).pathComponents)
+        let projectPath = projectRoot(
+            containingFile: URL(fileURLWithPath: standardizedPath), fileManager: fileManager, boundaries: boundaries
+        ) ?? (isTooWide ? nil : folder)
         return .openFile(path: standardizedPath, projectPath: projectPath)
     }
 
     static func projectRoot(
         containingFile fileURL: URL,
         fileManager: FileManager = .default,
-        boundaryDirectory: URL? = nil
+        boundaries: [String] = BurinPlatformPaths.projectSearchBoundaries()
     ) -> String? {
         let standardizedPath = (fileURL.path as NSString).standardizingPath
         let startDirectoryPath = fileURL.hasDirectoryPath
             ? standardizedPath
             : (standardizedPath as NSString).deletingLastPathComponent
-        // The OS temporary directory is Burin's own IPC/scratch home: host
-        // capability calls stage `<root>/.burin/ipc` there when a run has no real
-        // project root, which can leave an empty `.burin` marker sitting at the
-        // temp root. That marker is never a user project, so the ancestor walk
-        // must stop at the temp directory rather than treat scratch as a project.
-        let boundary = boundaryDirectory ?? fileManager.temporaryDirectory
         return nearestAncestor(
             containingDirectoryNamed: ".burin",
             fromPath: startDirectoryPath,
-            stopAtDirectory: boundary.path,
+            stopAtDirectories: boundaries,
             fileManager: fileManager
         )
     }
@@ -50,16 +58,16 @@ enum BurinFileOpenResolver {
     private static func nearestAncestor(
         containingDirectoryNamed markerName: String,
         fromPath startDirectoryPath: String,
-        stopAtDirectory: String,
+        stopAtDirectories: [String],
         fileManager: FileManager
     ) -> String? {
         var currentPath = (startDirectoryPath as NSString).standardizingPath
-        let stopPath = canonicalPath(stopAtDirectory)
+        let stopPaths = Set(stopAtDirectories.map(canonicalPath))
 
         while true {
             // Compare canonically so the macOS `/var` -> `/private/var` symlink
             // divergence cannot let the walk step past the boundary undetected.
-            if canonicalPath(currentPath) == stopPath {
+            if stopPaths.contains(canonicalPath(currentPath)) {
                 return nil
             }
 

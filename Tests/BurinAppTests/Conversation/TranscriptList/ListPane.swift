@@ -98,8 +98,7 @@ final class ListPane {
 
     /// A click on a row's own text, as its host gets it.
     func click(_ id: String) {
-        var view: NSView? = views(RowMarker.Marker.self, in: host).first { $0.id == id }
-        while let next = view, !(next is NSHostingView<AnyView>) { view = next.superview }
+        let view = rowHost(of: views(RowMarker.Marker.self, in: host).first { $0.id == id })
         guard let event = NSEvent.mouseEvent(
             with: .leftMouseDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
             context: nil, eventNumber: 0, clickCount: 1, pressure: 1
@@ -108,6 +107,38 @@ final class ListPane {
     }
 
     func field() -> NSTextField? { views(NSTextField.self, in: host).first { $0.isEditable } }
+
+    func focusField(in id: String) {
+        let marker = views(RowMarker.Marker.self, in: host).first { $0.id == id }
+        window.makeFirstResponder(rowHost(of: marker).flatMap { views(NSTextField.self, in: $0).first { $0.isEditable } })
+    }
+
+    /// As the window does it when the field has no use for the key itself.
+    func tab(back: Bool) {
+        let text = back ? "\u{19}" : "\t"
+        let before = window.firstResponder
+        NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: back ? .shift : [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: 48
+        ).map { before?.keyDown(with: $0) }
+        guard window.firstResponder === before, let view = before as? NSView else { return }
+        if back { window.selectKeyView(preceding: view) } else { window.selectKeyView(following: view) }
+    }
+
+    /// The row whose field has the focus, and where that field is in the view.
+    func focusedRow() -> (id: String, field: CGRect)? {
+        guard let editor = window.firstResponder as? NSTextView, let field = editor.delegate as? NSView,
+              let id = rowHost(of: field).flatMap({ views(RowMarker.Marker.self, in: $0).first?.id })
+        else { return nil }
+        let clip = scrollView.contentView
+        return (id, field.convert(field.bounds, to: clip).offsetBy(dx: 0, dy: -clip.bounds.minY))
+    }
+
+    private func rowHost(of view: NSView?) -> NSView? {
+        var view = view
+        while let next = view, !(next is NSHostingView<AnyView>) { view = next.superview }
+        return view
+    }
 
     /// Rows that exist as views, on screen or not.
     func rowViews() -> Int { views(RowMarker.Marker.self, in: host).count }

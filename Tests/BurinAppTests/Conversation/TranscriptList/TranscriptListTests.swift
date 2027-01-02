@@ -259,6 +259,26 @@ final class TranscriptListTests: XCTestCase {
         }
     }
 
+    /// In every frame of the animation, not only once it is over.
+    func testARowStaysWhereItIsWhileItOpensAndCloses() {
+        let pane = ListPane(ListChat(count: 120))
+        let key = ListChat.toolID(65)
+        pane.jump(to: pane.id(64))
+        pane.wait()
+        for isOpen in [true, false] {
+            let before = pane.shown()
+            withAnimation(BurinMotion.standard) { pane.chat.expansion.setExpanded(key, isOpen) }
+            let start = Date()
+            while -start.timeIntervalSinceNow < BurinMotion.Speed.standard.duration + 0.1 {
+                pane.step()
+                XCTAssertEqual(pane.shown()[key]?.minY ?? .nan, before[key]?.minY ?? 0, accuracy: 1.5, "open \(isOpen)")
+            }
+            let height = pane.shown()[key]?.height ?? 0
+            XCTAssertEqual(height > before[key]?.height ?? 0, isOpen, "it must have changed: \(height)")
+        }
+        pane.close()
+    }
+
     func testResizingKeepsThePlace() {
         for setup in ListSetup.all {
             let pane = ListPane(ListChat(count: 120), setup)

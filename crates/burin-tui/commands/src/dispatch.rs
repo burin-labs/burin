@@ -202,12 +202,13 @@ pub fn dispatch_with_flags(
         "/setup" => ctx.run_app_command("/setup", args),
 
         // ---- Context-delegated: headless / subprocess-backed ------------
-        "/portal" | "/notify" | "/lane" | "/gui" | "/usage" | "/analyze-feedback" | "/guard"
-        | "/ollama" | "/llama-server" | "/workflow" | "/context" | "/context-profile"
-        | "/flags" | "/computer" | "/library" | "/workflows" | "/persona" | "/merge-captain"
-        | "/scan" | "/worktree-prune" | "/env" | "/eval" | "/monitor-pr" | "/inbox"
-        | "/session" | "/rename" | "/goal" | "/import-pack" | "/run" | "/doctor" | "/settings"
-        | "/report" => ctx.run_app_command(canonical, args),
+        "/portal" | "/notify" | "/lane" | "/gui" | "/usage" | "/analyze-feedback" | "/ollama"
+        | "/llama-server" | "/workflow" | "/context" | "/context-profile" | "/flags"
+        | "/computer" | "/library" | "/workflows" | "/persona" | "/merge-captain" | "/scan"
+        | "/worktree-prune" | "/env" | "/eval" | "/monitor-pr" | "/inbox" | "/session"
+        | "/rename" | "/goal" | "/import-pack" | "/run" | "/doctor" | "/settings" | "/report" => {
+            ctx.run_app_command(canonical, args)
+        }
 
         // The registry and this match are kept in lockstep by tests; an
         // unrouted-but-registered command is a bug, so surface it loudly
@@ -891,7 +892,6 @@ mod tests {
             "/open-gui src/main.rs --line 7",
             "/usage 7d",
             "/analyze-feedback",
-            "/guard status",
             "/ollama status",
             "/llama-server status",
             "/llama status", // alias

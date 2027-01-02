@@ -84,6 +84,7 @@ indirect enum SplitNode: Identifiable {
 }
 
 /// Manages the overall split editor state
+@MainActor
 class EditorSplitState: ObservableObject {
     /// The root of the split tree
     @Published var root: SplitNode
@@ -92,7 +93,12 @@ class EditorSplitState: ObservableObject {
     @Published var paneFiles: [PaneID: String] = [:]
 
     /// The currently focused pane
-    @Published var focusedPane: PaneID
+    @Published var focusedPane: PaneID {
+        didSet { if focusedPane != oldValue { didFocus?() } }
+    }
+    var didFocus: (() -> Void)?
+    /// After a pane was added or closed. The others' editors may be made anew.
+    var didRearrange: (() -> Void)?
 
     /// Which pane each new one was split from
     private var origins: [PaneID: PaneID] = [:]
@@ -124,6 +130,7 @@ class EditorSplitState: ObservableObject {
         )
         root = root.replacing(pane: focusedPane, with: newNode)
         focusedPane = newPane
+        didRearrange?()
     }
 
     /// Ignores a pane that is in use already or was closed meanwhile.
@@ -145,12 +152,20 @@ class EditorSplitState: ObservableObject {
             if focusedPane == pane {
                 focusedPane = root.allPanes.first ?? focusedPane
             }
+            didRearrange?()
         }
     }
 
     /// Select a file in the focused pane
     func selectFile(_ path: String) {
         paneFiles[focusedPane] = path
+    }
+
+    var fileInFocusedPane: String? { file(for: focusedPane) }
+
+    /// In every pane that shows it. Nil empties them.
+    func replace(_ path: String, with newPath: String?) {
+        for (pane, file) in paneFiles where file == path { paneFiles[pane] = newPath }
     }
 
     func editorPane(_ pane: PaneID) -> EditorPane {

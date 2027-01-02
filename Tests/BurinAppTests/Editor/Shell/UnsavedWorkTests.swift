@@ -15,7 +15,7 @@ final class UnsavedWorkTests: XCTestCase {
     private final class DockableWindow: NSWindow {
         var isInDock = false
         override var isMiniaturized: Bool { isInDock }
-        /// A request from outside brings its window forward. A test's stays off the screen.
+        /// A question or a request from outside brings its window forward. A test's stays off the screen.
         override func makeKeyAndOrderFront(_ sender: Any?) {}
     }
 
@@ -664,6 +664,62 @@ extension UnsavedWorkTests {
 
     // MARK: - Save and Save All
 
+    func testAWindowShowsTheFileItsSavePanelNames() throws {
+        let window = try open("one")
+        let first = try newFile(in: window)
+        NotificationCenter.default.post(name: .newFile, object: nil)
+        wait { window.services.documents.all.values.filter(\.isUntitledDraft).count == 2 }
+        let (untitled, inFront) = (first.filePath, try XCTUnwrap(window.services.selection.path))
+        XCTAssertNotEqual(inFront, untitled)
+        window.services.documents.all[inFront]?.change(to: "another draft", basedOn: "")
+        wait { self.editorTexts(window) == ["another draft"] }
+
+        var shown: [String?] = []
+        var named: [String?] = []
+        var read: [[String]] = []
+        var mounted: [String] = []
+        LeaveProjectQuestion.chooseLocation = { [unowned self] draft in
+            shown.append(window.services.selection.path)
+            named.append(draft.filePath)
+            read.append(editorTexts(window))
+            mounted.append("\(editors(window))")
+            return draft === first ? URL(fileURLWithPath: path("one/chosen.txt")) : nil
+        }
+        NotificationCenter.default.post(name: .saveAllFiles, object: nil)
+        XCTAssertEqual(named, [untitled, inFront])
+        XCTAssertEqual(shown, named)
+        XCTAssertEqual(read, [["a draft"], ["another draft"]], "the text in the window; all editors: \(mounted)")
+        XCTAssertEqual(window.services.selection.path, inFront, "the file from before did not come back")
+        wait { self.editors(window).count == 1 }
+        XCTAssertEqual(editors(window).map(\.text), ["another draft"], "an editor stayed behind: \(editors(window))")
+    }
+
+    func testAfterASavePanelEachHalfOfASplitEditorShowsItsOwnFile() throws {
+        let window = try open("one")
+        let draft = try newFile(in: window)
+        let split = window.services.selection.splitState
+        try openFile("one/notes.txt", in: window)
+        wait { split.fileInFocusedPane == self.path("one/notes.txt") }
+        let first = split.focusedPane
+        split.split(direction: .horizontal)
+        try openFile("one/more.txt", in: window)
+        wait { split.fileInFocusedPane == self.path("one/more.txt") }
+        settle(0.5)
+        split.focusedPane = first
+        let before = split.paneFiles
+        XCTAssertEqual(Set(before.values), [path("one/notes.txt"), path("one/more.txt")])
+
+        var during: String?
+        LeaveProjectQuestion.chooseLocation = { _ in
+            during = split.file(for: first)
+            return nil
+        }
+        NotificationCenter.default.post(name: .saveAllFiles, object: nil)
+        XCTAssertEqual(during, draft.filePath)
+        XCTAssertEqual(split.paneFiles, before)
+        XCTAssertEqual(window.services.selection.path, path("one/notes.txt"))
+    }
+
     /// The file is gone from disk, so its text is only in its tab.
     func testSavingANewFileNeverTakesThePlaceOfAnOpenFileDeletedOnDisk() throws {
         let window = try open("one")
@@ -764,6 +820,19 @@ extension UnsavedWorkTests {
             self.places.removeFirst().map { URL(fileURLWithPath: $0) }
         }
         LeaveProjectQuestion.refuseLocation = { [unowned self] in refused.append($0) }
+    }
+
+    /// What the person can see.
+    private func editorTexts(_ window: TestWindow) -> [String] { editors(window).filter { $0.alpha > 0 }.map(\.text) }
+
+    /// Until a command ends, SwiftUI keeps the editor it replaced in the window,
+    /// fully transparent and behind the new one.
+    private func editors(_ window: TestWindow) -> [(text: String, alpha: CGFloat)] {
+        func search(_ view: NSView, _ above: CGFloat) -> [(text: String, alpha: CGFloat)] {
+            let alpha = view.isHidden ? 0 : view.alphaValue * above
+            return (view as? NativeEditorTextView).map { [($0.string, alpha)] } ?? view.subviews.flatMap { search($0, alpha) }
+        }
+        return window.window.contentView.map { search($0, 1) } ?? []
     }
 
     private func path(_ name: String) -> String { directory.appendingPathComponent(name).path }

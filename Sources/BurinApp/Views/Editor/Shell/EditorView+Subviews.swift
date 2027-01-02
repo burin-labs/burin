@@ -55,9 +55,8 @@ struct EditorView: View {
     /// branch — an agent-first toggle, say — is not a reason to run it again.
     @State var configuredConversationRoot: String?
 
-    // Unsaved changes confirmation for tab close
-    @State var activeEditorAlert: EditorAlert?
-    @State var tabCloseRequest: TabCloseRequest?
+    // Asks before spending tokens on the project's conventions
+    @State var asksToAnalyze = false
 
     // Crash recovery
     @State var recoverableFiles: [RecoverableFile] = []
@@ -85,7 +84,6 @@ struct EditorView: View {
     // History changes only drive the breadcrumb bar's back/forward controls. Keep
     // the reference in State so pushes do not invalidate the full editor tree.
     @State var navigationHistory = NavigationHistory()
-    @State var suppressSelectionHistoryTracking = false
     let workspaceManager = WorkspaceStateManager.shared
     @State var isAgentMode: Bool = SettingsRegistry.bool(for: SettingsRegistry.agentModeEnabled)
     @AppStorage(DispatcherModeSettings.enabledDefaultsKey) var dispatcherModeToggle: Bool = false
@@ -182,8 +180,6 @@ struct EditorView: View {
         )
     }
 
-    var unsavedAlertPath: String? { tabCloseRequest?.paths.first }
-
     #if DEBUG
     /// How often the window's root body ran. Tests assert that caret moves,
     /// streamed replies and divider drags leave it alone.
@@ -194,36 +190,16 @@ struct EditorView: View {
         #if DEBUG
         Self.bodyEvaluations += 1
         #endif
-        let alert = activeEditorAlert
-        let closingPath = unsavedAlertPath
         return editorContentWithLayoutPersistence
-        .alert(alert == .saveChanges
-               ? L10n.Dialog.saveChangesQuestion(closingPath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "this file")
-               : "Analyze codebase conventions?",
-               isPresented: Binding(get: { activeEditorAlert != nil }, set: { if !$0 { activeEditorAlert = nil } })) {
-            if alert == .saveChanges {
-                Button(L10n.Dialog.save) {
-                    if let closingPath {
-                        // Once this alert is gone, because a save panel may open.
-                        RunLoop.main.perform {
-                            MainActor.assumeIsolated { saveDocument(at: closingPath, closeAfterSave: true) }
-                        }
-                    }
-                }
-                Button(L10n.Dialog.dontSave, role: .destructive, action: discardTabAndContinue)
-                Button(L10n.Dialog.cancel, role: .cancel, action: cancelTabClosures)
-            } else {
-                Button("Analyze") {
-                    guard let root = fileSystem.rootPath,
-                          let result = RepoScanner.shared.scanResult else { return }
-                    Task { await runEnrichment(scanResult: result, projectRoot: root) }
-                }
-                Button("Not now", role: .cancel) {}
+        .alert("Analyze codebase conventions?", isPresented: $asksToAnalyze) {
+            Button("Analyze") {
+                guard let root = fileSystem.rootPath,
+                      let result = RepoScanner.shared.scanResult else { return }
+                Task { await runEnrichment(scanResult: result, projectRoot: root) }
             }
+            Button("Not now", role: .cancel) {}
         } message: {
-            if alert == .saveChanges {
-                Text("Your changes will be lost if you don\u{2019}t save them.")
-            } else if let est = enrichmentEstimate {
+            if let est = enrichmentEstimate {
                 let total = est.inputTokens + est.outputTokens
                 let cost = Double(total) / 1_000_000 * 3.0
                 let parts = [

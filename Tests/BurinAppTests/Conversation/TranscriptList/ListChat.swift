@@ -12,8 +12,8 @@ final class ListChat: ObservableObject {
     @Published private(set) var store = TranscriptStore()
     let expansion = ToolCallExpansionStore()
     private var images: [UUID: LateImage] = [:]
-    /// The row that holds a text field, as the planner's questions do.
-    var fieldRow: UUID?
+    /// The rows that hold a text field, as the planner's questions do.
+    var fieldRows: Set<UUID> = []
     var restlessRow: UUID?
     private static let start = Date(timeIntervalSince1970: 1_000_000)
 
@@ -94,7 +94,7 @@ final class ListChat: ObservableObject {
     func view(_ entry: ChatEntry) -> some View {
         Group {
             let words = entry.text.split(separator: " ")
-            if entry.id == fieldRow {
+            if fieldRows.contains(entry.id) {
                 FieldRow()
             } else if entry.id == restlessRow {
                 RestlessRow()
@@ -192,15 +192,13 @@ struct ListChatView: View {
     var body: some View {
         TranscriptView(
             transcript: chat.store, entries: chat.entries, isProcessing: false, pipelineTrace: nil, showsWelcome: false,
-            density: .standard, toolCallExpansion: chat.expansion, streamingMessage: chat.tree.streamingMessage(for:),
-            welcomeContent: { EmptyView() }, messageContent: { chat.view($0) },
-            toolCallGroupContent: { chat.tools($0, forcesDetail: $1) },
-            compositionRunContent: { _ in EmptyView() }, supervisionEventContent: { _ in EmptyView() },
-            handoffEventContent: { _ in EmptyView() }, subagentSuspensionContent: { _ in EmptyView() },
-            channelEmitContent: { _ in EmptyView() }, channelMatchContent: { _ in EmptyView() },
-            drainDecisionContent: { _ in EmptyView() }, projectionContent: { _ in EmptyView() },
-            compactionContent: { _ in EmptyView() }, reminderContent: { _ in EmptyView() },
-            progressContent: { EmptyView() }, activityContent: { _ in EmptyView() }
-        )
+            density: .standard, toolCallExpansion: chat.expansion, streamingMessage: chat.tree.streamingMessage(for:)
+        ) { block in
+            switch block {
+            case .entry(let entry): chat.view(entry)
+            case .toolCallGroup(_, let ids, let forcesDetail): chat.tools(ids, forcesDetail: forcesDetail)
+            default: EmptyView()
+            }
+        }
     }
 }
