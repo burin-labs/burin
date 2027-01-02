@@ -583,21 +583,6 @@
     {
       "kind": "resource",
       "minBytes": 1,
-      "path": "pipelines/lib/context/builder-shards/cross-cutting-helpers.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/context/builder-shards/mod.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/context/builder-shards/pack-artifacts.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
       "path": "pipelines/lib/context/builder-shards/system-prompt.harn"
     },
     {
@@ -799,11 +784,6 @@
       "kind": "resource",
       "minBytes": 1,
       "path": "pipelines/lib/context/system-prompt-parts.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/context/task-context.harn"
     },
     {
       "kind": "resource",
