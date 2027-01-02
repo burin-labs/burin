@@ -28,7 +28,8 @@ use std::time::Duration;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 
 const READ: &str = "gh issue list";
-const WRITE: &str = "gh issue close 1";
+const ALLOWED_WRITE: &str = "gh issue close 1";
+const DENIED_WRITE: &str = "gh issue close 2";
 
 struct Turn {
     /// The command on each card the person saw.
@@ -39,9 +40,9 @@ struct Turn {
 }
 
 /// One turn in a new chat at the default approval level. The reviewing model
-/// approves the read and turns the write down. `answer` is what the person
-/// presses with Ctrl on a card.
-async fn turn(answer: char) -> Turn {
+/// approves the read and turns both writes down, so the person decides. They
+/// allow the first and deny the second.
+async fn turn() -> Turn {
     let _provider_environment =
         reasoning_provider::isolate_provider_environment(&common::bundled_pipelines_dir());
     // The guard below clears what it names.
@@ -64,7 +65,8 @@ async fn turn(answer: char) -> Turn {
         "GH_TOKEN",
         "GITHUB_TOKEN",
     ]);
-    let provider = reasoning_provider::Provider::start_with_runs(&[READ, WRITE]);
+    let provider =
+        reasoning_provider::Provider::start_with_runs(&[READ, ALLOWED_WRITE, DENIED_WRITE]);
     // Harn gives a login to nothing under the system's temporary folder.
     let workspace = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let [project, home, bin] =
@@ -191,6 +193,7 @@ async fn turn(answer: char) -> Turn {
                     if card.request.request_id != last_card {
                         last_card.clone_from(&card.request.request_id);
                         cards.push(card.session_command.clone().unwrap_or_default());
+                        let answer = if cards.len() == 1 { 'y' } else { 'n' };
                         let keys = keys.clone();
                         // The card ignores keys for its first half second.
                         tokio::spawn(async move {
@@ -242,28 +245,33 @@ async fn turn(answer: char) -> Turn {
 }
 
 #[test]
-fn a_read_uses_the_login_and_a_refused_write_is_the_persons_to_decide() {
+fn a_read_uses_the_login_and_the_person_decides_about_refused_writes() {
     let _process_lane = common::acquire_headless_process_lane();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .unwrap();
-    for (answer, write_ran) in [('y', true), ('n', false)] {
-        let Turn {
-            cards,
-            results,
-            messages,
-        } = runtime.block_on(turn(answer));
-        let seen = format!("{results:#?} {messages:#?}");
-        assert_eq!(cards, [WRITE], "{seen}");
-        assert_eq!(results.len(), 2, "{seen}");
-        assert!(results[0].contains("gh-grant=match"), "{seen}");
-        assert_eq!(results[1].contains("gh-grant=absent"), write_ran, "{seen}");
-        assert!(!results[1].contains("gh-grant=match"), "{seen}");
-        let said = messages
-            .iter()
-            .filter(|text| text.as_str() == "GitHub access used your gh login");
-        assert_eq!(said.count(), 1, "{seen}");
-        assert!(!messages.concat().contains(stand_in_gh::TOKEN));
-    }
+    let Turn {
+        cards,
+        results,
+        messages,
+    } = runtime.block_on(turn());
+    let seen = format!("{results:#?} {messages:#?}");
+    assert_eq!(cards, [ALLOWED_WRITE, DENIED_WRITE], "{seen}");
+    // The made-up `gh` prints whether it was given the login.
+    let login = |index: usize| {
+        let result = results.get(index).map(String::as_str).unwrap_or_default();
+        ["gh-grant=match", "gh-grant=absent"]
+            .into_iter()
+            .find(|line| result.contains(line))
+    };
+    assert_eq!(login(0), Some("gh-grant=match"), "{seen}");
+    assert_eq!(login(1), Some("gh-grant=absent"), "{seen}");
+    assert_eq!(results.len(), 3, "{seen}");
+    assert_eq!(login(2), None, "the denied write ran: {seen}");
+    let said = messages
+        .iter()
+        .filter(|text| text.as_str() == "GitHub access used your gh login");
+    assert_eq!(said.count(), 1, "{seen}");
+    assert!(!messages.concat().contains(stand_in_gh::TOKEN));
 }

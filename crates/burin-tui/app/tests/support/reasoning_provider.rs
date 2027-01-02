@@ -116,8 +116,8 @@ impl Provider {
         Self::start_with_runs(&[command])
     }
 
-    /// One command after the other. Asked to review a command, it approves all
-    /// but the last of several.
+    /// One command after the other. Asked to review a command, it approves only
+    /// the first.
     #[allow(dead_code)]
     pub fn start_with_runs(commands: &[&str]) -> Self {
         assert!(commands.iter().all(|command| !command.is_empty()));
@@ -307,10 +307,8 @@ fn reply(
         }
         verdict.to_string()
     } else if properties.is_some_and(|properties| properties.get("risk").is_some()) {
-        let refused = dispatch.len() > 1
-            && dispatch
-                .last()
-                .is_some_and(|command| request["messages"].to_string().contains(command));
+        let asked = request["messages"].to_string();
+        let refused = dispatch.iter().skip(1).any(|later| asked.contains(later));
         let (risk, authorization) = if refused {
             ("high", "low")
         } else {
