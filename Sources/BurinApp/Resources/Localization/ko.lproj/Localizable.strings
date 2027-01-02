@@ -1546,7 +1546,7 @@
 "Instructions" = "지침";
 "Intent" = "의도";
 "Interaction" = "상호작용";
-"Interval" = "간격";
+"Longest wait" = "최대 대기 시간";
 "Invalid" = "잘못됨";
 "Invalid GitHub API URL" = "잘못된 GitHub API URL";
 "Invalid HITL MCP response payload." = "잘못된 HITL MCP 응답 페이로드입니다.";
@@ -2030,7 +2030,7 @@
 "Ollama performance" = "Ollama 성능";
 "Omitted" = "생략됨";
 "On" = "켬";
-"On a timer" = "타이머 기준";
+"While typing" = "입력 중";
 "On another computer" = "다른 컴퓨터에서";
 "On this Mac" = "이 Mac에서";
 "On this Mac only" = "이 Mac에서만";

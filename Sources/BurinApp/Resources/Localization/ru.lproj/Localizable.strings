@@ -1545,7 +1545,7 @@
 "Instructions" = "Инструкции";
 "Intent" = "Назначение";
 "Interaction" = "Взаимодействие";
-"Interval" = "Интервал";
+"Longest wait" = "Максимальное ожидание";
 "Invalid" = "Недействительно";
 "Invalid GitHub API URL" = "Неверный URL API GitHub";
 "Invalid HITL MCP response payload." = "Недопустимая полезная нагрузка ответа HITL MCP.";
@@ -2030,7 +2030,7 @@
 "Ollama performance" = "Производительность Ollama";
 "Omitted" = "Опущено";
 "On" = "Вкл.";
-"On a timer" = "По таймеру";
+"While typing" = "При вводе текста";
 "On another computer" = "На другом компьютере";
 "On this Mac" = "На этом Mac";
 "On this Mac only" = "Только на этом Mac";
