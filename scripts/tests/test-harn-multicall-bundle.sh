@@ -220,8 +220,6 @@ source_bin="${temp_root}/source-bin"
 app_bin="${temp_root}/Burin Code.app/Contents/Resources/bin"
 mkdir -p "${source_bin}"
 write_fake_multicall_harn "${source_bin}/harn"
-printf '#!/usr/bin/env bash\nprintf "harn 0.0.0-test\\n"\n' > "${source_bin}/harn-guard-neural"
-chmod +x "${source_bin}/harn-guard-neural"
 
 # Stale multicall aliases in the source bundle must not leak into the app bundle.
 for stale in harn-dap harn-lsp; do
@@ -234,7 +232,7 @@ done
 app_helpers="${temp_root}/Burin Code.app/Contents/Helpers"
 mkdir -p "${app_helpers}"
 write_fake_multicall_harn "${app_helpers}/burin-cli"
-harn_bundle_stage_multicall_bin "${source_bin}" "${app_bin}" "../../Helpers/burin-cli"
+harn_bundle_stage_multicall_bin "${app_bin}" "../../Helpers/burin-cli"
 harn_bundle_assert_app_multicall_bin "${app_bin}" "${harn_bundle_host_max_bytes_default}"
 harn_bundle_smoke_multicall_dispatch "${app_bin}" ""
 if [ "$(readlink "${app_bin}/harn")" != "../../Helpers/burin-cli" ]; then
@@ -243,14 +241,6 @@ if [ "$(readlink "${app_bin}/harn")" != "../../Helpers/burin-cli" ]; then
 fi
 if harn_bundle_assert_app_multicall_bin "${app_bin}" 1 2>/dev/null; then
   echo "Error: multicall host size ceiling should reject an oversized helper" >&2
-  exit 1
-fi
-if [ ! -x "${app_bin}/harn-guard-neural" ]; then
-  echo "Error: optional harn-guard-neural companion was not staged" >&2
-  exit 1
-fi
-if (harn_bundle_max_bytes_with_guard_neural_default=1; harn_bundle_assert_app_multicall_bin "${app_bin}" 2>/dev/null); then
-  echo "Error: an oversized harn-guard-neural companion must be refused" >&2
   exit 1
 fi
 separate_app_bin="${temp_root}/separate-app-bin"
@@ -315,8 +305,6 @@ fi
 resources_bin="${temp_root}/resources-bin"
 mkdir -p "${resources_bin}"
 touch "${resources_bin}/.gitkeep"
-printf '#!/usr/bin/env bash\nprintf stale\n' > "${resources_bin}/harn-guard-neural"
-chmod +x "${resources_bin}/harn-guard-neural"
 for stale in harn-dap harn-lsp; do
   printf '#!/usr/bin/env bash\nprintf stale\n' > "${resources_bin}/${stale}"
   chmod +x "${resources_bin}/${stale}"
@@ -327,11 +315,6 @@ if [ ! -f "${resources_bin}/.gitkeep" ]; then
   echo "Error: source Resources/bin .gitkeep should survive generated staging" >&2
   exit 1
 fi
-if [ -e "${resources_bin}/harn-guard-neural" ]; then
-  echo "Error: stale harn-guard-neural should not survive lean generated staging" >&2
-  exit 1
-fi
-
 parallel_bin="${temp_root}/parallel-bin"
 mkdir -p "${parallel_bin}"
 parallel_pids=()

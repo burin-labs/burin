@@ -12,10 +12,8 @@ public enum SecurityDetectionMode: String, Sendable, CaseIterable, Equatable {
     case spotlight
     /// Spotlight, plus per-line datamarking of untrusted content.
     case strict
-    /// Spotlight, plus an on-device classifier that scores untrusted content for
-    /// injection. Uses the built-in heuristic by default; a model downloaded via
-    /// `harn guard install` supersedes it when the build links the guard
-    /// inference runtime. A flagged score also gates injection→write attacks.
+    /// Spotlight, plus Harn's built-in check for suspicious wording in untrusted
+    /// content. A match also asks before a tool changes files. Shown as "Word check".
     case localMl = "local-ml"
     /// Disable prompt-injection defenses for the session.
     case off
