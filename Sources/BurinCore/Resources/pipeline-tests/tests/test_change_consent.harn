@@ -101,12 +101,15 @@ pipeline test_an_unclear_request_is_asked_about_once(harness: Harness) {
 pipeline test_a_permission_card_for_the_change_is_the_question(harness: Harness) {
   const card = {intent: unclear(), answer: "Only answer", policy: {require_approval: ["edit"]}}
   const remove = {tool_name: "run", tool_args: {command: "rm first.py"}}
-  const allowed = dispatched(harness, fresh(harness), card, [EDIT, remove])
-  assert_eq(allowed.ran, ["edit", "run"], "the permission counts for the whole request")
-  assert_eq(allowed.asked, 0)
-  const rejected = dispatched(harness, fresh(harness), card + {rejected: true}, [EDIT, remove])
-  assert_eq(rejected.ran, ["edit"], "a rejected permission allows nothing else")
-  assert_eq(rejected.asked, 1)
+  for rejected in [false, true] {
+    const each = dispatched(harness, fresh(harness), card + {rejected: rejected}, [EDIT, EDIT])
+    assert_eq(each.ran, ["edit", "edit"], "each change goes on to its own card")
+    assert_eq(each.asked, 0)
+    // A change that brings no card is still asked about.
+    const other = dispatched(harness, fresh(harness), card + {rejected: rejected}, [EDIT, remove])
+    assert_eq(other.ran, ["edit"])
+    assert_eq(other.asked, 1)
+  }
   // Nobody sees a card that a reviewer model answers.
   const reviewed = dispatched(harness, fresh(harness), card + {resolver: "auto_review"}, [EDIT])
   assert_eq(reviewed.ran, [])

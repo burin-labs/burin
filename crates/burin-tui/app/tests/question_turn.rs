@@ -334,3 +334,27 @@ fn the_question_before_a_file_change_is_answered_by_its_permission() {
         assert_eq!(seen.changed_file, changed_file, "{}", seen.messages);
     }
 }
+
+/// "Approve this path" is a yes for that file, not for the next one.
+#[test]
+fn the_question_before_a_file_change_is_not_answered_for_another_file() {
+    let _process_lane = common::acquire_headless_process_lane();
+    let mut model = changes_a_file_unasked();
+    let last = model.pop().expect("the closing reply");
+    model.push(json!({
+        "id": "other", "scope": "agent.main", "consume": "once", "match": "*",
+        "tool_calls": [{"name": "edit", "arguments": {
+            "action": "create", "path": "shapes.txt", "content": "round\n"
+        }}]
+    }));
+    model.push(last);
+    let seen = runtime().block_on(turn(
+        "A list of colours.",
+        model,
+        approval_rung_by_name("prompt").expect("the level that asks each time"),
+        vec![vec![KeyCode::Char('a')], vec![KeyCode::Char('n')]],
+    ));
+    assert_eq!(seen.cards.len(), 2, "{:?}", seen.cards);
+    assert!(seen.cards[1].0.contains("+round"), "{:?}", seen.cards);
+    assert!(seen.changed_file, "{}", seen.messages);
+}

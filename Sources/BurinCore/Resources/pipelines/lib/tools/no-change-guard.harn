@@ -10,7 +10,7 @@ import { shell_command_from_argv } from "std/command"
 import { GitCommandRequest, git_command_plan } from "std/git"
 import { path_rule_action } from "../host/file-access"
 import { host_pipeline_input } from "../host/runtime"
-import { note_allowed_change, person_allows_changes } from "../runtime/change-consent"
+import { person_allows_changes } from "../runtime/change-consent"
 import {
   active_task_intent,
   task_intent_confident,
@@ -154,11 +154,7 @@ pub fn with_no_change_instruction(harness: Harness) {
           "refused: the person did not agree to file changes",
         )
       }
-      const result = next(call)
-      if permission_follows && result?.ok == true {
-        note_allowed_change(harness, session_id)
-      }
-      return result
+      return next(call)
     }
     if worker_arg != nil {
       return next(with_limit_for_worker(harness.fs, call, worker_arg))

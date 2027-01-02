@@ -178,15 +178,10 @@ fn ask_with_choices(question: string, choices: list<string>, yes: list<string>) 
   )
 }
 
-/** The person agreed to a file change, so this request is not asked about again. */
-pub fn note_allowed_change(harness: Harness, session_id: string) -> nil {
-  harness.runtime.store_set(request_key(session_id), "yes")
-}
-
 /**
  * Whether files may change for an unclear request, asking the person if they
  * have not said. With `permission_follows` the person is about to see this very
- * change and decides there.
+ * change and decides there, which answers for this change alone.
  */
 pub fn person_allows_changes(
   harness: Harness,
