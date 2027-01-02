@@ -210,6 +210,43 @@ final class PlanModeTests: XCTestCase {
         }
     }
 
+    /// An open question is the person's turn: nothing counts or says that Burin
+    /// thinks. After Stop the card says so and can no longer be answered.
+    func testAnOpenQuestionShowsNoProgressAndAStoppedOneSaysNoAnswer() async throws {
+        AccessibilityProbe.enable(for: self)
+        let pane = try MountedAssistantPane(messageCount: 2)
+        defer { pane.close() }
+        let manager = pane.manager
+        func ask() -> Task<String?, Never> {
+            Task { @MainActor in
+                await manager.requestPlannerQuestion(AgentQuestionRequest(question: "Use it?", options: ["Allow", "Not now"]))
+            }
+        }
+        manager.isProcessing = true
+        pane.settle()
+        XCTAssertTrue(try pane.visibleWords().contains("Thinking…"))
+
+        let answered = ask()
+        await TestWait.until("the question") { manager.pendingPlannerQuestion != nil }
+        pane.settle()
+        XCTAssertFalse(try pane.visibleWords().contains("Thinking…"))
+        XCTAssertFalse(try pane.visibleWords().contains(L10n.Chat.noAnswer))
+
+        let question = try XCTUnwrap(manager.pendingPlannerQuestion)
+        manager.submitPlannerAnswer(entryID: question.id, answer: "Allow")
+        _ = await answered.value
+        pane.settle()
+        XCTAssertTrue(try pane.visibleWords().contains("Thinking…"))
+
+        let stopped = ask()
+        await TestWait.until("the second question") { manager.pendingPlannerQuestion != nil }
+        manager.cancelCurrentOperation()
+        _ = await stopped.value
+        pane.settle()
+        XCTAssertTrue(try pane.visibleWords().contains(L10n.Chat.noAnswer))
+        XCTAssertTrue(AccessibilityProbe.elements("Not now", in: pane.host).isEmpty)
+    }
+
     /// A question that says which options mean yes takes those options only:
     /// its card offers no other way to answer, and other text does not count.
     func testAQuestionThatNamesItsYesTakesOnlyItsOptions() async throws {
