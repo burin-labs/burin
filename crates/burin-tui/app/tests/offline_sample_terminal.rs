@@ -795,7 +795,13 @@ fn the_review_takes_back_what_the_agent_changed_in_the_files() {
         range.map(|line| format!("line {line}\n")).collect()
     };
     let whole = lines(1..=40) + "no newline at the end";
-    for name in ["cut.txt", "same.txt", "touched.txt", "twice.txt"] {
+    for name in [
+        "cut.txt",
+        "helped.txt",
+        "same.txt",
+        "touched.txt",
+        "twice.txt",
+    ] {
         std::fs::write(at(name), &whole).unwrap();
     }
     std::fs::set_permissions(at("twice.txt"), PermissionsExt::from_mode(0o755)).unwrap();
@@ -832,10 +838,19 @@ fn the_review_takes_back_what_the_agent_changed_in_the_files() {
                 "delete",
                 serde_json::json!({"path": "gone.txt", "reason": "not needed"}),
             ),
+            (
+                "dispatch",
+                serde_json::json!({"tasks": [
+                    {"task": "Change line 30 of helped.txt.", "targets": ["helped.txt"]}
+                ]}),
+            ),
+            // The helper agent takes this reply.
+            patch("helped.txt", "line 30\n", "changed by a helper\n"),
         ],
     );
     assert_eq!(read("cut.txt"), whole.replace(&middle, &middle_changed));
     assert!(read("twice.txt").contains("line 29\nchanged twice\nline 31\n"));
+    assert!(read("helped.txt").contains("changed by a helper\n"));
     assert_eq!(read("new.txt"), "one\ntwo\n");
     assert!(!at("gone.txt").exists());
     assert_eq!(read("same.txt"), whole);
@@ -855,7 +870,13 @@ fn the_review_takes_back_what_the_agent_changed_in_the_files() {
     });
     terminal.send(b"\x1b[B");
     terminal.send(b" ");
-    for name in ["gone.txt", "new.txt", "touched.txt", "twice.txt"] {
+    for name in [
+        "gone.txt",
+        "helped.txt",
+        "new.txt",
+        "touched.txt",
+        "twice.txt",
+    ] {
         terminal.wait_for("the mark", |visible| {
             visible.contains(", ↩ marked for revert")
         });
@@ -881,6 +902,7 @@ fn the_review_takes_back_what_the_agent_changed_in_the_files() {
         whole.replace("line 20\n", "first change\n"),
         "only the marked change goes back"
     );
+    assert_eq!(read("helped.txt"), whole);
     assert_eq!(read("twice.txt"), whole);
     let mode = std::fs::metadata(at("twice.txt")).unwrap().permissions();
     assert_eq!(mode.mode() & 0o777, 0o755);

@@ -935,6 +935,7 @@ fn review_overlay_surfaces_checkpoint_revert_command() {
         .overlay_data
         .review
         .set_files(vec![crate::core::tests::changed_file("src/lib.rs")]);
+    fixture.overlay_data.review.show();
     fixture
         .overlay_data
         .review

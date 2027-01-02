@@ -24,6 +24,9 @@ impl App {
             .reviewed_files(&mut self.overlay_data.review.seen_version)
         {
             self.overlay_data.review.set_files(files);
+            if self.ui.overlay() == burin_tui_state::Overlay::Review {
+                self.overlay_data.review.show();
+            }
         }
     }
 
@@ -58,6 +61,7 @@ pub(crate) fn apply_review_decisions(
         )
         .to_string());
     }
+    app.overlay_data.review.show();
     if mode == FsApplyMode::Staged {
         settle_staged_writes(app, transport)?;
     }

@@ -48,6 +48,7 @@ fn staged_mode_also_tells_harn_which_writes_to_keep() {
     let (dir, mut app) = app_with_changes(&["full.rs", "kept.rs"]);
     let (transport, mut requests) = ChannelTransport::for_test();
     app.fs_apply_mode = FsApplyMode::Staged;
+    app.open_overlay(Overlay::Review);
     app.overlay_data.review.store.discard_file("full.rs");
 
     let notice = run_command(&mut app, &transport, "/review apply")

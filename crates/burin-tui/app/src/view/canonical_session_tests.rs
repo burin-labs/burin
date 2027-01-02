@@ -174,6 +174,7 @@ fn snapshot_non_picker_overlay_render_matrix() {
             // and ↩ markers all render in the snapshot.
             let mut pane = crate::core::ReviewPane::default();
             pane.set_files(vec![crate::core::tests::changed_file("src/catalog.rs")]);
+            pane.show();
             pane.move_hunk(1);
             pane.toggle_focused_hunk();
             pane

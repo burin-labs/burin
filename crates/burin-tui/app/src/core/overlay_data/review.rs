@@ -60,7 +60,7 @@ impl ReviewPane {
             .insert(tool_call_id.to_string(), path.to_string());
     }
 
-    /// Show `files`. Marks stay on a file whose change is still the same.
+    /// Take in the host's list. Marks stay on a file whose change is the same.
     pub fn set_files(&mut self, files: Vec<ReviewedFile>) {
         for old in std::mem::take(&mut self.files) {
             if !files.contains(&old) {
@@ -68,7 +68,13 @@ impl ReviewPane {
                 self.diffs.retain(|diff| diff.path != old.path);
             }
         }
-        for file in files.iter().filter(|file| has_diff(file)) {
+        self.files = files;
+    }
+
+    /// Make the diffs that are still missing, which only an open review needs,
+    /// and keep the cursor on one of them.
+    pub fn show(&mut self) {
+        for file in self.files.iter().filter(|file| has_diff(file)) {
             if self.store.file(&file.path).is_none() {
                 let diff = FileDiff::between(
                     &file.path,
@@ -80,8 +86,10 @@ impl ReviewPane {
                 self.diffs.push(diff);
             }
         }
-        self.files = files;
-        self.clamp_view();
+        let last = self.store.len().saturating_sub(1);
+        self.view.selected_file = self.view.selected_file.min(last);
+        let hunks = self.focused_diff().map(|d| d.hunks.len()).unwrap_or(0);
+        self.view.selected_hunk = self.view.selected_hunk.min(hunks.saturating_sub(1));
     }
 
     /// Every changed file, with those the review can only name.
@@ -151,7 +159,7 @@ impl ReviewPane {
 
     /// Number of files staged for review.
     pub fn staged_file_count(&self) -> usize {
-        self.store.len()
+        self.files.iter().filter(|file| has_diff(file)).count()
     }
 
     /// Record what one finished command reported changing. `None` is a command
@@ -273,19 +281,6 @@ impl ReviewPane {
         self.view.structural
     }
 
-    /// Clamp the focus cursor against the current staged set (used when the
-    /// overlay opens after the set changed since the last view).
-    pub fn clamp_view(&mut self) {
-        let files = self.store.len();
-        if files == 0 {
-            self.view = ReviewViewState::default();
-            return;
-        }
-        self.view.selected_file = self.view.selected_file.min(files - 1);
-        let hunks = self.focused_diff().map(|d| d.hunks.len()).unwrap_or(0);
-        self.view.selected_hunk = self.view.selected_hunk.min(hunks.saturating_sub(1));
-    }
-
     fn focused_diff(&self) -> Option<&FileDiff> {
         let path = self.focused_path()?;
         self.diffs.iter().find(|diff| diff.path == path)
@@ -349,6 +344,7 @@ mod tests {
     fn navigation_clamps_and_toggles() {
         let mut pane = ReviewPane::default();
         pane.set_files(vec![changed_file("a.rs"), changed_file("b.rs")]);
+        pane.show();
 
         // Hunk nav within a.rs (path-sorted first).
         assert_eq!(pane.focused_path(), Some("a.rs"));
@@ -377,6 +373,8 @@ mod tests {
         let edited = changed_file("a.rs");
         let mut pane = ReviewPane::default();
         pane.set_files(vec![edited.clone()]);
+        assert!(pane.diffs.is_empty(), "nobody is looking yet");
+        pane.show();
         assert_eq!(pane.diffs[0].hunks[1].new_start, 6);
         pane.store.toggle_hunk("a.rs", 1);
         pane.set_files(vec![edited, changed_file("b.rs")]);
