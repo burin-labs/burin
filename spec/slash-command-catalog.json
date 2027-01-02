@@ -1786,27 +1786,6 @@
       "dispatch_class": "conversation_mutating"
     },
     {
-      "name": "/attach",
-      "aliases": [],
-      "summary": "Inspect an Agents API server, or submit a task to it.",
-      "category": "integrations",
-      "usage": "/attach [--url <url>] [--task <text>]",
-      "surfaces": {
-        "tui": {
-          "status": "partial",
-          "note": "Inspect and submit tasks to a local server."
-        },
-        "ide": {
-          "status": "non_goal"
-        },
-        "headless": {
-          "status": "supported",
-          "command": "attach"
-        }
-      },
-      "dispatch_class": "conversation_mutating"
-    },
-    {
       "name": "/image",
       "aliases": [
         "/img"

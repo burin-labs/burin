@@ -351,21 +351,6 @@
       }
     },
     {
-      "name": "/attach",
-      "description": "Inspect a local Agents API server, or submit a task to it",
-      "ide": {
-        "status": "non_goal",
-        "reason": "The IDE uses native attach views and session controls rather than TUI slash commands; local Agents API inspection and task submission are terminal-operator surfaces."
-      },
-      "tui": {
-        "status": "partial",
-        "tracking_issue": "burin-labs/burin-code#2231",
-        "seam": "crates/burin-tui/app/src/commands/mod.rs (/attach) + crates/burin-tui/util/src/local_agent_attach.rs; headless: crates/burin-tui/headless/src/subcommands/agent_server.rs (attach)",
-        "note": "Interactive /attach reuses the same Agents API client as burin headless attach to inspect a local server and submit task envelopes in the background. Live interactive bridge takeover is tracked separately from the current slash surface.",
-        "headless_supported": true
-      }
-    },
-    {
       "name": "/image",
       "description": "Attach an image file to the next prompt (vision models)",
       "ide": {
@@ -2012,76 +1997,6 @@
     }
   ],
   "opencode_audit_capabilities": [
-    {
-      "id": "local_agent_server_sdk",
-      "title": "Local agent server and generated SDK",
-      "category": "OpenCode parity",
-      "evidence": [
-        "https://opencode.ai/docs/server/",
-        "https://opencode.ai/docs/sdk/"
-      ],
-      "ide": {
-        "status": "supported",
-        "seam": "Sources/BurinApp/Views/LocalAgent/LocalAgentAttachView.swift + LocalAgentAttachManager.swift attach to a running burin serve instance via BurinCore's LocalAgentServerClient, list sessions/events/permission requests, and answer prompts as a peer client."
-      },
-      "tui": {
-        "status": "supported",
-        "seam": "crates/burin-tui/headless/src/subcommands/agent_server.rs wraps Harn's generated Agents API with burin serve and burin attach."
-      },
-      "headless": {
-        "status": "supported",
-        "seam": "crates/burin-tui/headless/src/runner.rs + crates/burin-tui/headless/src/cli.rs exposes serve and attach envelopes over Harn's OpenAPI Agents API."
-      },
-      "web": {
-        "status": "supported",
-        "seam": "burin serve exposes a same-origin browser console on the web_url that proxies to Harn's OpenAPI Agents API.",
-        "seam_unverifiable": true
-      },
-      "extension": {
-        "status": "supported",
-        "seam": "editor-extension/src/generated/harn-agents-api vendors Harn's generated TypeScript Agents API SDK, and editor-extension/src/client.ts routes the local client through it."
-      },
-      "cloud": {
-        "status": "non_goal",
-        "reason": "The local Agents API is a local/LAN trust boundary, not a hosted control plane; see docs/local-agent-server.md."
-      }
-    },
-    {
-      "id": "web_attach_clients",
-      "title": "Web client and attachable clients",
-      "category": "OpenCode parity",
-      "evidence": [
-        "https://opencode.ai/docs/web/"
-      ],
-      "ide": {
-        "status": "supported",
-        "seam": "BurinApp is the native first-party attached client.",
-        "seam_unverifiable": true
-      },
-      "tui": {
-        "status": "supported",
-        "seam": "burin attach inspects sessions/events/permissions/tools, reports shared runtime counts, submits prompt tasks, and can wait on task completion through the local Agents API.",
-        "seam_unverifiable": true
-      },
-      "headless": {
-        "status": "supported",
-        "seam": "burin headless attach emits server health, session/control counts, submitted task envelopes, and wait results as machine-readable JSON.",
-        "seam_unverifiable": true
-      },
-      "web": {
-        "status": "supported",
-        "seam": "The burin serve browser console inspects sessions/events/permissions/tools, submits prompt tasks, and exposes workspace diff/revert review through /local/workspace/diff and /local/workspace/revert.",
-        "seam_unverifiable": true
-      },
-      "extension": {
-        "status": "supported",
-        "seam": "editor-extension/src/app.ts can start, attach, create sessions, send selected context, handle permissions, export, and open native Burin using the local API."
-      },
-      "cloud": {
-        "status": "non_goal",
-        "reason": "The local browser and attach clients are local-only; Burin Code has no hosted access path."
-      }
-    },
     {
       "id": "ide_extension_acp_bootstrap",
       "title": "IDE extension and ACP bootstrap",

@@ -63,10 +63,9 @@ burin-tui-permissions = { path = "../permissions" }
 # adopts its canonical tool-call dedup key so the timeline single-sources the
 # same ledger policy the headless driver already uses. Leaf, no harn.
 burin-tui-session-core = { path = "../session-core" }
-# Shared leaf helpers, including the optional local Agents API `/attach`
-# client. Leaf, no harn.
+# Shared leaf helpers. Leaf, no harn.
 burin-host-core = { path = "../host-core" }
-burin-tui-util = { path = "../util", features = ["local-agent-attach", "notifications", "support-report"] }
+burin-tui-util = { path = "../util", features = ["notifications", "support-report"] }
 # The git commit `burin` was built from. Nothing below the app may depend on
 # it: it changes every commit, and its dependents recompile with it.
 burin-tui-build-stamp = { path = "../build-stamp" }
@@ -104,8 +103,6 @@ vt100 = "0.16"
 rusqlite = { version = "0.41", features = ["bundled"] }
 sha2 = { workspace = true }
 harn-session-store = { git = "https://github.com/burin-labs/harn", tag = "v0.10.206" }
-# `agent_server` drives the local Agents API over HTTP.
-reqwest = { workspace = true }
 
 # Raw POSIX descriptor calls: the runtime-stderr capture dups fd 2 for the
 # lifetime of the terminal takeover (#8980).

@@ -157,9 +157,6 @@ pub fn dispatch_with_flags(
         "/bad" => ctx.feedback_action(canonical, Some("bad"), args),
         "/feedback" => ctx.feedback_action(canonical, None, args),
 
-        // ---- Context-delegated: attach ----------------------------------
-        "/attach" => ctx.attach_action(canonical, args),
-
         // ---- Context-delegated: image attachment (#3219) ----------------
         "/image" => ctx.run_app_command("/image", args),
 
@@ -370,9 +367,6 @@ mod tests {
         }
         fn review_action(&mut self, args: &[String]) -> CommandResult {
             self.record("review_action", args.join(" "))
-        }
-        fn attach_action(&mut self, command: &str, _args: &[String]) -> CommandResult {
-            self.record("attach_action", command)
         }
         fn pending_prompt_action(&mut self, command: &str, _args: &[String]) -> CommandResult {
             self.record("pending_prompt_action", command)
@@ -805,11 +799,6 @@ mod tests {
         assert_eq!(run("/good nice").0.last().1, "/good:Some(\"good\")");
         assert_eq!(run("/bad").0.last().1, "/bad:Some(\"bad\")");
         assert_eq!(run("/feedback note hi").0.last().1, "/feedback:None");
-    }
-
-    #[test]
-    fn attach_routes_to_attach_action() {
-        assert_routes("/attach url --session x", "attach_action");
     }
 
     #[test]

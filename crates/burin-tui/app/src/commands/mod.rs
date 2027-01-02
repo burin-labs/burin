@@ -40,8 +40,6 @@
 //!   snapshot + transcript ACP methods
 //! - harnpack import (`/import-pack`) -> shared Harn workflow preview/run +
 //!   trust-file helper
-//! - local Agents API attach (`/attach`) -> shared attach inspect/task client,
-//!   with completion reported through background updates
 //! - Harn lifecycle (`/restart-harn`) -> in-process ACP supervisor restart +
 //!   current-session reload
 //! - ACP senders (`/fork`,`/side`,`/compact`) -> `transport.request(...)`

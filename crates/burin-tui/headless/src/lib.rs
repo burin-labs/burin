@@ -19,14 +19,10 @@
 //!
 //! ## Coverage
 //!
-//! All 34 dispatchable subcommands from the TS surface (the 32
-//! `HEADLESS_SUBCOMMANDS` entries plus the special-cased help + version; the
-//! epic prose's "35" is an off-by-one) are present in the clap tree ([`cli`]);
-//! none are dropped, and none are stubbed. Self-contained ones (help, version,
+//! Every subcommand is in the clap tree ([`cli`]). Self-contained ones (help, version,
 //! echo, commands, status, env, sessions, diagnose, preflight, check) are fully
 //! implemented in Rust; `agent` and `scan` drive the in-process harn engine via
-//! [`burin_tui_engine`]; the local-agent-server `serve`/`attach` ports spawn
-//! `harn serve api` + a `reqwest` HTTP client; and the heavy-subsystem ones
+//! [`burin_tui_engine`]; and the heavy-subsystem ones
 //! (merge-captain, persona, pr-monitor, librarian, import, eval, and the other
 //! harn-CLI delegators) shell out to `harn` via [`subcommands`].
 

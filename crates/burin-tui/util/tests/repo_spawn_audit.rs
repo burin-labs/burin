@@ -43,12 +43,6 @@ const ALLOWED_RAW_SPAWNS: &[(&str, usize, &str)] = &[
         "kill of a Burin-owned child",
     ),
     (
-        "headless/src/subcommands/agent_server/serve.rs",
-        2,
-        "the current Burin executable hosts the API and needs its provider environment; \
-         taskkill stops that owned server child",
-    ),
-    (
         "app/src/core/app/mod.rs",
         3,
         "open, xdg-open or start for a URL",

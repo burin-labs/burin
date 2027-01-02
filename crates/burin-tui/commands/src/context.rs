@@ -253,12 +253,6 @@ pub trait CommandContext {
         self.not_wired("/review", "")
     }
 
-    /// Local Agents API attach actions (`/attach`).
-    fn attach_action(&mut self, command: &str, args: &[String]) -> CommandResult {
-        let _ = args;
-        self.not_wired(command, "")
-    }
-
     /// Messages this session sent that the agent has not read yet
     /// (`/pending`, `/withdraw`, `/replace`).
     fn pending_prompt_action(&mut self, command: &str, args: &[String]) -> CommandResult {
