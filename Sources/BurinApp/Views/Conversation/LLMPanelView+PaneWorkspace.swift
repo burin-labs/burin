@@ -199,6 +199,7 @@ extension LLMPanelView {
         guard showsSideChatWorkspace,
               let pane = paneWorkspace.focusPane(at: index)
         else { return }
+        conversation.windowServices?.putCaretAtEndOfMessageBox()
         NotificationCenter.default.post(
             name: .focusAIChatInput,
             object: pane.conversation,
