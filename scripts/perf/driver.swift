@@ -427,8 +427,10 @@ let keyCodes: [String: CGKeyCode] = [
     "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "=": 24, "9": 25,
     "7": 26, "-": 27, "8": 28, "0": 29, "]": 30, "o": 31, "u": 32, "[": 33, "i": 34, "p": 35, "return": 36,
     "l": 37, "j": 38, "k": 40, ";": 41, "\\": 42, ",": 43, "/": 44, "n": 45, "m": 46, ".": 47, "tab": 48,
-    " ": 49, "`": 50, "delete": 51, "escape": 53, "f5": 96, "f9": 101, "down": 125, "up": 126
+    " ": 49, "`": 50, "delete": 51, "escape": 53, "f5": 96, "f9": 101, "down": 125, "up": 126, "'": 39
 ]
+/// What Shift makes of a key on the US layout, besides capital letters.
+let shifted: [Character: String] = Dictionary(uniqueKeysWithValues: zip("!@#$%^&*()_+{}|:\"<>?~", "1234567890-=[]\\;',./`".map(String.init)))
 let modifierFlags: [String: CGEventFlags] = [
     "cmd": .maskCommand, "shift": .maskShift, "option": .maskAlternate, "ctrl": .maskControl
 ]
@@ -445,6 +447,9 @@ func press(_ chord: String) throws -> UInt64 {
             guard let flag = modifierFlags[part] else { throw Failure("unknown modifier \(part)") }
             flags.insert(flag)
         }
+    } else if let only = chord.first, let plain = only.isUppercase ? only.lowercased() : shifted[only] {
+        flags = .maskShift
+        key = plain
     }
     guard let code = keyCodes[key],
           let down = CGEvent(keyboardEventSource: eventSource, virtualKey: code, keyDown: true),
@@ -462,13 +467,13 @@ func press(_ chord: String) throws -> UInt64 {
 /// Where the driver last put the pointer.
 var pointer: CGPoint?
 
-func mouse(_ type: CGEventType, _ point: CGPoint) {
+func mouse(_ type: CGEventType, _ point: CGPoint, clicks: Int64 = 1) {
     pointer = point
-    let event = CGEvent(mouseEventSource: eventSource, mouseType: type, mouseCursorPosition: point, mouseButton: .left)
+    let event = CGEvent(mouseEventSource: eventSource, mouseType: type, mouseCursorPosition: point, mouseButton: type == .rightMouseDown || type == .rightMouseUp ? .right : .left)
     // Without this a click can inherit Command from the chord before it.
     event?.flags = []
     // A click count of zero, the default, does not move a text caret.
-    if type != .mouseMoved { event?.setIntegerValueField(.mouseEventClickState, value: 1) }
+    if type != .mouseMoved { event?.setIntegerValueField(.mouseEventClickState, value: clicks) }
     event?.post(tap: .cghidEventTap)
 }
 
@@ -509,7 +514,7 @@ final class Session {
         }
         if let pointer, let actual = CGEvent(source: nil)?.location,
            abs(actual.x - pointer.x) > 3 || abs(actual.y - pointer.y) > 3 {
-            throw Failure("someone moved the pointer during the run")
+            throw Failure("the pointer is not where the driver left it: at \(actual), left at \(pointer), window \(main.frame)")
         }
         guard NSRunningApplication(processIdentifier: pid)?.isActive == true else { throw Failure("the app is not frontmost") }
         return main.frame
@@ -522,7 +527,10 @@ final class Session {
 
     private func point(_ value: Any?, in frame: CGRect) throws -> CGPoint {
         guard let at = value as? [Double], at.count == 2 else { throw Failure("expected a point as window fractions") }
-        return CGPoint(x: frame.minX + at[0] * frame.width, y: frame.minY + at[1] * frame.height)
+        let target = CGPoint(x: frame.minX + at[0] * frame.width, y: frame.minY + at[1] * frame.height)
+        // macOS would stop the pointer at the screen's edge, which looks like someone else's hand.
+        guard CGDisplayBounds(CGMainDisplayID()).contains(target) else { throw Failure("the point \(target) is off the screen: the window is at \(frame)") }
+        return target
     }
 
     // Commands ---------------------------------------------------------------
@@ -689,9 +697,13 @@ final class Session {
             mouse(.mouseMoved, at)
             usleep(UInt32((command["rest_ms"] as? Double ?? 50) * 1_000))
             start = nowNs()
-            mouse(.leftMouseDown, at)
+            let right = command["right"] as? Bool == true
+            mouse(right ? .rightMouseDown : .leftMouseDown, at)
             let hold = command["hold_ms"] as? Double ?? 40, drift = command["drift"] as? Double ?? 0
-            if drift > 0 {  // A hand moves a little while it presses.
+            if right {
+                usleep(UInt32(hold * 1_000))
+                mouse(.rightMouseUp, at)
+            } else if drift > 0 {  // A hand moves a little while it presses.
                 usleep(UInt32(hold * 500))
                 mouse(.leftMouseDragged, CGPoint(x: at.x + drift, y: at.y))
                 usleep(UInt32(hold * 500))
@@ -699,6 +711,12 @@ final class Session {
             } else {
                 usleep(UInt32(hold * 1_000))
                 mouse(.leftMouseUp, at)
+            }
+            if command["double"] as? Bool == true {
+                usleep(80_000)
+                mouse(.leftMouseDown, at, clicks: 2)
+                usleep(40_000)
+                mouse(.leftMouseUp, at, clicks: 2)
             }
         }
         if command["measure"] as? Bool == false {
@@ -916,6 +934,20 @@ final class Session {
         return ["text": text as? String ?? "", "label": read(view, kAXDescriptionAttribute) as? String ?? ""]
     }
 
+    /// The fonts the app says the view's first characters are drawn in.
+    func fonts(_ command: [String: Any]) throws -> [String: Any] {
+        guard let view = try textView(at: command), let length = read(view, kAXNumberOfCharactersAttribute) as? Int else { throw Failure("no text there") }
+        var range = CFRange(location: 0, length: min(length, 2_000)), value: CFTypeRef?
+        AXUIElementCopyParameterizedAttributeValue(view, kAXAttributedStringForRangeParameterizedAttribute as CFString, AXValueCreate(.cfRange, &range)!, &value)
+        guard let text = value as? NSAttributedString else { throw Failure("the app does not say which font it uses") }
+        var found: [String: Int] = [:]
+        text.enumerateAttribute(NSAttributedString.Key("AXFont"), in: NSRange(location: 0, length: text.length)) { value, part, _ in
+            let font = value as? [String: Any]
+            found["\(font?["AXFontName"] as? String ?? "not given") \(font?["AXFontSize"] as? Double ?? 0)", default: 0] += part.length
+        }
+        return ["fonts": found]
+    }
+
     private func scroller(of view: AXUIElement) -> (area: AXUIElement, bar: AXUIElement)? {
         var element: AXUIElement? = view
         while let one = element {
@@ -981,8 +1013,8 @@ final class Session {
     /// `label` and `action`, performs that action on the first exact match.
     func labelled(_ command: [String: Any]) throws -> [String: Any] {
         let prefix = command["prefix"] as? String ?? "", window = try checkedWindow()
-        let box = { (frame: CGRect?) -> [Double] in
-            frame.map { [($0.minX - window.minX) / window.width, ($0.minY - window.minY) / window.height,
+        let box = { (frame: CGRect?) -> [Double] in  // Empty for a frame without real numbers: JSON has no infinity, and the driver would end on it.
+            frame.flatMap { [$0.minX, $0.minY, $0.maxX, $0.maxY].allSatisfy(\.isFinite) ? $0 : nil }.map { [($0.minX - window.minX) / window.width, ($0.minY - window.minY) / window.height,
                          ($0.maxX - window.minX) / window.width, ($0.maxY - window.minY) / window.height] } ?? []
         }
         var found: [(element: AXUIElement, entry: [String: Any])] = [], visited = 0
@@ -1136,6 +1168,38 @@ final class Session {
         return [:]
     }
 
+    /// Every menu as text. Each is opened first: an app decides what is dim then.
+    func menus() throws -> [String: Any] {
+        guard let bar = read(AXUIElementCreateApplication(pid), kAXMenuBarAttribute) else { throw Failure("the app has no menu bar") }
+        var lines: [String] = []
+        func walk(_ menu: AXUIElement, _ depth: Int) {
+            for item in read(menu, kAXChildrenAttribute) as? [AXUIElement] ?? [] {
+                let title = read(item, kAXTitleAttribute) as? String ?? "", key = read(item, kAXMenuItemCmdCharAttribute) as? String ?? ""
+                let code = read(item, kAXMenuItemCmdVirtualKeyAttribute) as? Int, held = read(item, kAXMenuItemCmdModifiersAttribute) as? Int ?? 0
+                var line = String(repeating: "    ", count: depth) + (title.isEmpty ? "--" : title)
+                if !key.isEmpty || code != nil {
+                    line += "  [" + (held & 4 != 0 ? "Control-" : "") + (held & 2 != 0 ? "Option-" : "") + (held & 1 != 0 ? "Shift-" : "") + (held & 8 == 0 ? "Command-" : "")
+                        + (key.isEmpty || key.unicodeScalars.allSatisfy { $0.value < 33 || $0.value > 0xF6FF } ? "key code \(code ?? -1)" : key) + "]"
+                }
+                if !title.isEmpty, read(item, kAXEnabledAttribute) as? Bool != true { line += "  (dim)" }
+                if let mark = read(item, kAXMenuItemMarkCharAttribute) as? String, !mark.isEmpty { line += "  (\(mark))" }
+                lines.append(line)
+                if depth < 4 { for inner in read(item, kAXChildrenAttribute) as? [AXUIElement] ?? [] { walk(inner, depth + 1) } }
+            }
+        }
+        for top in (read(bar as! AXUIElement, kAXChildrenAttribute) as? [AXUIElement] ?? []).dropFirst() {  // The first is Apple's own.
+            lines.append("\n# " + (read(top, kAXTitleAttribute) as? String ?? ""))
+            AXUIElementPerformAction(top, kAXPressAction as CFString)
+            usleep(500_000)
+            for menu in read(top, kAXChildrenAttribute) as? [AXUIElement] ?? [] {
+                walk(menu, 0)
+                AXUIElementPerformAction(menu, kAXCancelAction as CFString)
+            }
+            usleep(300_000)
+        }
+        return ["text": lines.joined(separator: "\n")]
+    }
+
     /// Moves the pointer back and forth over the editor at 120 moves a second,
     /// as a hand does. The reply says what that cost the app.
     func sweep(_ command: [String: Any]) throws -> [String: Any] {
@@ -1213,6 +1277,26 @@ final class Session {
         return ["pid": pid]
     }
 
+    /// Drags what is at `from` to `to` in about a second, as a hand does.
+    func drag(_ command: [String: Any]) throws -> [String: Any] {
+        let frame = try checkedWindow(), from = try point(command["from"], in: frame), to = try point(command["to"], in: frame)
+        mouse(.mouseMoved, from)
+        usleep(500_000)
+        mouse(.leftMouseDown, from)
+        usleep(UInt32((command["hold_ms"] as? Double ?? 150) * 1_000))
+        let steps = command["steps"] as? Int ?? 60
+        for step in 1...steps {
+            let part = Double(step) / Double(steps)
+            mouse(.leftMouseDragged, CGPoint(x: from.x + (to.x - from.x) * part, y: from.y + (to.y - from.y) * part))
+            usleep(14_000)
+        }
+        usleep(400_000)
+        mouse(.leftMouseUp, to)
+        usleep(1_200_000)  // An item dropped nowhere flies back first.
+        let after = try checkedWindow()
+        return ["window_moved": [after.minX - frame.minX, after.minY - frame.minY]]
+    }
+
     func quit() -> [String: Any] {
         watcher?.stop()
         watcher = nil
@@ -1246,6 +1330,7 @@ final class Session {
         case "ready": return try ready(command)
         case "text_at": return try textAt(command)
         case "view": return try view(command)
+        case "fonts": return try fonts(command)
         case "drag_bar": return try dragBar(command)
         case "hover": return try hover(command)
         case "focus": return focus()
@@ -1270,7 +1355,9 @@ final class Session {
         case "crash": return try crash()
         case "shortcut": return shortcut(command)
         case "menu": return try menu(command)
+        case "menus": return try menus()
         case "sweep": return try sweep(command)
+        case "drag": return try drag(command)
         case "alive": return ["alive": pid > 0 && kill(pid, 0) == 0]
         case "quit": return quit()
         default: throw Failure("unknown command")

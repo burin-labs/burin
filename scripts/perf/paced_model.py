@@ -25,6 +25,8 @@ class PacedModel:
         self.sent_ns = []        # When each piece of the reply left.
         self.finished = False
         self.failure = None
+        self.last = None         # The agent's latest request, as Burin sent it.
+        self.received = []       # Every question as it came, with its time. A test may write it down.
         self.go = threading.Event()  # Clear it to keep a reply back until a reader is in place.
         self.go.set()
         model = self
@@ -62,11 +64,13 @@ class PacedModel:
                     return
                 streams = bool(request.get("stream"))
                 model.requests.append("stream" if streams else "helper")
+                model.received.append({"at": time.time(), "request": request})
                 if not streams:
                     self.answer({"id": "perf", "object": "chat.completion", "model": MODEL, "choices": [
                         {"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": helper(request)}}],
                         "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}})
                     return
+                model.last = request
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Connection", "close")
@@ -80,6 +84,14 @@ class PacedModel:
             def stream(self):
                 text = reply if isinstance(reply, str) else reply(model.requests.count("stream"))
                 model.go.wait(120)
+                if isinstance(text, dict):  # One tool call, {"name": ..., "arguments": {...}}, in the protocol's own form.
+                    call = {"index": 0, "id": f"call_{len(model.requests)}", "type": "function",
+                            "function": {"name": text["name"], "arguments": json.dumps(text["arguments"])}}
+                    self.event({"role": "assistant", "tool_calls": [call]})
+                    self.event({}, "tool_calls")
+                    self.wfile.write(b"data: [DONE]\n\n")
+                    model.finished = True
+                    return
                 start = time.monotonic()
                 for index, at in enumerate(range(0, len(text), chunk_length)):
                     # Against the start, so one late piece does not slow the rest.

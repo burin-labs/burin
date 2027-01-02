@@ -65,7 +65,7 @@ COMMON = {
 KEYMAPS = {
     # Command-B is Burin's assistant panel. Builds before the native window have
     # no shortcut for the file sidebar, so that toggle is invalid on them.
-    "burin": {**COMMON, "sidebar": "cmd+ctrl+s", "assistant": "cmd+b", "terminal": "cmd+`", "chat": "cmd+l", "chat_at": [0.86, 0.4],
+    "burin": {**COMMON, "sidebar": "cmd+ctrl+s", "assistant": "cmd+b", "terminal": "ctrl+`", "chat": "cmd+l", "chat_at": [0.86, 0.4],
               "chat_box": [0.85, 0.87],  # Clicked, as on some builds the shortcut leaves the keys elsewhere.
               "project_window": "first"},
     "vscode": {**COMMON, "sidebar": "cmd+b", "terminal": "ctrl+`"},
@@ -2065,6 +2065,8 @@ class Trial:
 
     def run_without_input(self):
         self.measure("launch_cold", lambda: self.launch(capture=False))
+        if "launch_cold" not in self.scenarios and not self.skips("launch_warm"):
+            self.launch(capture=False)  # As in run_with_input.
         self.driver("quit")
         self.measure("launch_warm", lambda: self.launch(capture=False))
         self.measure("idle_empty", self.idle)
@@ -2086,6 +2088,8 @@ class Trial:
 
     def run_with_input(self):
         self.measure("launch_cold", self.launch)
+        if "launch_cold" not in self.scenarios and not self.skips("launch_warm"):
+            self.launch()  # A new copy of an app starts cold, whatever the next launch is called.
         self.driver("quit")
         self.measure("launch_warm", self.launch)
         if "launch_warm" not in self.scenarios:
