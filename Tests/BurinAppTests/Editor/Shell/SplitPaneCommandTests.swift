@@ -16,6 +16,9 @@ final class SplitPaneCommandTests: XCTestCase {
     private var documents: OpenDocuments!
     private var left: DocumentModel!
     private var right: DocumentModel!
+    /// Of a stand-in for the model.
+    private var asked: [InlineEditService.Request] = []
+    private var modelAnswer = ""
 
     override func setUp() async throws {
         try show(sameFile: false)
@@ -140,6 +143,69 @@ final class SplitPaneCommandTests: XCTestCase {
         }
         editors[1].undo(nil)
         XCTAssertEqual(left.content, "original\n", "the step before it is still there")
+    }
+
+    /// Return asks the model and then accepts its answer, all from the one field.
+    func testAnInlineEditIsAskedForAndAcceptedWithTheKeyboard() throws {
+        try close()
+        try show(sameFile: true)
+        func fields(in view: NSView? = nil) -> [NSTextField] {
+            guard let view = view ?? window.contentView else { return [] }
+            view.layoutSubtreeIfNeeded()
+            return [view as? CommandPaletteNSTextField].compactMap { $0 } + view.subviews.flatMap { fields(in: $0) }
+        }
+        func press(_ key: Selector) { window.firstResponder?.doCommand(by: key) }
+        func answer() -> InlineEditService.State? { inlineEdits.state(in: split.focusedPane, of: left) }
+        func startEdit(of editor: NativeEditorTextView, wish: String) throws {
+            XCTAssertTrue(window.makeFirstResponder(editor))
+            editor.setSelectedRange(NSRange(location: 0, length: 8))
+            NotificationCenter.default.post(name: .inlineAIEdit, object: nil)
+            TestWait.until("one field, with the keyboard", limit: 10, lastSeen: "\(fields())") {
+                let fields = fields()
+                return fields.count == 1 && fields[0].currentEditor() != nil
+            }
+            let half = try XCTUnwrap(editor.enclosingScrollView)
+            let field = try XCTUnwrap(fields().first)
+            XCTAssertTrue(half.convert(half.bounds, to: nil).contains(field.convert(NSPoint.zero, to: nil)), "the field is in the other half")
+            field.currentEditor()?.insertText(wish)
+        }
+        func ask(_ text: String) {
+            modelAnswer = text
+            press(#selector(NSResponder.insertNewline(_:)))
+            TestWait.until("the answer", limit: 10, lastSeen: "\(String(describing: answer()))") {
+                if case .ready = answer() { return true }
+                return false
+            }
+            XCTAssertEqual(left.content, "original\n", "nothing changes before it is accepted")
+            XCTAssertNotNil(fields().first?.currentEditor(), "the answer took the keyboard")
+        }
+
+        for editor in editors { try startEdit(of: editor, wish: "left alone") }
+        XCTAssertEqual(asked, [])
+        press(#selector(NSResponder.cancelOperation(_:)))
+
+        try startEdit(of: editors[0], wish: "longer")
+        ask("first answer")
+        // Another wish is another question, not a yes.
+        fields().first?.currentEditor()?.insertText(" please")
+        ask("second answer")
+        let range = NSRange(location: 0, length: 8)
+        XCTAssertEqual(asked, ["longer", "longer please"].map { .init(instruction: $0, code: "original", range: range) })
+
+        press(#selector(NSResponder.insertNewline(_:)))
+        XCTAssertEqual(left.content, "second answer\n")
+        TestWait.until("the field gone", limit: 10) { fields().isEmpty }
+        XCTAssertTrue(window.firstResponder === editors[0])
+        editors[0].undo(nil)
+        XCTAssertEqual(left.content, "original\n")
+
+        try startEdit(of: editors[1], wish: "shorter")
+        ask("dropped")
+        press(#selector(NSResponder.cancelOperation(_:)))
+        XCTAssertNil(answer())
+        XCTAssertEqual(left.content, "original\n")
+        XCTAssertTrue(window.firstResponder === editors[1])
+        XCTAssertEqual(editors[1].selectedRange(), range)
     }
 
     /// Two requests at once end in any order. Each shows up only where it was
@@ -318,7 +384,11 @@ final class SplitPaneCommandTests: XCTestCase {
         split.split(direction: .horizontal)
         split.selectFile(right.filePath)
         destination = CodeDestination()
-        inlineEdits = InlineEditService(documents: documents, split: split) { _, _ in "" }
+        asked = []
+        inlineEdits = InlineEditService(documents: documents, split: split) { [weak self] request, _ in
+            self?.asked.append(request)
+            return self?.modelAnswer ?? ""
+        }
         let hosting = NSHostingView(rootView: SplitEditorView(
             splitState: split,
             themeManager: .shared,
