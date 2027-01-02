@@ -321,7 +321,7 @@ fn own_places(harness: Harness) -> OwnPlaces {
   }
   const parts = (inner ?? "").split("/")
   const depth = OWN_PROJECTS[parts[0]]
-  const kept = depth != nil && len(parts) >= depth && !parts[depth - 1].starts_with(".")
+  const kept = depth != nil && len(parts) >= depth && !(parts[depth - 1] ?? ".").starts_with(".")
   return {folder: own, closed: [place(settings)], root: root, project: kept ? root : nil}
 }
 
