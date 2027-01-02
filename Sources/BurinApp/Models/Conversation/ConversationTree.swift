@@ -55,7 +55,7 @@ class ConversationTree: ObservableObject {
     /// Every change publishes `objectWillChange`, including streamed text.
     @Published var nodes: [UUID: ChatNode] = [:] {
         willSet { if !isAppendingStreamedText { structureWillChange.send() } }
-        didSet { cachedActivePath = nil }
+        didSet { invalidate() }
     }
     @Published private(set) var rootId: UUID?
 
@@ -68,6 +68,7 @@ class ConversationTree: ObservableObject {
 
     /// Cached active path — invalidated on any tree mutation
     private var cachedActivePath: [ChatNode]?
+    private var cachedUnansweredMessageID: UUID??
 
     /// Returns the linear path from the root through each newest child (cached)
     func activePath() -> [ChatNode] {
@@ -83,11 +84,26 @@ class ConversationTree: ObservableObject {
         return path
     }
 
+    /// A tool step or a reply answers the message. Activity notices do not.
+    func unansweredMessageID() -> UUID? {
+        if let cached = cachedUnansweredMessageID { return cached }
+        let path = activePath()
+        let newest = path.lastIndex { $0.entry.kind == .userMessage }
+        let unanswered = newest.flatMap { index in
+            path[(index + 1)...].allSatisfy { node in
+                node.entry.notice != nil || (node.entry.stream != .conversation && node.entry.kind != .toolCall)
+            } ? path[index].id : nil
+        }
+        cachedUnansweredMessageID = .some(unanswered)
+        return unanswered
+    }
+
     /// Invalidate the derived path cache. Mutations assign `@Published` storage,
     /// which already emits `objectWillChange`; sending it again doubles every
     /// SwiftUI invalidation on the streaming hot path.
     private func invalidate() {
         cachedActivePath = nil
+        cachedUnansweredMessageID = nil
     }
 
     /// Append a node as a child of the given parent (or as root if no parent)

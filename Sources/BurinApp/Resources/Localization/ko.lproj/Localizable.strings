@@ -2587,7 +2587,6 @@
 "Retask…" = "다시 지정…";
 "Retention is set by the account/project data_retention mode, not by the Converse request Harn sends. AWS documents store: false on its Responses surface as insufficient for guaranteed zero retention." = "보존은 Converse 요청을 Harn이 보내는 방식이 아니라 계정/프로젝트 data_retention 모드에 의해 결정됩니다. AWS는 Responses 표면의 store: false를 보장된 무보존에 충분하지 않다고 문서화합니다.";
 "Retry" = "다시 시도";
-"Retry from here" = "여기서부터 다시 시도";
 "Retry gaps" = "누락 부분 다시 시도";
 "Retry requested for known context gaps." = "알려진 컨텍스트 간극에 대해 다시 시도해 달라는 요청이 있었습니다.";
 "Reuse last debug prompt on play" = "재생 시 마지막 디버그 프롬프트 재사용";
@@ -3152,6 +3151,7 @@
 "The reviewer did not approve this: %@" = "검토자가 이를 승인하지 않았습니다: %1$@";
 "The rewind preview is out of date. Preview rewind again." = "되감기 미리보기가 최신이 아닙니다. 미리보기를 다시 되감으세요.";
 "The screenshot that will be attached" = "첨부될 스크린샷";
+"The selected message is not available in saved history." = "선택한 메시지가 저장된 기록에 없습니다.";
 "The selected model" = "선택된 모델";
 "The target working tree has uncommitted changes. Commit, stash, or discard them before applying delegated work." = "대상 작업 트리에 커밋되지 않은 변경 사항이 있습니다. 위임된 작업을 적용하기 전에 커밋, 스태시 또는 폐기하세요.";
 "Theme" = "테마";

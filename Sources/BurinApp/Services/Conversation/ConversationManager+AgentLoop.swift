@@ -17,12 +17,23 @@ extension ConversationManager {
         case failed(HarnTurnFailure)
     }
 
+    enum PromptDelivery: Equatable {
+        case send
+        case continueSaved
+        case replaceAnswer(before: String)
+    }
+
     // MARK: - Agent loop entry point
 
     // `prompt` is the model-facing text for a fresh user turn; nil re-sends
     // the last user bubble, as plan mode does.
     // swiftlint:disable:next cyclomatic_complexity function_body_length
-    func runAgentLoop(preSessionReminders: [ReminderSpec] = [], prompt: String? = nil, userEntryID: UUID? = nil) async {
+    func runAgentLoop(
+        preSessionReminders: [ReminderSpec] = [],
+        prompt: String? = nil,
+        userEntryID: UUID? = nil,
+        delivery: PromptDelivery = .send
+    ) async {
         let ownerRoot = projectRoot
         let ownerDraft = draftConversationID
         let ownerGeneration = executionGeneration
@@ -40,7 +51,15 @@ extension ConversationManager {
             acceptAssistantTurn(task: task)
         }
         let userContent = userEntry?.userTurnContent
-        var promptMessageId = userEntry?.id.uuidString
+        var cutBeforeMessageId: String?
+        var promptMessageId = userEntry?.injectMessageId ?? userEntry?.id.uuidString
+        switch delivery {
+        case .send: break
+        case .continueSaved: promptMessageId = userEntry?.callerMessageId
+        case .replaceAnswer(let boundary):
+            cutBeforeMessageId = boundary
+            promptMessageId = UUID().uuidString
+        }
         var sessionStart = harnSessionStart()
         let historyContext = chatHistory.isFor(ownerRoot) ? chatHistory.bindingContext(for: savedChatID) : nil
         let modelRegistry = ModelRegistry.shared
@@ -248,7 +267,7 @@ extension ConversationManager {
         var pendingReminders: [ReminderSpec] = preSessionReminders
             + sessionStartResponse.reminders
             + contextDigestReminders
-        var promptContentForNextAttempt = userContent?.promptContent ?? initialPromptContent(
+        var promptContentForNextAttempt = delivery == .continueSaved ? [] : userContent?.promptContent ?? initialPromptContent(
             for: pendingTask,
             prompt: prompt,
             imageBlocks: []
@@ -291,6 +310,8 @@ extension ConversationManager {
                 stopHookActive: stopHookActive,
                 promptContent: promptContentForNextAttempt,
                 promptMessageId: promptMessageId,
+                cutBeforeMessageId: cutBeforeMessageId,
+                userEntryID: userEntry?.id,
                 sessionStart: sessionStart,
                 preSessionReminders: pendingReminders
             )
@@ -298,6 +319,7 @@ extension ConversationManager {
             guard ownsTurn(requiresOriginalRoot: false) else { return }
             promptContentForNextAttempt = nil
             promptMessageId = nil
+            cutBeforeMessageId = nil
             if let representedSessionID { sessionStart = .resume(representedSessionID) }
             pendingReminders = []
 
@@ -405,6 +427,8 @@ extension ConversationManager {
         stopHookActive: Bool,
         promptContent: [HarnValue]?,
         promptMessageId: String?,
+        cutBeforeMessageId: String?,
+        userEntryID: UUID?,
         sessionStart: HarnSessionStart,
         preSessionReminders: [ReminderSpec] = []
     ) async -> AgentLoopAttemptOutcome {
@@ -500,12 +524,21 @@ extension ConversationManager {
                 projectRoot: env.projectRoot,
                 promptContent: promptContent,
                 promptMessageId: promptMessageId,
+                cutBeforeMessageId: cutBeforeMessageId,
                 sessionStart: sessionStart,
                 preSessionReminders: preSessionReminders,
                 agentMode: executionChatMode.rawValue.lowercased(),
                 includeCanonicalRecap: Self.hasNotebookIntent(promptContent),
                 sessionInputs: inputStorage,
                 usageSettlement: usageSettlement,
+                onHistoryCut: { [weak self] in
+                    guard let self, let userEntryID, self.activeVMGeneration == generation else { return }
+                    self.tree.updateEntry(id: userEntryID) {
+                        $0.historyAnchor = nil
+                        $0.callerMessageId = nil
+                        $0.injectMessageId = promptMessageId
+                    }
+                },
                 onPromptDispatched: { [weak self, weak vmBridge] in
                     Task { @MainActor in
                         guard let self, let vmBridge, self.activeVMGeneration == generation,
@@ -669,6 +702,9 @@ extension ConversationManager {
             // remedy instead of the bridge's termination summary.
             if let setupNotice = HarnPromptFailureNotice.message(for: vmError) {
                 return HarnTurnFailure(message: setupNotice)
+            }
+            if case .historyBoundaryUnavailable = vmError {
+                return HarnTurnFailure(message: L10n.Chat.messageNotInHistory)
             }
             if let promptError = vmError.promptErrorData {
                 return HarnPromptFailureNotice.failure(for: promptError)

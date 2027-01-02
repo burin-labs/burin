@@ -2587,7 +2587,6 @@
 "Retask…" = "Riassegna…";
 "Retention is set by the account/project data_retention mode, not by the Converse request Harn sends. AWS documents store: false on its Responses surface as insufficient for guaranteed zero retention." = "La conservazione è impostata dalla modalità data_retention dell’account/progetto, non dalla richiesta Converse inviata da Harn. AWS documenta store: false sulla superficie Responses come insufficiente per una conservazione zero garantita.";
 "Retry" = "Riprova";
-"Retry from here" = "Riprova da qui";
 "Retry gaps" = "Riprova i gap";
 "Retry requested for known context gaps." = "Richiesto un nuovo tentativo per le lacune note del contesto.";
 "Reuse last debug prompt on play" = "Riutilizza l'ultimo prompt di debug all'avvio";
@@ -3152,6 +3151,7 @@
 "The reviewer did not approve this: %@" = "Il revisore non ha approvato questo: %1$@";
 "The rewind preview is out of date. Preview rewind again." = "L’anteprima del rewind è obsoleta. Riesegui il rewind dell’anteprima.";
 "The screenshot that will be attached" = "Lo screenshot che verrà allegato";
+"The selected message is not available in saved history." = "Il messaggio selezionato non è disponibile nella cronologia salvata.";
 "The selected model" = "Il modello selezionato";
 "The target working tree has uncommitted changes. Commit, stash, or discard them before applying delegated work." = "L'albero di lavoro di destinazione ha modifiche non commitate. Effettua il commit, mettile in stash o scartale prima di applicare il lavoro delegato.";
 "Theme" = "Tema";

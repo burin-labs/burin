@@ -47,6 +47,15 @@ extension ChatHistoryService {
         rememberOpenChat()
     }
 
+    /// A missing or unreadable store cannot confirm a deletion.
+    func isDeletedFromStore(_ sessionID: String) async -> Bool {
+        guard let projectRoot else { return false }
+        let store = HarnCanonicalSessionStore(projectRoot: URL(fileURLWithPath: projectRoot, isDirectory: true))
+        return await Task.detached(priority: .userInitiated) {
+            store.exists && (try? store.hasSession(sessionID)) == false
+        }.value
+    }
+
     /// Open a session Harn already forked from `sourceId`'s parent as a new
     /// conversation beside it. `title` names a fork made outside REST.
     func adoptForkedSession(

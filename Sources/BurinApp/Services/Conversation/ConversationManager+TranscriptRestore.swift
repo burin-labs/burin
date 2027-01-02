@@ -25,11 +25,13 @@ extension ConversationManager {
         }
         // A turn or rewind may start while boundaries are in flight. Attach only
         // the acknowledged history position and message id to matching old
-        // rows; preserve all live text, tool progress and ordering.
+        // rows; preserve all live text, tool progress and ordering. A row with
+        // a wire id of its own was sent again, so its old position is gone.
         for projected in restored {
             guard let anchor = projected.historyAnchor, let callerMessageId = projected.callerMessageId,
                   let current = tree.nodes[projected.id]?.entry,
-                  current.kind == .userMessage, current.text == projected.text else { continue }
+                  current.kind == .userMessage, current.injectMessageId == nil,
+                  current.text == projected.text else { continue }
             tree.updateEntry(id: projected.id) { entry in
                 entry.historyAnchor = anchor
                 entry.callerMessageId = callerMessageId

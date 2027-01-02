@@ -2587,7 +2587,6 @@
 "Retask…" = "重新指派…";
 "Retention is set by the account/project data_retention mode, not by the Converse request Harn sends. AWS documents store: false on its Responses surface as insufficient for guaranteed zero retention." = "保留由账户/项目 data_retention 模式决定，而不是由 Harn 发送的 Converse 请求决定。AWS 在其 Responses 界面上将 store: false 文档化为不足以保证零保留。";
 "Retry" = "重试";
-"Retry from here" = "从此处重试";
 "Retry gaps" = "重试间隙";
 "Retry requested for known context gaps." = "因已知上下文缺口请求重试。";
 "Reuse last debug prompt on play" = "播放时重用上次调试提示";
@@ -3152,6 +3151,7 @@
 "The reviewer did not approve this: %@" = "审阅者未批准此内容：%1$@";
 "The rewind preview is out of date. Preview rewind again." = "回退预览已过期。请重新预览回退。";
 "The screenshot that will be attached" = "将附加的截图";
+"The selected message is not available in saved history." = "所选消息不在已保存的历史记录中。";
 "The selected model" = "所选模型";
 "The target working tree has uncommitted changes. Commit, stash, or discard them before applying delegated work." = "目标工作树有未提交的更改。请在应用委派工作前提交、暂存或丢弃它们。";
 "Theme" = "主题";

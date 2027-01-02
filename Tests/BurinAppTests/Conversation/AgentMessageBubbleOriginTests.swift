@@ -45,7 +45,7 @@ final class AgentMessageBubbleOriginTests: XCTestCase {
         var entry = ChatEntry(kind: .userMessage, text: "Hello", origin: .ideUser, stream: .conversation)
         entry.isUnsent = true
         var retries = 0
-        let view = AgentMessageBubble(entry: entry, onRetryUnsent: { retries += 1 })
+        let view = AgentMessageBubble(entry: entry, missingReply: L10n.Chat.notSent, onRetryUnsent: { retries += 1 })
         XCTAssertNoThrow(try view.inspect().find(text: L10n.Chat.notSent))
         try view.inspect().find(button: L10n.Chat.sendAgain).tap()
         XCTAssertEqual(retries, 1)

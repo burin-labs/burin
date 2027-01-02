@@ -222,6 +222,184 @@ final class LocalModelTurnReadinessTests: XCTestCase {
         XCTAssertTrue(manager.offersRetry(at: stop), stop.text)
     }
 
+    /// In a trusted folder Harn records files for rewind, by message id.
+    func testARetryReachesTheModelInATrustedFolder() async throws {
+        try await assertRetryReachesTheModel(.trusted)
+    }
+
+    func testARetryReachesTheModelInAnUntrustedFolder() async throws {
+        try await assertRetryReachesTheModel(.untrusted)
+    }
+
+    /// Once Harn holds an answer, the retry has to take its place.
+    func testARetryOfAnAnsweredMessageSendsItOnceInATrustedFolder() async throws {
+        try await assertRetryReachesTheModel(.trusted, answer: "Hello.\n\n##DONE##")
+    }
+
+    func testARetryOfAnAnsweredMessageSendsItOnceInAnUntrustedFolder() async throws {
+        try await assertRetryReachesTheModel(.untrusted, answer: "Hello.\n\n##DONE##")
+    }
+
+    /// Retry must still replace the answer after a restart.
+    func testARetryAfterARestartSendsTheMessageOnce() async throws {
+        try await assertRetryReachesTheModel(.trusted, answer: "Hello.\n\n##DONE##", before: .restart)
+    }
+
+    /// A reopened chat shows a message before Harn has said where it stands.
+    func testARetryAfterARestartWithoutAHistoryPositionSendsTheMessageOnce() async throws {
+        try await assertRetryReachesTheModel(.untrusted, answer: "Hello.\n\n##DONE##", before: .restartWithoutPosition)
+    }
+
+    /// Cutting at a guessed place would lose messages, so the retry stops instead.
+    func testARetryOfAMessageHarnDoesNotHoldStopsAndSaysSo() async throws {
+        try await assertRetryReachesTheModel(.trusted, answer: "Hello.\n\n##DONE##", before: .unknownID)
+    }
+
+    private enum BeforeRetry { case nothing, restart, restartWithoutPosition, unknownID }
+
+    /// Without `answer` the first run is stopped before the model says anything.
+    private func assertRetryReachesTheModel(
+        _ trust: WorkspaceTrustLevel, answer: String? = nil,
+        before: BeforeRetry = .nothing
+    ) async throws {
+        let root = try makeTemporaryDirectory(prefix: "retry-after-stop")
+        try isolateRuntime(root: root)
+        // Naming the chat streams too. It would count as the agent asking again.
+        try SessionTitleSettings.update { $0.mode = .off }
+        let modelID = "devstral-small-2:24b"
+        let ready = expectation(description: "loopback ready")
+        let endpoint = try LocalModelEndpoint(
+            ready: ready, liveModel: modelID, answer: answer ?? "Hello.", holdAgentResponse: answer == nil
+        )
+        defer { endpoint.stop() }
+        await fulfillment(of: [ready], timeout: 5)
+        setenv("OLLAMA_HOST", try XCTUnwrap(endpoint.baseURL), 1)
+        await NotebookProbe.preserveModelSelection(in: self)
+        XCTAssertTrue(ModelRegistry.shared.selectModel(try XCTUnwrap(ModelRegistry.shared.model(id: modelID, provider: .ollama))))
+        await ModelRegistry.shared.waitForSelection()
+        let project = root.appendingPathComponent("project")
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: false)
+        let manager = try await makeManager(project: project)
+        _ = WorkspaceTrustStore.shared.setTrustLevel(trust, forProjectRoot: project.path)
+        defer { manager.cancelCurrentOperation(); manager.workspaceRuntime.retire() }
+        endpoint.releaseInventory()
+
+        let message = "Say hello without using tools."
+        XCTAssertTrue(manager.startTurn(message, images: [], contentBlocks: []))
+        guard await requestArrives(1, at: endpoint, for: manager) else { return XCTFail("the first message: \(texts(manager))") }
+        if answer != nil {
+            await TestWait.until("the first answer") { !manager.isProcessing }
+            XCTAssertTrue(texts(manager).contains { $0.contains("Hello.") }, "the first answer: \(texts(manager))")
+        }
+        await stopAndWait(manager)
+
+        let earlier = endpoint.agentRequests.count
+        let bubble = try XCTUnwrap(manager.entries.last { $0.kind == .userMessage })
+        switch before {
+        case .nothing: break
+        case .restart: manager.workspaceRuntime.retire()
+        case .restartWithoutPosition:
+            manager.workspaceRuntime.retire()
+            XCTAssertNotNil(bubble.callerMessageId)
+            manager.tree.updateEntry(id: bubble.id) { $0.historyAnchor = nil }
+        case .unknownID:
+            return await assertRetryOfAnUnknownMessageStops(bubble, in: manager, at: endpoint)
+        }
+        manager.retryLastResponse()
+        let retried = await requestArrives(earlier + 1, at: endpoint, for: manager)
+        XCTAssertTrue(retried, "the retry ended without asking the model. The chat shows: \(texts(manager))")
+        if retried {
+            let asked = endpoint.agentRequests.map(\.body)
+            for request in [asked[0], asked[earlier]] {
+                XCTAssertEqual(request.components(separatedBy: message).count - 1, 1, "model: \(outline(request))")
+            }
+        }
+        XCTAssertFalse(texts(manager).contains { $0.contains(L10n.Chat.messageNotInHistory) }, "the chat shows: \(texts(manager))")
+        if answer != nil { await manager.agentTask?.value }
+        await stopAndWait(manager)
+        XCTAssertEqual(manager.entries.filter { $0.kind == .userMessage }.map(\.text), [message])
+
+        // Whether the chat still works afterwards.
+        let asked = endpoint.agentRequests.count
+        XCTAssertTrue(manager.startTurn("Now say goodbye.", images: [], contentBlocks: []))
+        let next = await requestArrives(asked + 1, at: endpoint, for: manager)
+        XCTAssertTrue(next, "the next message did not reach the model either. The chat shows: \(texts(manager))")
+        await stopAndWait(manager)
+
+        let resent = try XCTUnwrap(manager.tree.nodes[bubble.id]?.entry)
+        if answer != nil {
+            XCTAssertNotNil(resent.historyAnchor, "the message must stay one that can be rewound")
+            XCTAssertNotEqual(resent.callerMessageId, bubble.callerMessageId)
+            XCTAssertTrue(texts(manager).contains { $0.contains("Hello.") }, "the first answer stays in the chat")
+        }
+        let rows = try await reopenedChat(of: manager, endingWith: "Now say goodbye.")
+        XCTAssertEqual(rows.filter { $0.kind == "user" }.map(\.text), [message, "Now say goodbye."])
+        guard answer != nil else { return }
+        // The chat may not show an answer that the model doesn't know, or hide one that it does.
+        let shown = rows.filter { $0.kind == "assistant" && $0.text.contains("Hello.") }.count
+        // A turn may also ask small side questions. The longest request carries the history.
+        let requests = endpoint.agentRequests[asked...].map { outline($0.body) }
+        let told = requests.max { $0.count < $1.count } ?? []
+        let known = told.filter { $0.hasPrefix("assistant: ") && $0.contains("Hello.") }.count
+        XCTAssertEqual(shown, known, "chat: \(rows.map(\.text)), model: \(told)")
+        XCTAssertEqual(known, 1)
+    }
+
+    private func assertRetryOfAnUnknownMessageStops(
+        _ bubble: ChatEntry, in manager: ConversationManager, at endpoint: LocalModelEndpoint
+    ) async {
+        let earlier = endpoint.agentRequests.count
+        XCTAssertNotNil(bubble.historyAnchor)
+        manager.tree.updateEntry(id: bubble.id) { $0.callerMessageId = "unknown" }
+        manager.retryLastResponse()
+        await manager.agentTask?.value
+        XCTAssertEqual(endpoint.agentRequests.count, earlier, "the model must not be asked")
+        let reason = L10n.Chat.messageNotInHistory
+        await TestWait.until("the reason in the chat") { self.texts(manager).contains { $0.contains(reason) } }
+        XCTAssertTrue(texts(manager).contains { $0.contains(reason) }, "the chat shows: \(texts(manager))")
+    }
+
+    /// The saved rows up to the person's message `last`, after quitting: Harn's
+    /// processes are gone, and a new chat list knows only what Harn has stored.
+    private func reopenedChat(of manager: ConversationManager, endingWith last: String) async throws -> ArraySlice<SavedMessage> {
+        let session = try XCTUnwrap(manager.representedSessionID)
+        manager.workspaceRuntime.retire()
+        await ProjectSessionServer.shared.stopAll()
+        let history = ChatHistoryService(projectRoot: manager.projectRoot)
+        await history.load()
+        let chat = try XCTUnwrap(history.conversations.first { $0.canonicalSessionID == session }?.id)
+        history.hydrateChats([chat])
+        func rows() -> [SavedMessage] { history.conversation(id: chat)?.messages ?? [] }
+        func end() -> Int? { rows().lastIndex { $0.kind == "user" && $0.text == last } }
+        await TestWait.until("the saved chat") { end() != nil && !history.hydratingChats.contains(chat) }
+        return rows()[...(try XCTUnwrap(end()))]
+    }
+
+    /// Waits until the agent itself has asked the model `count` times.
+    private func requestArrives(_ count: Int, at endpoint: LocalModelEndpoint, for manager: ConversationManager) async -> Bool {
+        await TestWait.until("request \(count) or the end of the run") {
+            // A new message is not "processing" until its hooks have run.
+            endpoint.agentRequests.count >= count || !(manager.isProcessing || manager.admittingTurn)
+        }
+        return endpoint.agentRequests.count >= count
+    }
+
+    private func stopAndWait(_ manager: ConversationManager) async {
+        let running = manager.agentTask
+        if manager.isProcessing || manager.admittingTurn { manager.cancelCurrentOperation() }
+        await running?.value
+    }
+
+    /// Who said what in a model request, without the long instructions.
+    private func outline(_ body: String) -> [String] {
+        let json = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any]
+        return (json?["messages"] as? [[String: Any]] ?? []).map {
+            "\($0["role"] ?? "?"): \(String(describing: $0["content"] ?? "").prefix(120))"
+        }
+    }
+
+    private func texts(_ manager: ConversationManager) -> [String] { manager.entries.map(\.text) }
+
     private func stopTurn(of manager: ConversationManager) async throws {
         let bridge = try XCTUnwrap(manager.activeVMBridge)
         let running = try XCTUnwrap(manager.agentTask)
@@ -285,6 +463,9 @@ final class LocalModelEndpoint: @unchecked Sendable {
         let path: String
         let body: String
         let kind: String
+        /// Only the agent streams. Its helpers, such as the one that sorts a
+        /// message by task, wait for a whole answer.
+        let isStreamed: Bool
         let received: Double
         var replied: Double?
     }
@@ -305,11 +486,13 @@ final class LocalModelEndpoint: @unchecked Sendable {
     private let listener: NWListener
     private let liveModel: String?
     private let answer: String?
+    private let holdAgentResponse: Bool
 
-    /// With `answer` the model says that to every question; without, nothing.
-    init(ready: XCTestExpectation, liveModel: String? = nil, answer: String? = nil) throws {
+    /// A held agent response still lets preparatory requests finish.
+    init(ready: XCTestExpectation, liveModel: String? = nil, answer: String? = nil, holdAgentResponse: Bool = false) throws {
         self.liveModel = liveModel
         self.answer = answer
+        self.holdAgentResponse = holdAgentResponse
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
         listener = try NWListener(using: parameters)
@@ -356,9 +539,11 @@ final class LocalModelEndpoint: @unchecked Sendable {
             && json?["prompt"] as? String == "" && json?["messages"] == nil
         let inference = method == "POST" && !warmup
             && ["/api/chat", "/v1/chat/completions", "/api/generate"].contains(path)
+        let isStreamed = inference && json?["stream"] as? Bool == true
         let index = state.withLock { value in
             value.requests.append(Request(phase: value.phase, method: method, path: path, body: body,
                                           kind: inference ? "inference" : warmup ? "warmup" : "inventory",
+                                          isStreamed: isStreamed,
                                           received: ProcessInfo.processInfo.systemUptime))
             return value.requests.count - 1
         }
@@ -380,10 +565,17 @@ final class LocalModelEndpoint: @unchecked Sendable {
         } else if inference {
             state.withLock { $0.inference }?.fulfill()
             let message = answer.flatMap { try? JSONEncoder().encode(["role": "assistant", "content": $0]) }
-            if let message, let model = liveModel {
-                let text = String(bytes: message, encoding: .utf8) ?? ""
+            guard let message, let model = liveModel else { return }
+            let text = String(bytes: message, encoding: .utf8) ?? ""
+            if path != "/v1/chat/completions" {
                 reply(connection, index: index, status: 200,
                       body: "{\"model\":\"\(model)\",\"message\":\(text),\"done\":true,\"done_reason\":\"stop\"}\n")
+            } else if isStreamed {
+                guard !holdAgentResponse else { return }
+                stream(connection, index: index, model: model, message: text)
+            } else {
+                let choice = "{\"index\":0,\"message\":\(text),\"finish_reason\":\"stop\"}"
+                reply(connection, index: index, status: 200, body: "{\"model\":\"\(model)\",\"choices\":[\(choice)]}")
             }
         } else if liveModel != nil, method == "GET", path == "/api/ps" {
             reply(connection, index: index, status: 200, body: #"{"models":[]}"#)
@@ -399,6 +591,17 @@ final class LocalModelEndpoint: @unchecked Sendable {
         }
     }
 
+    private func stream(_ connection: NWConnection, index: Int, model: String, message: String) {
+        func part(_ choices: String) -> String {
+            "data: {\"object\":\"chat.completion.chunk\",\"model\":\"\(model)\",\"choices\":[\(choices)]}\n\n"
+        }
+        let body = part("{\"index\":0,\"delta\":\(message),\"finish_reason\":null}")
+            + part("{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}") + "data: [DONE]\n\n"
+        state.withLock { $0.requests[index].replied = ProcessInfo.processInfo.systemUptime }
+        let text = "HTTP/1.1 200 Fixture\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n" + body
+        connection.send(content: Data(text.utf8), completion: .contentProcessed { _ in connection.cancel() })
+    }
+
     private func reply(_ connection: NWConnection, index: Int, status: Int, body: String) {
         state.withLock { $0.requests[index].replied = ProcessInfo.processInfo.systemUptime }
         let response = "HTTP/1.1 \(status) Fixture\r\nContent-Type: application/json\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
@@ -411,6 +614,8 @@ final class LocalModelEndpoint: @unchecked Sendable {
     var inferenceCount: Int {
         requests.filter { $0.kind == "inference" }.count
     }
+    /// What the agent itself asked, with the history of the chat.
+    var agentRequests: [Request] { requests.filter(\.isStreamed) }
     func beginTurn(tags: XCTestExpectation, inference: XCTestExpectation) {
         state.withLock { $0.phase = "turn"; $0.nextTags = tags; $0.inference = inference }
     }

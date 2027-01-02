@@ -177,13 +177,13 @@ extension L10n {
         static let thinking = String(localized: "Thinking")
         static let thinkingEllipsis = String(localized: "Thinking...")
         static let captureHypothesis = String(localized: "Capture hypothesis…")
-        static let retryFromHere = String(localized: "Retry from here")
         static let chooseModel = String(localized: "Choose a model")
         static let copy = String(localized: "Copy")
         static let notSent = String(localized: "Not sent")
         static let noAnswer = String(localized: "No answer")
         static let waitingForAnswer = String(localized: "Waiting for your answer")
         static let sendAgain = String(localized: "Retry")
+        static let messageNotInHistory = String(localized: "The selected message is not available in saved history.")
         static let deletedElsewhere = String(
             localized: "This chat was deleted in another window or app, so your message wasn't sent. Retry sends it in a new chat."
         )

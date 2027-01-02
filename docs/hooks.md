@@ -199,3 +199,9 @@ signal and surfaces `blockedMessage`/`blocked_message` as the reason.
 Only status `2` blocks. A hook that fails in another way, runs into its time
 limit, or cannot start gives a warning, and the tool runs. Blocking works in the
 Mac app only.
+
+The Mac app runs the prompt hook before saving your message. If the hook
+blocks it, the message stays out of the saved chat. If you quit while that
+hook is running, the message may be lost. Once the hook allows it, Burin
+saves the message before preparing the turn. A later session-start hook
+can stop the turn. The chat keeps the message so you can try again.
