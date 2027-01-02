@@ -440,7 +440,7 @@ fn host_process_lift_git_limits(harness: ProcessHostContext, params: dict) -> di
     return params
   }
   return if host_folder_trusted(host_process_default_cwd(harness)) {
-    without_git_read_only_limits(params, inherited_settings)
+    params + without_git_read_only_limits(params, inherited_settings)
   } else {
     params
   }
