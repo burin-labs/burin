@@ -61,7 +61,10 @@ extension HarnVMBridge {
             params: .object([:])
         )
         guard let object = catalog.objectValue else { throw HarnVMError.encodingFailed }
-        return try JSONEncoder().encode(ACPValue.object(object))
+        let encoder = JSONEncoder()
+        // The registry compares lists, so the same list has to read the same.
+        encoder.outputFormatting = .sortedKeys
+        return try encoder.encode(ACPValue.object(object))
     }
 
     enum LaunchPurpose: Sendable, Equatable { case agent, catalog }

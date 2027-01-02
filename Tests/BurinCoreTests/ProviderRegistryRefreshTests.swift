@@ -109,10 +109,25 @@ final class ProviderRegistryRefreshTests: XCTestCase {
         XCTAssertNotNil(registry.defaultSelectionIdentity)
     }
 
+    func testOnlyAnotherListIsAnnounced() throws {
+        let registry = ProviderRegistry(tomlContent: "")
+        let announced = expectation(forNotification: ProviderRegistry.catalogDidChange, object: registry)
+        announced.expectedFulfillmentCount = 2
+        announced.assertForOverFulfill = true
+        let list = try runtimeCatalogJSON(gemmaCapabilityTags: ["tools"])
+        try registry.refresh(catalogJSON: list)
+        let chosenFrom = registry.defaultSelectionIdentity
+        try registry.refresh(catalogJSON: list)
+        XCTAssertEqual(registry.defaultSelectionIdentity, chosenFrom)
+        try registry.refresh(catalogJSON: runtimeCatalogJSON(gemmaCapabilityTags: ["tools", "streaming"]))
+        XCTAssertNotEqual(registry.defaultSelectionIdentity, chosenFrom)
+        wait(for: [announced], timeout: 1)
+    }
+
     /// Documented contract + regression guard for the vendored-vs-runtime catalog
     /// skew. `refresh()` is AUTHORITATIVE: it wholesale-replaces storage with the
     /// Harn *runtime* catalog (`HarnVMBridge.refreshProviderRegistryFromRuntime`
-    /// calls it on every pipeline `start()`). Burin does NOT keep a parallel richer
+    /// calls it when a chat's engine starts). Burin does NOT keep a parallel richer
     /// "overlay" catalog — Harn owns the catalog/capability contract (AGENTS.md).
     /// The vendored bundled catalog may be a (possibly stale) superset; code needing
     /// its contents must read `ProviderRegistry.bundledCatalogRegistry()`, which a

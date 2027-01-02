@@ -1,6 +1,6 @@
 # Agent command networking
 
-Confined agent commands using Burin's runtime on macOS use Harn's HTTP/HTTPS
+Confined agent commands on macOS and Linux use Harn's HTTP/HTTPS
 CONNECT and SOCKS proxy.
 The OS sandbox permits their outbound connections only to that proxy. Commands
 that ignore proxy settings cannot connect directly. This applies in Auto as well
@@ -29,8 +29,12 @@ An unlisted host is refused. Review and approve a project destination rather
 than turning confinement off to make a package download work. An explicitly
 unrestricted sandbox profile retains your own network authority.
 
-Linux child network confinement still depends on a usable namespace relay;
-the AppArmor user-namespace restriction is an unresolved platform limitation.
-This Mac change does not confine Linux or Windows command destinations. DNS
-traffic and uploads to allowed hosts remain limitations of host-based policy.
-The bare-Harn runtime fallback does not receive this Burin runtime policy.
+Linux needs a private network namespace to reach the proxy. Set
+`process.netns_launcher_path` to the absolute path of the Harn namespace
+launcher in your user sandbox policy. If the launcher is missing or the host
+refuses the namespace, confined commands run offline. This can affect
+package downloads and tests that need a local server. The model connection
+uses the separate inference policy.
+
+Windows follows the mode's network policy. The proxy list covers command
+destinations. DNS traffic and uploads to permitted hosts can still carry data.

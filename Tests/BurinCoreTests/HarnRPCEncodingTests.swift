@@ -277,19 +277,23 @@ final class HarnRPCEncodingTests: XCTestCase {
         _ = await vm.waitForExit()
     }
 
-    func testStartRequestsLiveProviderCatalogAfterInitialize() async throws {
-        let files = try makeFakeHarnFiles(for: self, prefix: "harn-provider-refresh-")
+    /// Automatic chooses from the app's one model list, so a helper run must not set it.
+    func testOnlyAChatsEngineSetsTheModelList() async throws {
+        for isChat in [true, false] {
+            let files = try makeFakeHarnFiles(for: self, prefix: "harn-provider-refresh-")
+            let vm = HarnAgentTurn(binaryPath: "/usr/bin/python3", config: HarnVMConfig(
+                timeoutSeconds: 30, launchArgumentsPrefix: [files.script.path],
+                extraEnvironment: ["BURIN_FAKE_HARN_LOG": files.log.path]
+            ), keepsRuntimeAlive: isChat).bridge
+            defer { vm.close() }
+            try await vm.start(pipelinePath: files.pipeline.path, task: "test", projectRoot: files.directory.path)
 
-        let vm = fakeHarnBridge(script: files.script, log: files.log)
-
-        try await vm.start(pipelinePath: files.pipeline.path, task: "test", projectRoot: files.directory.path)
-
-        XCTAssertNotNil(
-            try readJSONRPCRequest(in: files.log, method: HarnProtocolConstants.harnProviderCatalogMethod)
-        )
-
-        vm.cancel()
-        _ = await vm.waitForExit()
+            XCTAssertNotNil(try readJSONRPCRequest(in: files.log, method: "session/prompt"))
+            let request = try readJSONRPCRequest(in: files.log, method: HarnProtocolConstants.harnProviderCatalogMethod)
+            XCTAssertEqual(request != nil, isChat)
+            vm.close()
+            _ = await vm.waitForExit()
+        }
     }
 
     func testFlowAtomsFlushAfterPromptReadyInCausalOrder() async throws {
