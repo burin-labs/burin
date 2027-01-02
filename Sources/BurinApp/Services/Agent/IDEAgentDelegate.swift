@@ -548,6 +548,12 @@ final class IDEAgentDelegate: AgentDelegate {
     }
 
     @MainActor
+    func agentShowsCard(for request: PermissionApprovalRequest) async -> Bool {
+        guard ownsTurn, let manager else { return false }
+        return await manager.approvalQueue.sessionCachedAction(for: request) == nil
+    }
+
+    @MainActor
     func agentConsumeCardApproval(tool: String, command: String) async -> Bool {
         guard ownsTurn, let manager else { return false }
         return await manager.approvalQueue.consumeCardApproval(tool: tool, command: command)

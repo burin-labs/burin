@@ -151,6 +151,10 @@ public protocol AgentDelegate: AnyObject, Sendable {
     /// return rewritten args for approval edits.
     func agentShouldExecuteTool(_ request: PermissionApprovalRequest) async -> AgentToolApprovalDecision
 
+    /// Whether `agentShouldExecuteTool` would show this request to a person now,
+    /// rather than answer it from an earlier choice.
+    func agentShowsCard(for request: PermissionApprovalRequest) async -> Bool
+
     /// A call Harn held only because the folder is untrusted. The host asks the
     /// person once whether to trust the folder; trusting records it and answers
     /// the call as a trusted folder would. Hosts with no person refuse.
@@ -281,6 +285,7 @@ public extension AgentDelegate {
             request.policyReason, "Nobody is here to answer, so the call was refused."
         ].compactMap(\.self).joined(separator: " "))
     }
+    func agentShowsCard(for request: PermissionApprovalRequest) async -> Bool { false }
     func agentShouldTrustWorkspace(for request: PermissionApprovalRequest) async -> AgentToolApprovalDecision {
         AgentToolApprovalDecision(approved: false, reason: PermissionPolicyStore.untrustedFolderRefusal)
     }

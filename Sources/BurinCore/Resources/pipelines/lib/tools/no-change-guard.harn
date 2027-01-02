@@ -5,9 +5,12 @@
 // person who says it mid-run is obeyed from the next tool call on. An
 // unclassified request limits nothing. Where a person can answer, a request that
 // leaves it open is asked about before the first change (change-consent.harn).
+// A permission card for that change is the question too, so only one comes.
 import { shell_command_from_argv } from "std/command"
 import { GitCommandRequest, git_command_plan } from "std/git"
+import { person_sees_card } from "../host/file-access"
 import { host_pipeline_input } from "../host/runtime"
+import { host_resolve_workspace_path } from "../host/workspace"
 import { mode_from_input, mode_that_asks_connected_calls } from "../runtime/agent-tool-vocabulary"
 import { person_allows_changes, person_allows_connected_call } from "../runtime/change-consent"
 import {
@@ -19,6 +22,7 @@ import {
 } from "../runtime/task-intent"
 import { resolve_turn_authority } from "../runtime/turn-authority"
 import { tool_annotations_registry } from "./annotations"
+import { declared_path_arguments, named_paths } from "./path-arguments"
 import {
   burin_read_only_command_error,
   burin_read_only_command_refusal,
@@ -90,6 +94,17 @@ fn must_ask(harness: Harness, intent: dict, call: dict) -> bool {
     && host_pipeline_input(harness.env)?.question_ui_available == true
 }
 
+/** Whether this call goes to the person next, who then sees the change itself. */
+fn person_decides_this_call(harness: Harness, call: dict) -> bool {
+  const resolver = host_pipeline_input(harness.env)?.approval_resolver ?? "host"
+  const tool_name = to_string(call?.tool_name ?? "")
+  const args = declared_path_arguments(tool_name, burin_tool_args(call)).args
+  const paths = named_paths(tool_name, args).map(
+    { path -> host_resolve_workspace_path(harness, path) },
+  )
+  return resolver == "host" && person_sees_card(harness, tool_name, args, paths)
+}
+
 /**
  * Whether a person lets this connected call through. In a mode that asks before
  * every such call they have just answered. Elsewhere they are asked here, and
@@ -147,8 +162,12 @@ pub fn with_no_change_instruction(harness: Harness) {
     }
     const intent = active_task_intent(harness)
     if !task_intent_forbids_file_changes(intent) {
-      if must_ask(harness, intent, call)
-        && !person_allows_changes(harness, to_string(call?.turn?.session_id ?? "")) {
+      if !must_ask(harness, intent, call) {
+        return next(call)
+      }
+      const session_id = to_string(call?.turn?.session_id ?? "")
+      const permission_follows = person_decides_this_call(harness, call)
+      if !person_allows_changes(harness, session_id, permission_follows) {
         return refused_result(
           call,
           not_agreed_refusal(harness.fs, tool_name),
