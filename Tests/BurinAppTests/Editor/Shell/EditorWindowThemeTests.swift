@@ -75,7 +75,7 @@ private final class ThemedWindow {
         window = NSWindow(contentRect: frame, styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(
-            rootView: EditorView(initialProjectPath: nil, launchOptions: FirstRunLaunchOptions(arguments: []))
+            rootView: EditorView(launchOptions: FirstRunLaunchOptions(arguments: []))
                 .onPreferenceChange(WorkbenchChromeFramesKey.self) { frames in
                     MainActor.assumeIsolated { self.bars = frames }
                 }
