@@ -2039,5 +2039,9 @@
   "{} has files that match no saved conversation": "{0} 中有与任何已保存会话都不匹配的文件",
   "Burin stopped this reply because your privacy settings changed.": "由于您的隐私设置已更改，Burin 已停止此回复。",
   "Burin stopped this reply because the folder is no longer trusted.": "由于该文件夹不再受信任，Burin 已停止此回复。",
-  "A server it started in the background may still be running.": "在后台启动的服务器可能仍在运行。"
+  "A server it started in the background may still be running.": "在后台启动的服务器可能仍在运行。",
+  "Not answered. /retry sends it again.": "未得到回答。/retry 会重新发送。",
+  "Could not take the message back. It stays in the conversation.": "无法撤回消息。它会保留在对话中。",
+  "There is no unanswered message to send again.": "没有可重新发送的未回答消息。",
+  "Send the last message again when it got no answer.": "在最后一条消息未得到回答时重新发送。"
 }

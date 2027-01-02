@@ -2039,5 +2039,9 @@
   "{} has files that match no saved conversation": "{0} содержит файлы, которые не относятся ни к одному сохранённому разговору",
   "Burin stopped this reply because your privacy settings changed.": "Burin остановил этот ответ, потому что ваши настройки конфиденциальности изменились.",
   "Burin stopped this reply because the folder is no longer trusted.": "Burin остановил этот ответ, потому что папка больше не является доверенной.",
-  "A server it started in the background may still be running.": "Сервер, запущенный в фоновом режиме, возможно, ещё работает."
+  "A server it started in the background may still be running.": "Сервер, запущенный в фоновом режиме, возможно, ещё работает.",
+  "Not answered. /retry sends it again.": "Без ответа. /retry отправит его снова.",
+  "Could not take the message back. It stays in the conversation.": "Не удалось отозвать сообщение. Оно остаётся в разговоре.",
+  "There is no unanswered message to send again.": "Нет сообщения без ответа, которое можно отправить снова.",
+  "Send the last message again when it got no answer.": "Отправить последнее сообщение снова, если на него нет ответа."
 }

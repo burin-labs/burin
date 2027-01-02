@@ -2039,5 +2039,9 @@
   "{} has files that match no saved conversation": "{0} contiene file che non corrispondono a nessuna conversazione salvata",
   "Burin stopped this reply because your privacy settings changed.": "Burin ha interrotto questa risposta perché le tue impostazioni sulla privacy sono cambiate.",
   "Burin stopped this reply because the folder is no longer trusted.": "Burin ha interrotto questa risposta perché la cartella non è più attendibile.",
-  "A server it started in the background may still be running.": "Un server avviato in background potrebbe essere ancora in esecuzione."
+  "A server it started in the background may still be running.": "Un server avviato in background potrebbe essere ancora in esecuzione.",
+  "Not answered. /retry sends it again.": "Senza risposta. /retry lo invia di nuovo.",
+  "Could not take the message back. It stays in the conversation.": "Impossibile ritirare il messaggio. Resta nella conversazione.",
+  "There is no unanswered message to send again.": "Non ci sono messaggi senza risposta da inviare di nuovo.",
+  "Send the last message again when it got no answer.": "Inviare di nuovo l'ultimo messaggio se non ha ricevuto risposta."
 }

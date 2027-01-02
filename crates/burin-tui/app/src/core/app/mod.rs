@@ -33,7 +33,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use super::restore::session_id_from_restore_result;
 use super::{
-    background_update::{BackgroundUpdate, PendingCheckpointSubmission},
+    background_update::{BackgroundUpdate, PendingCheckpointSubmission, PromptSave},
     deferred_command::DeferredConversationCommand,
 };
 use burin_tui_headless::control_socket::RemoteControl;
@@ -54,6 +54,7 @@ use super::overlay_data::{
     skill_catalog_pane, subagent_handoff_from_value, subagent_pane, FeedbackContext, OverlayData,
     PromptHistorySearchPane, SettingsRuntimeView, SubagentWorkerUpdate, TranscriptSearchPane,
 };
+pub(in crate::core) use queued_prompts::PromptQueueOrigin;
 pub use queued_prompts::QueuedPrompt;
 
 const DEFAULT_TOOL_RESULT_SPOOL_THRESHOLD_BYTES: usize = 32 * 1024;
@@ -551,6 +552,11 @@ pub struct App {
     /// and no turn has started yet, so Esc discards this instead of cancelling
     /// a turn.
     pub pending_checkpoint_submission: Option<PendingCheckpointSubmission>,
+    /// A stored message the person took back with Esc, until Harn has removed
+    /// it from the history.
+    pub(crate) prompt_take_back: Option<PendingCheckpointSubmission>,
+    /// The message Harn confirmed is waiting for a turn.
+    pub(crate) unanswered_message_id: Option<String>,
     /// The exact change list shown before an interactive checkpoint restore.
     pub(crate) pending_checkpoint_revert: Option<crate::commands::checkpoint::PendingRevert>,
     /// The ticket the last parked prompt was given. Bumped per submission so a
@@ -766,6 +772,7 @@ mod queued_prompts;
 pub(crate) mod rewind;
 mod rewind_branches;
 pub(super) mod route_suggestion;
+mod saved_prompt;
 pub mod session_control;
 mod session_load;
 mod session_picker;
@@ -969,6 +976,8 @@ impl App {
             custom_commands: Vec::new(),
             startup_diagnostics: Vec::new(),
             pending_checkpoint_submission: None,
+            prompt_take_back: None,
+            unanswered_message_id: None,
             pending_checkpoint_revert: None,
             last_prompt_checkpoint_ticket: 0,
             background_tx,
@@ -1063,6 +1072,7 @@ impl App {
         ViewModel {
             project_root: &self.project_root,
             timeline: &self.timeline,
+            unanswered: self.unanswered_prompt().is_some(),
             harn_timeline: &self.harn_timeline,
             runtime: &self.runtime,
             context_headroom: crate::context_headroom::current_context_headroom(
@@ -1175,6 +1185,34 @@ impl App {
             return false;
         };
         match pending {
+            PendingCommandResponse::SavePrompt {
+                ticket,
+                echoed_message_id,
+                blocks,
+            } => {
+                let save = if result["saved"] == true {
+                    self.unanswered_message_id = self
+                        .sent_prompt_identity(&echoed_message_id)
+                        .map(str::to_owned);
+                    PromptSave::Stored
+                } else {
+                    PromptSave::No
+                };
+                super::actions::prompt_save_answered(self, ticket, save);
+                if save == PromptSave::No {
+                    self.prompt_refused_late(&echoed_message_id, &blocks);
+                }
+                true
+            }
+            PendingCommandResponse::TakeBackPrompt {
+                ticket,
+                echoed_message_id,
+                blocks,
+            } => {
+                super::actions::finish_take_back(self, ticket, true);
+                self.prompt_removed_late(&echoed_message_id, &blocks);
+                true
+            }
             PendingCommandResponse::ForkSession => {
                 match session_id_from_restore_result(result) {
                     Some(session_id) => self.set_ui_notice(Some(format!("Forked conversation {session_id}."))),
@@ -1300,6 +1338,17 @@ impl App {
             return false;
         };
         match pending {
+            PendingCommandResponse::SavePrompt {
+                ticket,
+                echoed_message_id,
+                blocks,
+            } => {
+                super::actions::prompt_save_answered(self, ticket, PromptSave::No);
+                self.prompt_refused_late(&echoed_message_id, &blocks);
+            }
+            PendingCommandResponse::TakeBackPrompt { ticket, .. } => {
+                super::actions::finish_take_back(self, ticket, false);
+            }
             PendingCommandResponse::PlanMutation {
                 session_id,
                 document_id,

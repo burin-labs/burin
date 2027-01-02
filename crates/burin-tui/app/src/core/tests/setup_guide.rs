@@ -130,6 +130,8 @@ fn first_launch_key_affordance_reaches_hidden_entry_then_first_task() {
     }
     apply_action(&mut app, &transport, Action::Submit).expect("submit first task");
     settle_pending_checkpoint_submission(&mut app, &transport).expect("checkpoint settles");
+    let saved = req_rx.try_recv().expect("save request");
+    assert_eq!(saved["method"], json!("session/save_prompt"));
     let request = req_rx.try_recv().expect("first task request");
     assert_eq!(request["method"], json!("session/prompt"));
     assert_eq!(request["params"]["sessionId"], json!("first-session"));

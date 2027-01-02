@@ -569,6 +569,20 @@
       }
     },
     {
+      "name": "/retry",
+      "description": "Send the last message again when it got no answer",
+      "ide": {
+        "status": "non_goal",
+        "reason": "The native IDE retries from a control on the message instead of a terminal slash command."
+      },
+      "tui": {
+        "status": "supported",
+        "seam": "crates/burin-tui/app/src/commands/tool_calls/actions.rs (/retry) + crates/burin-tui/app/src/core/app/saved_prompt.rs",
+        "headless_supported": "non_goal",
+        "headless_reason": "/retry continues a live interactive conversation; headless runs remain atomic batch jobs."
+      }
+    },
+    {
       "name": "/rewind",
       "description": "Pick an earlier message to rewind to, the same as pressing Esc twice",
       "ide": {

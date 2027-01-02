@@ -182,6 +182,8 @@ fn enabled_checkpoint_attaches_revert_id_to_review_window() {
     app.composer.insert_str("edit the workspace");
     submit_prompt(&mut app, &transport).expect("submit prompt");
     settle_pending_checkpoint_submission(&mut app, &transport).expect("checkpoint settles");
+    let saved = req_rx.try_recv().expect("save request");
+    assert_eq!(saved["method"], json!("session/save_prompt"));
     let request = req_rx.try_recv().expect("session prompt request");
     assert_eq!(request["method"], json!("session/prompt"));
 

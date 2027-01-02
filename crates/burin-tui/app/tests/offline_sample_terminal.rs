@@ -158,17 +158,23 @@ impl SampleTerminal {
         // Close the PTY before waiting, for the reason given on the fields.
         self.master = File::open("/dev/null").unwrap();
         self.child.0.wait().unwrap();
+        let script = self.dirs[2].path().join("replies.jsonl");
+        let environment = if script.exists() {
+            recorded_model(&script).to_vec()
+        } else {
+            Vec::new()
+        };
         let (master, child) = spawn_terminal(
             Terminal::Controlling,
             self.dirs[0].path(),
-            self.dirs[1].path(),
+            &self.sample,
             self.dirs[2].path(),
             &[
                 self.sample.as_ref(),
                 "--continue".as_ref(),
                 session.as_ref(),
             ],
-            &[],
+            &environment,
         );
         self.master = master;
         self.child = child;
@@ -677,6 +683,14 @@ fn opening_a_folder_runs_none_of_its_programs_before_the_trust_question() {
     );
 }
 
+fn recorded_model(script: &Path) -> [(&str, &str); 3] {
+    [
+        ("HARN_LLM_PROVIDER", "mock"),
+        ("HARN_LLM_MODEL", "recorded-replies"),
+        ("BURIN_LLM_MOCK_PATH", script.to_str().unwrap()),
+    ]
+}
+
 /// Open `project`. `replies` is a recorded model's script, one JSON value per
 /// line; with one, edits inside the folder need no approval card.
 fn open_folder(project: &Path, trusted: bool, replies: Option<&str>) -> SampleTerminal {
@@ -704,11 +718,7 @@ fn open_folder(project: &Path, trusted: bool, replies: Option<&str>) -> SampleTe
             r#"{"privacy":{"inferenceReach":"localOnly","allowTrainingDiscounts":false},"tui":{"session":{"approvalRung":"auto"}}}"#,
         )
         .unwrap();
-        environment = vec![
-            ("HARN_LLM_PROVIDER", "mock"),
-            ("HARN_LLM_MODEL", "recorded-replies"),
-            ("BURIN_LLM_MOCK_PATH", script.to_str().unwrap()),
-        ];
+        environment = recorded_model(&script).to_vec();
     }
     let (master, child) = spawn_terminal(
         Terminal::Controlling,
@@ -726,6 +736,51 @@ fn open_folder(project: &Path, trusted: bool, replies: Option<&str>) -> SampleTe
         sample: project.to_path_buf(),
         dirs,
     }
+}
+
+#[test]
+fn a_message_survives_exit_while_git_is_busy_and_retry_answers_it_once() {
+    let project = tempfile::tempdir().unwrap();
+    std::fs::write(project.path().join("notes.txt"), "A note.").unwrap();
+    commit_sample(project.path());
+    let replies = r#"{"schemaVersion":1,"strictScopes":false}
+{"id":"auxiliary","scope":"default","consume":"sticky","match":"*","text":"{}"}
+{"id":"complete","scope":"agent.main","consume":"sticky","match":"*","text":"<user_response>Here is the answer.</user_response><done>##DONE##</done>"}
+"#;
+    let mut terminal = open_folder(project.path(), true, Some(replies));
+    terminal.wait_for("the composer", |visible| visible.contains("enter: send"));
+    let checkpoints = project.path().join(".burin/checkpoints");
+    std::fs::create_dir_all(&checkpoints).unwrap();
+    let lock = File::create(checkpoints.join(".lifecycle.lock")).unwrap();
+    lock.lock().unwrap();
+    let store = terminal.store();
+    let saved = || {
+        let query =
+            "SELECT count(*) FROM session_events WHERE kind = 'message' AND actor = 'user' \
+             AND json_extract(payload_json, '$.transcript_event.text') = 'Explain the note.'";
+        store
+            .query_row(query, [], |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    terminal.send(b"Explain the note.\r");
+    let before = terminal.wait_for("the saved message while Git is blocked", |visible| {
+        visible.contains("Explain the note.") && saved() == 1
+    });
+    assert!(!before.contains("Here is the answer."));
+    let sessions = user_sessions(&terminal);
+    assert_eq!(sessions.len(), 1);
+    terminal.restart_in_session(&sessions[0].0);
+    drop(lock);
+    terminal.wait_for("the unanswered message", |visible| {
+        visible.contains("Explain the note.") && visible.contains("/retry")
+    });
+    terminal.send(b"/retry\r");
+    let after = terminal.wait_for("the reply", |visible| {
+        visible.contains("Here is the answer.") && visible.contains(" idle ")
+    });
+    assert_eq!(after.matches("Explain the note.").count(), 1);
+    assert_eq!(saved(), 1);
+    assert_eq!(user_sessions(&terminal), sessions);
 }
 
 /// Let a recorded model make the tool `calls` in `project`, and return once its

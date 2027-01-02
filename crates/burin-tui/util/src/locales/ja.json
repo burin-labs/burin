@@ -2039,5 +2039,9 @@
   "{} has files that match no saved conversation": "{0} には、保存済みのどの会話にも対応しないファイルがあります",
   "Burin stopped this reply because your privacy settings changed.": "プライバシー設定が変更されたため、Burin はこの応答を停止しました。",
   "Burin stopped this reply because the folder is no longer trusted.": "フォルダーが信頼されなくなったため、Burin はこの応答を停止しました。",
-  "A server it started in the background may still be running.": "バックグラウンドで起動したサーバーがまだ動作している可能性があります。"
+  "A server it started in the background may still be running.": "バックグラウンドで起動したサーバーがまだ動作している可能性があります。",
+  "Not answered. /retry sends it again.": "未回答です。/retry で再送信します。",
+  "Could not take the message back. It stays in the conversation.": "メッセージを取り消せませんでした。会話に残ります。",
+  "There is no unanswered message to send again.": "再送信できる未回答のメッセージはありません。",
+  "Send the last message again when it got no answer.": "回答がなかった最後のメッセージを再送信します。"
 }

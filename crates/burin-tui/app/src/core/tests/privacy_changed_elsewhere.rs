@@ -207,8 +207,12 @@ fn every_message_compares_first() {
         chat.end_reply();
 
         chat.save(to);
-        chat.send("after");
-        assert!(chat.prompts().is_empty(), "{from:?} to {to:?}");
+        chat.app.composer.set_text("after");
+        super::super::actions::submit_prompt(&mut chat.app, &chat.transport).unwrap();
+        assert!(
+            chat.sent().is_empty(),
+            "nothing may reach the old engine from {from:?} to {to:?}"
+        );
         assert!(chat.is_restarting());
         assert_eq!(chat.queued(), ["after"]);
 

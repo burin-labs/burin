@@ -47,7 +47,9 @@ impl App {
     /// anything that must not start alongside a turn (another prompt, a session
     /// switch, a model change) waits for it too.
     pub fn turn_in_flight(&self) -> bool {
-        self.is_turn_active() || self.pending_checkpoint_submission.is_some()
+        self.is_turn_active()
+            || self.pending_checkpoint_submission.is_some()
+            || self.prompt_take_back.is_some()
     }
 
     /// True while a submitted prompt is holding the session before it reaches
@@ -403,12 +405,34 @@ impl App {
         self.warn_if_shown_chat_was_deleted();
         let mut params = burin_tui_protocol::session_prompt_content_params(&session_id, blocks);
         params["messageId"] = serde_json::json!(prompt_identity);
-        let id = transport.request(burin_tui_protocol::method::SESSION_PROMPT, params)?;
-        self.active_prompt_id = Some(id);
+        // A prompt that was not stored before its checkpoint is stored now,
+        // ahead of everything the turn does first.
+        params["saveOnArrival"] = serde_json::json!(true);
+        self.request_turn(transport, params)?;
         if let Some(demo) = self.offline_demo.as_mut() {
             demo.mark_submitted();
         }
         Ok(())
+    }
+
+    /// Put the prompt of a turn that has begun on the wire. A prompt that could
+    /// not be sent ends its turn, so the app never shows work nobody does.
+    pub(super) fn request_turn(
+        &mut self,
+        transport: &dyn AcpClientTransport,
+        params: Value,
+    ) -> Result<()> {
+        match transport.request(burin_tui_protocol::method::SESSION_PROMPT, params) {
+            Ok(id) => {
+                self.active_prompt_id = Some(id);
+                Ok(())
+            }
+            Err(error) => {
+                self.runtime.set_running_phase(None);
+                self.runtime.set_status(burin_tui_state::AgentStatus::Idle);
+                Err(error)
+            }
+        }
     }
 
     /// Reset per-turn state as a turn starts, whether this client submitted

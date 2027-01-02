@@ -134,6 +134,25 @@ impl App {
         identity
     }
 
+    /// The identity a message on screen was sent or stored under.
+    pub(crate) fn sent_prompt_identity(&self, timeline_message_id: &str) -> Option<&str> {
+        let stored = self.rewind.checkpoint_boundaries.get(timeline_message_id);
+        stored.map(String::as_str).or_else(|| {
+            self.rewind
+                .prompt_identities
+                .iter()
+                .find(|(_, message_id)| *message_id == timeline_message_id)
+                .map(|(identity, _)| identity.as_str())
+        })
+    }
+
+    /// A message sent again keeps its identity, so Harn's echo finds its row.
+    pub(crate) fn rebind_prompt_identity(&mut self, identity: &str, timeline_message_id: &str) {
+        self.rewind
+            .prompt_identities
+            .insert(identity.to_string(), timeline_message_id.to_string());
+    }
+
     pub(crate) fn bind_user_message_anchor(&mut self, identity: Option<&str>, history_id: String) {
         let Some(identity) = identity else {
             return;

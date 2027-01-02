@@ -50,7 +50,7 @@ mod turn_notices;
 
 pub(crate) use accessibility::commit_accessibility_mode;
 pub use actions::{apply_action, approval_request_from_params, resolve_key, Action, EditOp};
-pub(crate) use actions::{attach_image_file, edit_file_in_place};
+pub(crate) use actions::{attach_image_file, edit_file_in_place, retry_unanswered_prompt};
 pub(crate) use app::rewind::REWIND_IN_FLIGHT;
 pub use app::session_control::SessionControlBinding;
 pub(crate) use app::workspace_anchor_method;
@@ -64,9 +64,10 @@ pub use app::{
     PendingSteeringMessage, PendingSteeringStatus, PlanMutationResponse, SessionLoadCompletion,
 };
 pub use background_update::{
-    BackgroundUpdate, PendingCheckpointSubmission, PromptCheckpointOutcome,
+    BackgroundUpdate, PendingCheckpointSubmission, PromptCheckpointOutcome, PromptSave,
 };
 pub use events::apply_render_event;
+pub(crate) use events::cancel_turn;
 pub use followups::{generate_follow_up_suggestions, FollowUpKind, FollowUpSuggestion};
 pub use lane::{sync_lane_mode_projection, LaneState};
 pub use lifecycle::{

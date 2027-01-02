@@ -652,6 +652,19 @@ pub fn transcript_text(
     (Text::from(lines), elided, links)
 }
 
+/// What stands below the last message of the conversation.
+pub enum TranscriptTail<'a> {
+    /// A turn is running.
+    Activity(TurnActivity<'a>),
+    /// Nothing is running and nothing has answered the last message.
+    Unanswered,
+}
+
+/// The line under a message nothing has answered.
+pub(crate) fn unanswered_label() -> &'static str {
+    burin_tui_util::localization::translate("Not answered. /retry sends it again.")
+}
+
 /// Render the conversation into `area`: a bordered, padded panel,
 /// with the recent-turn window laid out and scrolled by `scroll` lines from the
 /// top of the rendered content.
@@ -673,7 +686,7 @@ pub fn render_transcript(
     visible_turns: usize,
     cache: &TranscriptCache,
     config: &RenderConfig,
-    activity: Option<TurnActivity<'_>>,
+    tail: Option<TranscriptTail<'_>>,
     spinner_frame: usize,
 ) {
     // The panel's interior text width: the 2-cell border plus the 1-cell
@@ -686,11 +699,16 @@ pub fn render_transcript(
     // belongs in the transcript's own text: it then scrolls, wraps, and clamps
     // with everything else, and the "is the last row the activity row" question
     // has one answer (bc#6313).
-    if let Some(activity) = activity.as_ref() {
-        text.lines.push(Line::from(Span::styled(
-            activity_label(activity, config, spinner_frame),
+    match tail {
+        Some(TranscriptTail::Activity(activity)) => text.lines.push(Line::from(Span::styled(
+            activity_label(&activity, config, spinner_frame),
             Style::default().fg(config.palette.warning),
-        )));
+        ))),
+        Some(TranscriptTail::Unanswered) => text.lines.push(Line::from(Span::styled(
+            unanswered_label(),
+            dim_style_with(config.palette.subtle),
+        ))),
+        None => {}
     }
     let viewport_rows = area.height.saturating_sub(2).max(1);
     let max_scroll = max_scroll_for_text(&text, content_width, viewport_rows);

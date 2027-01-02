@@ -39,6 +39,7 @@ fn session_recap_event_matches_request(event: &RenderEvent, request_id: u64) -> 
 impl App {
     /// Drop product state whose authority or meaning belongs to one session.
     pub(super) fn clear_session_scoped_product_state(&mut self) {
+        self.unanswered_message_id = None;
         self.session_allowed_tools.clear();
         self.session_denied_tools.clear();
         self.pending_command_authorizations.clear();
@@ -455,6 +456,7 @@ impl App {
         self.approval = None;
         self.restore_draft_behind_question();
         self.clear_session_scoped_product_state();
+        self.unanswered_message_id = result["unansweredMessageId"].as_str().map(str::to_owned);
         self.timeline.clear();
         self.follow_up_suggestions.clear();
         // One read of the session row serves both the recorded route and the

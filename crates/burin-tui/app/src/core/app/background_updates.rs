@@ -19,6 +19,12 @@ impl App {
                     ));
                 }
             }
+            BackgroundUpdate::PromptSaveOverdue { ticket } => {
+                super::super::actions::start_prompt_checkpoint(self, ticket);
+            }
+            BackgroundUpdate::PromptTakeBackOverdue { ticket } => {
+                super::super::actions::finish_take_back(self, ticket, false);
+            }
             BackgroundUpdate::ConnectedServiceReady { service, message } => {
                 match burin_tui_util::connected_services::set_enabled(service.clone(), true) {
                     Ok(_) => match crate::commands::refresh_connected_services(self) {

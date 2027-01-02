@@ -18,7 +18,9 @@ use tokio::time::timeout;
 
 use super::super::actions::{apply_action, submit_prompt, Action};
 use super::super::runtime::handle_frame;
-use super::super::{run_core, App, AppInput, BackgroundUpdate, PromptCheckpointOutcome};
+use super::super::{
+    run_core, App, AppInput, BackgroundUpdate, PendingCommandResponse, PromptCheckpointOutcome,
+};
 use super::slash_model::init_git_repo;
 use super::NullResponder;
 
@@ -45,6 +47,41 @@ fn user_bubbles(app: &App, text: &str) -> usize {
                 if message.role == burin_tui_state::MessageRole::User && message.text == text)
         })
         .count()
+}
+
+/// Answer the newest save request, as the frame loop does.
+fn answer_save(app: &mut App, result: Value) {
+    let id = app
+        .pending_command_responses
+        .iter()
+        .filter(|(_, pending)| matches!(pending, PendingCommandResponse::SavePrompt { .. }))
+        .map(|(id, _)| *id)
+        .max()
+        .expect("the message was sent to be stored");
+    assert!(app.handle_command_response(&Value::from(id), &result));
+}
+
+/// Press Enter in a session whose history cannot take the message early, so
+/// Burin alone holds it until its checkpoint lands.
+fn submit_unstored(app: &mut App, transport: &ChannelTransport) {
+    submit_prompt(app, transport).expect("submit");
+    answer_save(app, serde_json::json!({"saved": false}));
+}
+
+fn submit_stored(app: &mut App, transport: &ChannelTransport) {
+    submit_prompt(app, transport).expect("submit");
+    answer_save(app, serde_json::json!({"saved": true, "messageIndex": 0}));
+}
+
+/// The parameters of every request with `method`, oldest first.
+fn sent_params(rx: &mut mpsc::UnboundedReceiver<Value>, method: &str) -> Vec<Value> {
+    let mut sent = Vec::new();
+    while let Ok(frame) = rx.try_recv() {
+        if frame["method"] == method {
+            sent.push(frame["params"].clone());
+        }
+    }
+    sent
 }
 
 fn sent_methods(rx: &mut mpsc::UnboundedReceiver<Value>) -> Vec<String> {
@@ -152,11 +189,11 @@ fn a_cancelled_prompts_late_checkpoint_does_not_release_the_next_prompt() {
     let (transport, mut request_rx) = ChannelTransport::for_test();
     let mut app = app_in_repo(repo.path());
     app.composer.set_text("first");
-    submit_prompt(&mut app, &transport).expect("first submit");
+    submit_unstored(&mut app, &transport);
     let first = parked_ticket(&app);
     apply_action(&mut app, &transport, Action::CancelTurn).expect("cancel");
     app.composer.set_text("second");
-    submit_prompt(&mut app, &transport).expect("second submit");
+    submit_unstored(&mut app, &transport);
     let second = parked_ticket(&app);
 
     for stale in [
@@ -208,7 +245,7 @@ fn esc_discards_a_prompt_parked_on_its_checkpoint() {
     let (transport, mut request_rx) = ChannelTransport::for_test();
     let mut app = app_in_repo(repo.path());
     app.composer.set_text("run the tests");
-    submit_prompt(&mut app, &transport).expect("submit");
+    submit_unstored(&mut app, &transport);
 
     apply_action(&mut app, &transport, Action::CancelTurn).expect("cancel");
 
@@ -233,7 +270,8 @@ fn quit_withdraws_a_parked_prompt_without_cancelling_the_session() {
     let (transport, mut request_rx) = ChannelTransport::for_test();
     let mut app = app_in_repo(repo.path());
     app.composer.set_text("run the tests");
-    submit_prompt(&mut app, &transport).expect("submit");
+    submit_unstored(&mut app, &transport);
+    assert_eq!(sent_methods(&mut request_rx), ["session/save_prompt"]);
 
     app.request_quit(&transport);
 
@@ -254,7 +292,8 @@ fn esc_hands_back_a_command_queued_behind_a_parked_prompt() {
     let (transport, mut request_rx) = ChannelTransport::for_test();
     let mut app = app_in_repo(repo.path());
     app.composer.set_text("run the tests");
-    submit_prompt(&mut app, &transport).expect("submit");
+    submit_unstored(&mut app, &transport);
+    assert_eq!(sent_methods(&mut request_rx), ["session/save_prompt"]);
 
     let notice = super::run_command(&mut app, &transport, "/compact")
         .expect("compact dispatches")
@@ -304,7 +343,7 @@ fn esc_keeps_a_draft_typed_while_the_checkpoint_ran() {
     app.composer.set_text("run the tests");
     app.composer
         .attach_image("image/png", "AAAA", 3, "clipboard");
-    submit_prompt(&mut app, &transport).expect("submit");
+    submit_unstored(&mut app, &transport);
     app.composer.set_text("and then lint");
 
     apply_action(&mut app, &transport, Action::CancelTurn).expect("cancel");
@@ -327,7 +366,7 @@ fn a_parked_prompt_holds_the_session_until_it_is_sent_or_withdrawn() {
     let mut app = app_in_repo(repo.path());
     app.session_load_supported = true;
     app.composer.set_text("run the tests");
-    submit_prompt(&mut app, &transport).expect("submit");
+    submit_unstored(&mut app, &transport);
     assert!(app.turn_in_flight());
 
     app.request_session_load(&transport, "sess-other", "other")
@@ -366,7 +405,8 @@ fn slash_dispatch_defers_conversation_changes_during_a_parked_checkpoint() {
         let (transport, mut request_rx) = ChannelTransport::for_test();
         let mut app = app_in_repo(repo.path());
         app.composer.set_text("run the tests");
-        submit_prompt(&mut app, &transport).expect("submit");
+        submit_unstored(&mut app, &transport);
+        assert_eq!(sent_methods(&mut request_rx), ["session/save_prompt"]);
 
         let notice = super::run_command(&mut app, &transport, command)
             .expect("conversation command dispatches")
@@ -399,7 +439,8 @@ fn retention_clear_refuses_while_checkpoint_is_parked() {
     let (transport, mut request_rx) = ChannelTransport::for_test();
     let mut app = app_in_repo(repo.path());
     app.composer.set_text("run the tests");
-    submit_prompt(&mut app, &transport).expect("submit");
+    submit_unstored(&mut app, &transport);
+    assert_eq!(sent_methods(&mut request_rx), ["session/save_prompt"]);
 
     let result = super::run_command(&mut app, &transport, "/retention clear confirm");
 
@@ -420,14 +461,17 @@ fn slash_cancel_withdraws_a_parked_prompt() {
     let (transport, mut request_rx) = ChannelTransport::for_test();
     let mut app = app_in_repo(repo.path());
     app.composer.set_text("run the tests");
-    submit_prompt(&mut app, &transport).expect("submit");
+    submit_unstored(&mut app, &transport);
+    assert_eq!(sent_methods(&mut request_rx), ["session/save_prompt"]);
 
-    let notice = super::run_command(&mut app, &transport, "/cancel")
-        .expect("cancel runs")
-        .expect("notice");
+    assert_eq!(
+        super::run_command(&mut app, &transport, "/cancel"),
+        Ok(None)
+    );
 
+    let notice = app.notice_text().unwrap_or_default().to_string();
     assert!(
-        notice.starts_with("Cancelled the message before it was sent."),
+        notice.starts_with("Message cancelled before it was sent."),
         "{notice}"
     );
     assert!(app.pending_checkpoint_submission.is_none());
@@ -444,7 +488,7 @@ fn a_failed_checkpoint_returns_the_prompt_to_the_composer() {
     let (transport, mut request_rx) = ChannelTransport::for_test();
     let mut app = app_in_repo(repo.path());
     app.composer.set_text("run the tests");
-    submit_prompt(&mut app, &transport).expect("submit");
+    submit_unstored(&mut app, &transport);
 
     let ticket = parked_ticket(&app);
     super::super::actions::deliver_pending_checkpoint_submission(
@@ -581,4 +625,353 @@ async fn the_loop_releases_the_parked_prompt_and_keeps_serving_input() {
         Some("ckpt-1"),
         "the created checkpoint is the run's undo point"
     );
+}
+
+/// Enter, then Burin dies while Git is still at work: the message has to be in
+/// the history by then. So the checkpoint may not start before Harn answers.
+#[test]
+fn the_message_is_stored_before_its_checkpoint_starts() {
+    let repo = init_git_repo();
+    let (transport, mut request_rx) = ChannelTransport::for_test();
+    let mut app = app_in_repo(repo.path());
+    let mut updates = app.background_rx.take().expect("background updates");
+    app.composer.set_text("run the tests");
+
+    submit_prompt(&mut app, &transport).expect("submit");
+
+    let saved = sent_params(&mut request_rx, "session/save_prompt");
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0]["prompt"][0]["text"], "run the tests");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(updates.try_recv().is_err(), "no checkpoint before the save");
+
+    answer_save(
+        &mut app,
+        serde_json::json!({"saved": true, "messageIndex": 0}),
+    );
+    settle_until_checkpoint(&mut app, &transport, &mut updates);
+
+    let prompts = sent_params(&mut request_rx, "session/prompt");
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(prompts[0]["messageId"], saved[0]["messageId"]);
+    assert_eq!(user_bubbles(&app, "run the tests"), 1);
+}
+
+/// Apply background updates until the checkpoint has reported.
+fn settle_until_checkpoint(
+    app: &mut App,
+    transport: &ChannelTransport,
+    updates: &mut mpsc::UnboundedReceiver<BackgroundUpdate>,
+) {
+    loop {
+        let update = updates.blocking_recv().expect("a background update");
+        let last = matches!(update, BackgroundUpdate::PromptCheckpointReady { .. });
+        super::super::runtime::handle_background_update(app, transport, update)
+            .expect("apply the update");
+        if last {
+            return;
+        }
+    }
+}
+
+/// Harn never answers the save: the turn still goes out, asking for the same
+/// save under the same id. An answer that comes after all starts nothing twice.
+#[test]
+fn a_save_nobody_answers_does_not_hold_the_message() {
+    let repo = init_git_repo();
+    let (transport, mut request_rx) = ChannelTransport::for_test();
+    let mut app = app_in_repo(repo.path());
+    let mut updates = app.background_rx.take().expect("background updates");
+    app.composer.set_text("run the tests");
+    submit_prompt(&mut app, &transport).expect("submit");
+    let saved = sent_params(&mut request_rx, "session/save_prompt");
+
+    let overdue = updates.blocking_recv().expect("the limit passed");
+    assert!(matches!(
+        overdue,
+        BackgroundUpdate::PromptSaveOverdue { .. }
+    ));
+    app.apply_background_update(overdue);
+    answer_save(
+        &mut app,
+        serde_json::json!({"saved": true, "messageIndex": 0}),
+    );
+    settle_until_checkpoint(&mut app, &transport, &mut updates);
+
+    let prompts = sent_params(&mut request_rx, "session/prompt");
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(prompts[0]["messageId"], saved[0]["messageId"]);
+    assert_eq!(prompts[0]["saveOnArrival"], true);
+    assert_eq!(user_bubbles(&app, "run the tests"), 1);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(updates.try_recv().is_err(), "one checkpoint only");
+}
+
+/// The checkpoint fails before Harn answers the save, then Harn refuses it. No
+/// history holds the message, so it may not stay as one that can be retried.
+#[test]
+fn a_save_refused_after_the_checkpoint_failed_returns_the_image() {
+    let repo = init_git_repo();
+    let (transport, _request_rx) = ChannelTransport::for_test();
+    let mut app = app_in_repo(repo.path());
+    app.composer
+        .attach_image("image/png", "AAAA", 3, "clipboard");
+    let label = app.composer.image_strip_label();
+    submit_prompt(&mut app, &transport).expect("submit");
+    let ticket = parked_ticket(&app);
+    super::super::actions::deliver_pending_checkpoint_submission(
+        &mut app,
+        &transport,
+        ticket,
+        PromptCheckpointOutcome::Failed("git exploded".to_string()),
+    )
+    .expect("deliver failure");
+    assert_eq!(user_bubbles(&app, &label), 1);
+
+    answer_save(&mut app, serde_json::json!({"saved": false}));
+
+    assert_eq!(user_bubbles(&app, &label), 0);
+    assert_eq!(app.composer.text(), "");
+    assert_eq!(app.composer.images().len(), 1);
+    assert_eq!(app.composer.images()[0].data_base64, "AAAA");
+    assert!(!app.view().unanswered);
+}
+
+/// A prompt that could not be sent leaves no turn behind, whether it is new or
+/// tried again: the app may not stay "working" on nothing.
+#[test]
+fn a_prompt_that_cannot_be_sent_ends_its_turn() {
+    for again in [false, true] {
+        let (transport, request_rx) = ChannelTransport::for_test();
+        drop(request_rx);
+        let mut app = App::new();
+        app.session_id = Some("sess-1".to_string());
+        let sent = if again {
+            let echoed = app
+                .timeline
+                .append_message(burin_tui_state::MessageRole::User, "hello");
+            app.send_prompt_again(&transport, "hello", &echoed, "m1", app.runtime.mode())
+        } else {
+            let blocks = vec![serde_json::json!({"type": "text", "text": "hello"})];
+            app.submit_prompt_blocks(&transport, "hello", blocks)
+        };
+        assert!(sent.is_err(), "the engine is gone");
+        assert!(!app.turn_in_flight());
+        assert_eq!(app.runtime.status(), AgentStatus::Idle);
+    }
+}
+
+/// Esc takes a stored message back: the text returns only once Harn has removed
+/// it, so the model never reads two versions. Without that, it stays.
+#[test]
+fn esc_takes_a_stored_message_out_of_the_history_first() {
+    let repo = init_git_repo();
+    for removed in [Some(true), Some(false), None] {
+        let (transport, mut request_rx) = ChannelTransport::for_test();
+        let mut app = app_in_repo(repo.path());
+        app.composer.set_text("run the tests");
+        app.composer
+            .attach_image("image/png", "AAAA", 3, "clipboard");
+        submit_stored(&mut app, &transport);
+        let ticket = parked_ticket(&app);
+
+        let stored = sent_params(&mut request_rx, "session/save_prompt");
+        assert_eq!(stored.len(), 1);
+        assert!(stored[0]["messageId"].is_string());
+        apply_action(&mut app, &transport, Action::CancelTurn).expect("cancel");
+        let truncated = sent_params(&mut request_rx, "session/truncate");
+        assert_eq!(truncated.len(), 1);
+        assert_eq!(truncated[0]["messageId"], stored[0]["messageId"]);
+        assert!(truncated[0].get("keepFirst").is_none());
+        assert_eq!(app.composer.text(), "");
+        assert_eq!(user_bubbles(&app, "run the tests"), 1);
+        let request = app
+            .pending_command_responses
+            .iter()
+            .find(|(_, pending)| matches!(pending, PendingCommandResponse::TakeBackPrompt { .. }))
+            .map(|(id, _)| Value::from(*id))
+            .expect("the removal is pending");
+        match removed {
+            Some(true) => {
+                app.handle_command_response(&request, &serde_json::json!({}));
+            }
+            Some(false) => {
+                app.handle_command_error(&request, "the store is busy", None);
+            }
+            None => app.apply_background_update(BackgroundUpdate::PromptTakeBackOverdue { ticket }),
+        }
+
+        let gone = removed == Some(true);
+        assert_eq!(app.composer.text(), if gone { "run the tests" } else { "" });
+        assert_eq!(user_bubbles(&app, "run the tests"), usize::from(!gone));
+        assert_eq!(app.view().unanswered, !gone);
+        assert!(!app.turn_in_flight());
+
+        // An answer that comes too late still says what the history holds.
+        if removed.is_none() {
+            app.composer.set_text("and then lint");
+            app.composer
+                .attach_image("image/png", "BBBB", 3, "clipboard");
+            app.handle_command_response(&request, &serde_json::json!({}));
+            assert_eq!(user_bubbles(&app, "run the tests"), 0);
+            assert_eq!(app.composer.text(), "run the tests\n\nand then lint");
+            assert_eq!(app.composer.images().len(), 2);
+            assert_eq!(app.composer.images()[0].data_base64, "AAAA");
+            assert_eq!(app.composer.images()[1].data_base64, "BBBB");
+        }
+    }
+}
+
+/// Esc, then another conversation opens before Harn answers the save. The place
+/// it names belongs to the first one, so nothing may be cut from the second.
+#[test]
+fn a_late_answer_never_cuts_another_conversation() {
+    let repo = init_git_repo();
+    let (transport, mut request_rx) = ChannelTransport::for_test();
+    let mut app = app_in_repo(repo.path());
+    app.composer.set_text("run the tests");
+    submit_prompt(&mut app, &transport).expect("submit");
+    apply_action(&mut app, &transport, Action::CancelTurn).expect("cancel");
+
+    app.session_id = Some("sess-other".to_string());
+    answer_save(
+        &mut app,
+        serde_json::json!({"saved": true, "messageIndex": 0}),
+    );
+    app.request_prompt_take_back(&transport);
+
+    assert!(sent_params(&mut request_rx, "session/truncate").is_empty());
+    assert!(!app.turn_in_flight());
+}
+
+/// A stored message whose checkpoint failed stays and can be sent again. Harn
+/// has its content, so the retry carries only its id.
+#[test]
+fn retry_continues_a_stored_message_under_its_id() {
+    let repo = init_git_repo();
+    let (transport, mut request_rx) = ChannelTransport::for_test();
+    let mut app = app_in_repo(repo.path());
+    app.composer.set_text("run the tests");
+    submit_stored(&mut app, &transport);
+    let stored = sent_params(&mut request_rx, "session/save_prompt");
+    let ticket = parked_ticket(&app);
+    super::super::actions::deliver_pending_checkpoint_submission(
+        &mut app,
+        &transport,
+        ticket,
+        PromptCheckpointOutcome::Failed("git exploded".to_string()),
+    )
+    .expect("deliver failure");
+    assert_eq!(app.composer.text(), "");
+    assert!(app.view().unanswered);
+
+    assert_eq!(super::run_command(&mut app, &transport, "/retry"), Ok(None));
+    assert!(!app.view().unanswered, "the label goes while it is sent");
+    super::super::actions::settle_pending_checkpoint_submission(&mut app, &transport)
+        .expect("checkpoint");
+
+    let prompts = sent_params(&mut request_rx, "session/prompt");
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(prompts[0]["messageId"], stored[0]["messageId"]);
+    assert_eq!(prompts[0]["prompt"], serde_json::json!([]));
+    assert_eq!(user_bubbles(&app, "run the tests"), 1);
+}
+
+/// The label belongs to the end of the conversation: an older message with a
+/// reply below it never shows it, and there is nothing to retry.
+#[test]
+fn an_answered_message_cannot_be_sent_again() {
+    let repo = init_git_repo();
+    let (transport, mut request_rx) = ChannelTransport::for_test();
+    let mut app = app_in_repo(repo.path());
+    let echoed = app
+        .timeline
+        .append_message(burin_tui_state::MessageRole::User, "hello");
+    app.unanswered_message_id = Some(app.prompt_identity(&echoed));
+    assert!(app.view().unanswered);
+    app.timeline
+        .append_message(burin_tui_state::MessageRole::Assistant, "hi");
+    assert!(!app.view().unanswered);
+
+    assert_eq!(super::run_command(&mut app, &transport, "/retry"), Ok(None));
+
+    assert!(sent_methods(&mut request_rx).is_empty());
+    assert!(app.pending_checkpoint_submission.is_none());
+}
+
+#[test]
+fn a_stored_message_survives_a_privacy_restart_without_a_second_copy_in_the_draft() {
+    let repo = init_git_repo();
+    let (transport, mut request_rx) = ChannelTransport::for_test();
+    let mut app = app_in_repo(repo.path());
+    app.composer.set_text("run the tests");
+    submit_stored(&mut app, &transport);
+    let ticket = parked_ticket(&app);
+    app.hand_back_unsent();
+    super::super::actions::deliver_pending_checkpoint_submission(
+        &mut app,
+        &transport,
+        ticket,
+        PromptCheckpointOutcome::Created("late".into()),
+    )
+    .unwrap();
+    assert!(app.composer.is_empty());
+    assert!(app.view().unanswered);
+    assert_eq!(user_bubbles(&app, "run the tests"), 1);
+    assert_eq!(sent_methods(&mut request_rx), ["session/save_prompt"]);
+}
+
+#[test]
+fn esc_during_retry_keeps_the_original_message() {
+    let repo = init_git_repo();
+    let (transport, mut request_rx) = ChannelTransport::for_test();
+    let mut app = app_in_repo(repo.path());
+    app.composer.set_text("run the tests");
+    submit_stored(&mut app, &transport);
+    let ticket = parked_ticket(&app);
+    super::super::actions::deliver_pending_checkpoint_submission(
+        &mut app,
+        &transport,
+        ticket,
+        PromptCheckpointOutcome::Failed("git failed".to_string()),
+    )
+    .unwrap();
+    assert_eq!(super::run_command(&mut app, &transport, "/retry"), Ok(None));
+    assert!(app.turn_in_flight());
+    apply_action(&mut app, &transport, Action::CancelTurn).unwrap();
+    assert!(app.view().unanswered);
+    assert_eq!(user_bubbles(&app, "run the tests"), 1);
+    assert!(sent_params(&mut request_rx, "session/truncate").is_empty());
+}
+
+#[test]
+fn retry_requires_the_message_harn_named_on_load() {
+    let mut app = App::new();
+    let (transport, mut requests) = ChannelTransport::for_test();
+    for waiting in [None, Some("different"), Some("m1")] {
+        app.adopt_loaded_session_snapshot(
+            "s1",
+            &serde_json::json!({"unansweredMessageId": waiting}),
+        );
+        app.sync_session_inputs(&transport).unwrap();
+        if !app.session_inputs_ready() {
+            let inputs = requests.try_recv().unwrap();
+            assert!(
+                app.handle_session_input_event(&burin_tui_engine::RenderEvent::Response {
+                    id: inputs["id"].clone(),
+                    result: serde_json::json!({"applied": true, "inputs": []}),
+                })
+            );
+        }
+        assert!(app.session_inputs_ready());
+        let echoed = app
+            .timeline
+            .append_message(burin_tui_state::MessageRole::User, "hello");
+        app.bind_restored_prompt(
+            echoed,
+            super::super::app::rewind::RewindAnchor::StoreEvent(1),
+            Some("m1".to_string()),
+        );
+        assert_eq!(app.view().unanswered, waiting == Some("m1"));
+    }
 }
