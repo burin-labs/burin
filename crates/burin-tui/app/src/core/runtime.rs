@@ -247,11 +247,8 @@ where
                     }
                 }
                 maybe_reply = deferred_host_reply_rx.recv() => {
-                    if let Some((id, response, result_slot)) = maybe_reply {
-                        if let Some(result_text) = result_slot {
-                            app.turn_final_reply = Some(result_text);
-                        }
-                        transport.respond_to_host(id, response)?;
+                    if let Some(reply) = maybe_reply {
+                        finish_host_request(app, transport, reply)?;
                     }
                 }
                 _ = trust_tick.tick() => {
@@ -326,11 +323,8 @@ where
                 }
             }
             maybe_reply = deferred_host_reply_rx.recv() => {
-                if let Some((id, response, result_slot)) = maybe_reply {
-                    if let Some(result_text) = result_slot {
-                        app.turn_final_reply = Some(result_text);
-                    }
-                    transport.respond_to_host(id, response)?;
+                if let Some(reply) = maybe_reply {
+                    finish_host_request(app, transport, reply)?;
                 }
             }
             _ = spinner_tick.tick(), if (app.runtime.status() == AgentStatus::Running && !app.accessible)
@@ -584,6 +578,19 @@ pub(super) fn stopped_turn_consent_reply(method: &str, params: &Value) -> Option
         Some("interaction.ask") => Some(json!(super::question::NO_ANSWER)),
         _ => None,
     }
+}
+
+/// Take in what a worker's host call left behind, then answer the engine.
+fn finish_host_request(
+    app: &mut App,
+    transport: &dyn AcpClientTransport,
+    (id, response, final_reply): DeferredHostReply,
+) -> Result<()> {
+    app.show_changed_files();
+    if final_reply.is_some() {
+        app.turn_final_reply = final_reply;
+    }
+    transport.respond_to_host(id, response)
 }
 
 fn handle_frame_render_request<H>(
@@ -947,7 +954,6 @@ where
         // every non-`set_result` host call, so the guard preserves an earlier
         // capture and a repeated `set_result` this turn keeps the latest value.
         transport.pump_host_request(responder, id.clone(), method, params)?;
-        app.show_changed_files();
         if let Some(result_text) = responder.take_result() {
             app.turn_final_reply = Some(result_text);
         }
