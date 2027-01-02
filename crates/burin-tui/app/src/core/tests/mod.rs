@@ -40,6 +40,7 @@ mod live_spend;
 mod misc;
 mod parse_feedback;
 mod plan_document_workspace;
+mod privacy_changed_elsewhere;
 mod prompt_checkpoint;
 mod question;
 mod session_control;

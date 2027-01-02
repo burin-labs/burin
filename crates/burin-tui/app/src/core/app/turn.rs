@@ -329,6 +329,11 @@ impl App {
         if self.turn_waiting_for_checkpoint() {
             anyhow::bail!("the previous message is still waiting on its safety checkpoint");
         }
+        if self.privacy_holds_message(transport) {
+            self.enqueue_prompt(text, blocks, echoed_message_id, mode, queue_origin);
+            self.scroll = FOLLOW_TRANSCRIPT_TAIL;
+            return Ok(());
+        }
         let loading_session =
             self.pending_session_load.is_some() || self.pending_session_recap_restore.is_some();
         let clearing_goal = self.session_goal_clear_pending_or_failed();

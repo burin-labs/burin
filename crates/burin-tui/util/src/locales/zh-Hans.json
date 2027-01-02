@@ -2037,6 +2037,7 @@
   "The current conversation keeps its files. A file whose name does not say which conversation it belongs to stays if it changed since the current one began.": "当前会话会保留其文件。如果从文件名看不出它属于哪个会话，而它在当前会话开始后有过更改，则会保留。",
   "{} has files the open conversation may still need": "{0} 中有打开的会话可能仍需要的文件",
   "{} has files that match no saved conversation": "{0} 中有与任何已保存会话都不匹配的文件",
+  "Burin stopped this reply because your privacy settings changed.": "由于您的隐私设置已更改，Burin 已停止此回复。",
   "Burin stopped this reply because the folder is no longer trusted.": "由于该文件夹不再受信任，Burin 已停止此回复。",
   "A server it started in the background may still be running.": "在后台启动的服务器可能仍在运行。"
 }

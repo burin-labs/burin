@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
 
+use crate::privacy_profile::{self, InvalidPrivacyProfile, PrivacyProfile};
 use crate::sha256::sha256_hex;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -278,9 +279,9 @@ fn burin_provisioned_workspace_trust(project_root: &str) -> Option<TrustLevel> {
     (normalized_project_root(project_root) == provisioned).then_some(TrustLevel::Trusted)
 }
 
-/// How often a running reply looks at the trust ledger again.
+/// How often a running reply looks at the trust ledger and the privacy limit.
 pub const TRUST_POLL: Duration = Duration::from_secs(1);
-/// How long an unreadable ledger may be a write in progress.
+/// How long an unreadable file may be a write in progress.
 const UNREADABLE_LEDGER_GRACE: Duration = Duration::from_secs(3);
 
 /// What to tell the person whose reply ended because of [`TrustWatch`]. Call it
@@ -296,22 +297,42 @@ pub fn trust_taken_away_notice(project_root: &Path) -> String {
     stopped.to_string()
 }
 
-/// Notices that a folder's trust was taken away while a reply runs, which
-/// another window or another Burin app can do at any time. A reply keeps the
-/// permissions it started with, so its owner has to stop it.
+#[must_use]
+pub fn privacy_tightened_notice() -> &'static str {
+    crate::localization::translate(
+        "Burin stopped this reply because your privacy settings changed.",
+    )
+}
+
+/// What a running reply may no longer count on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TakenAway {
+    Trust,
+    PrivacyLimit,
+}
+
+/// Notices that a folder's trust was taken away or the privacy limit tightened
+/// while a reply runs, which another window or another Burin app can do at any
+/// time. A reply keeps what it started with, so its owner has to stop it.
 #[derive(Debug)]
 pub struct TrustWatch {
     project_root: String,
-    trusted: bool,
+    /// `None` when the trust was given for this run alone.
+    trusted: Option<bool>,
     unreadable_since: Option<Instant>,
+    /// The limit the engine started with, until it is reported as lost.
+    privacy: Option<PrivacyProfile>,
+    privacy_unreadable_since: Option<Instant>,
 }
 
 impl TrustWatch {
-    pub fn new(project_root: &str) -> Self {
+    pub fn new(project_root: &str, follows_trust: bool, privacy: Option<PrivacyProfile>) -> Self {
         Self {
             project_root: project_root.to_string(),
-            trusted: allows_project_programs(Path::new(project_root)),
+            trusted: follows_trust.then(|| allows_project_programs(Path::new(project_root))),
             unreadable_since: None,
+            privacy,
+            privacy_unreadable_since: None,
         }
     }
 
@@ -319,12 +340,45 @@ impl TrustWatch {
         &self.project_root
     }
 
-    /// Whether the folder was trusted and no longer is. True once per loss.
-    pub fn taken_away(&mut self) -> bool {
-        self.taken_away_at(&workspace_trust_path(), Instant::now())
+    /// What was lost since the last look. Each loss is reported once.
+    pub fn taken_away(&mut self) -> Option<TakenAway> {
+        let now = Instant::now();
+        // First, because its restart also takes up the folder's trust.
+        if self.privacy.is_some() && self.privacy_tightened(privacy_profile::load(), now) {
+            return Some(TakenAway::PrivacyLimit);
+        }
+        self.taken_away_at(&workspace_trust_path(), now)
+            .then_some(TakenAway::Trust)
+    }
+
+    fn privacy_tightened(
+        &mut self,
+        saved: Result<Option<PrivacyProfile>, InvalidPrivacyProfile>,
+        now: Instant,
+    ) -> bool {
+        let Some(started) = &self.privacy else {
+            return false;
+        };
+        let tightened = match saved {
+            Ok(saved) => {
+                self.privacy_unreadable_since = None;
+                saved.unwrap_or_default().is_tighter_than(started)
+            }
+            Err(_) => {
+                let since = *self.privacy_unreadable_since.get_or_insert(now);
+                now.duration_since(since) >= UNREADABLE_LEDGER_GRACE
+            }
+        };
+        if tightened {
+            self.privacy = None;
+        }
+        tightened
     }
 
     fn taken_away_at(&mut self, ledger_path: &Path, now: Instant) -> bool {
+        let Some(was_trusted) = self.trusted else {
+            return false;
+        };
         // Trust given for this run only was never in the ledger.
         if trusted_for_run(Path::new(&self.project_root)) {
             return false;
@@ -339,10 +393,11 @@ impl TrustWatch {
             }
             Err(_) => {
                 let since = *self.unreadable_since.get_or_insert(now);
-                self.trusted && now.duration_since(since) < UNREADABLE_LEDGER_GRACE
+                was_trusted && now.duration_since(since) < UNREADABLE_LEDGER_GRACE
             }
         };
-        std::mem::replace(&mut self.trusted, trusted) && !trusted
+        self.trusted = Some(trusted);
+        was_trusted && !trusted
     }
 }
 
@@ -691,8 +746,10 @@ mod tests {
         record_workspace_trust_at(&ledger, &root, TrustDecision::Trust, NOW).unwrap();
         let watch = TrustWatch {
             project_root: root.clone(),
-            trusted: true,
+            trusted: Some(true),
             unreadable_since: None,
+            privacy: None,
+            privacy_unreadable_since: None,
         };
         (ledger, root, watch, environment)
     }
@@ -732,7 +789,7 @@ mod tests {
         assert!(!watch.taken_away_at(&ledger, start), "another folder");
 
         // Trust that arrives during a reply does not stop it either.
-        watch.trusted = false;
+        watch.trusted = Some(false);
         record_workspace_trust_at(&ledger, &root, TrustDecision::Trust, NOW).unwrap();
         assert!(!watch.taken_away_at(&ledger, start), "trust gained");
     }
@@ -753,6 +810,51 @@ mod tests {
         std::fs::write(&ledger, "").unwrap();
         assert!(!watch.taken_away_at(&ledger, late), "the wait starts anew");
         assert!(watch.taken_away_at(&ledger, late + UNREADABLE_LEDGER_GRACE));
+    }
+
+    #[test]
+    fn a_tighter_privacy_limit_is_reported_once_and_a_looser_one_never() {
+        use crate::privacy_profile::InferenceReach::{self, *};
+        let limit = |inference_reach: InferenceReach, allow_training_discounts| PrivacyProfile {
+            inference_reach,
+            allow_training_discounts,
+        };
+        let now = Instant::now();
+        let watching = |started| TrustWatch::new("/unused", false, Some(started));
+        for (started, saved, stops) in [
+            (limit(AnyHosted, true), Some(limit(AnyHosted, true)), false),
+            (limit(AnyHosted, true), Some(limit(LocalOnly, true)), true),
+            (
+                limit(AnyHosted, true),
+                Some(limit(HostedOpenWeight, true)),
+                true,
+            ),
+            (limit(AnyHosted, true), Some(limit(AnyHosted, false)), true),
+            (
+                limit(HostedOpenWeight, true),
+                Some(limit(AnyHosted, false)),
+                true,
+            ),
+            (limit(AnyHosted, false), None, true),
+            (limit(LocalOnly, false), None, false),
+            (limit(LocalOnly, false), Some(limit(AnyHosted, true)), false),
+        ] {
+            let mut watch = watching(started.clone());
+            let what = format!("{started:?} then {saved:?}");
+            assert_eq!(
+                watch.privacy_tightened(Ok(saved.clone()), now),
+                stops,
+                "{what}"
+            );
+            assert!(!watch.privacy_tightened(Ok(saved), now), "{what}");
+        }
+
+        let late = now + UNREADABLE_LEDGER_GRACE;
+        let mut watch = watching(limit(AnyHosted, false));
+        assert!(!watch.privacy_tightened(Err(InvalidPrivacyProfile), now));
+        assert!(!watch.privacy_tightened(Ok(Some(limit(AnyHosted, false))), late));
+        assert!(!watch.privacy_tightened(Err(InvalidPrivacyProfile), late));
+        assert!(watch.privacy_tightened(Err(InvalidPrivacyProfile), late + UNREADABLE_LEDGER_GRACE));
     }
 
     #[test]

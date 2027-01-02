@@ -109,12 +109,10 @@ pub(in crate::core) fn request_privacy_edit(
         return;
     }
     app.pending_privacy_edit = Some(edit);
-    app.discard_queued_prompts();
-    super::cancel_pending_checkpoint_submission(app);
-    app.discard_deferred_conversation_command();
+    let (_, discarded) = app.hand_back_unsent();
     app.ignore_late_turn_frames = true;
     app.restart_harn_requested = true;
-    app.set_ui_notice_sticky(Some("Applying your privacy choice.".to_string()));
+    app.set_ui_notice_sticky(Some(format!("Applying your privacy choice.{discarded}")));
 }
 
 /// Persist one edited Settings leaf back to `~/.burin/config.json`, keeping the
