@@ -273,11 +273,12 @@ pub fn host_record_session_edit(agent: HarnessAgent, path: string) -> nil {
 
 /**
  * Tell the app that the assistant is about to change `path` (`written: false`)
- * or has just changed it (`written: true`), so that `/review` can put the file
- * back. The app reads the file itself and keeps the text in memory. Only the
- * path crosses here: a host call can be recorded, and a file's text must not be.
- * `written: true` alone names a file that the review cannot take back. A host
- * without a review does not serve this call.
+ * or is done with it (`written: true`, also when nothing was written), so that
+ * `/review` can put the file back. The app reads the file itself and keeps the
+ * text in memory. Only the path crosses here: a host call can be recorded, and
+ * a file's text must not be. `written: true` without the call before it names a
+ * file that the review cannot take back. A host without a review does not serve
+ * this call.
  */
 pub fn host_keep_for_review(workspace: HarnessWorkspace, path: string, written: bool) -> nil {
   const _ = try {
@@ -896,6 +897,9 @@ pub fn host_compare_swap_file(
   } else {
     native_compare_swap_file(harness, path, content, expected_hash)
   }
+  if emit_marker {
+    host_keep_for_review(harness.workspace, path, true)
+  }
   const result = workspace_mutation_result_from_value(raw_result)
   const disposition = result.result
   if disposition == "applied" || disposition == "no_op" || disposition == "stale_base" {
@@ -908,7 +912,6 @@ pub fn host_compare_swap_file(
   if result.success {
     if emit_marker && disposition == "applied" {
       host_record_session_edit(harness.agent, path)
-      host_keep_for_review(harness.workspace, path, true)
       host_emit_mutation_receipt(
         pick(harness, ["stdio", "env"]),
         host_write_receipt_text(path, len(content.split("\n"))),
@@ -1012,6 +1015,9 @@ pub fn host_write_file(
   } else {
     native_write_file_result(harness, path, content, overwrite)
   }
+  if emit_marker {
+    host_keep_for_review(harness.workspace, path, true)
+  }
   const result = workspace_mutation_result_from_value(raw_result)
   // Emit a uniform stdout marker for every successful USER-VISIBLE write
   // so eval reporting (scripts/lib/run-eval/paths.harn::write_confirmation_count)
@@ -1030,7 +1036,6 @@ pub fn host_write_file(
     // infrastructure writes don't masquerade as agent file edits.
     if emit_marker {
       host_record_session_edit(harness.agent, path)
-      host_keep_for_review(harness.workspace, path, true)
       // Register a NEW file so the verify-surface congruence check scopes its
       // narrow compile to created files only. No-op for an overwrite/edit.
       host_record_session_created(path, was_absent)
@@ -1097,11 +1102,13 @@ pub fn host_delete_file(
       workspace_mutation_result_from_value({success: false, message: "native delete failed"})
     }
   }
+  if user_visible {
+    host_keep_for_review(harness.workspace, path, true)
+  }
   const result = workspace_mutation_result_from_value(raw_result)
   if result.success {
     if user_visible {
       host_record_session_edit(harness.agent, path)
-      host_keep_for_review(harness.workspace, path, true)
       // A delete stays in the edited/changed projection but is no longer a live
       // CREATED file: drop the created bit so a gone path is never narrow-checked.
       _session_path_ledger_clear_created(path)

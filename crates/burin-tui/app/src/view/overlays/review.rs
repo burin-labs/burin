@@ -28,14 +28,18 @@ pub(in crate::view) fn draw_review_overlay(
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
+    let notes: Vec<Line> = review.notes().into_iter().map(Line::from).collect();
     if review.staged_file_count() == 0 {
-        let lines = vec![
-            Line::from(burin_tui_util::localization::translate(
+        let mut lines = notes;
+        if lines.is_empty() {
+            lines.push(Line::from(burin_tui_util::localization::translate(
                 "No agent edits are staged for review this turn.",
-            )),
+            )));
+        }
+        lines.extend([
             Line::from(Span::styled(
                 burin_tui_util::localization::translate(
-                    "The pane fills as the agent's edit tool calls complete; reopen with /review.",
+                    "The review covers changes made since this chat was opened.",
                 ),
                 dim_style_with(config.palette.subtle),
             )),
@@ -44,16 +48,18 @@ pub(in crate::view) fn draw_review_overlay(
                 burin_tui_util::localization::translate("Press Esc to close."),
                 dim_style_with(config.palette.subtle),
             )),
-        ];
+        ]);
         frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), inner);
         return;
     }
 
-    let footer_height = if review.run_checkpoint_id().is_some() {
-        2
-    } else {
-        1
-    };
+    let note_rows: usize = notes
+        .iter()
+        .map(|note| note.width().div_ceil(usize::from(inner.width.max(1))))
+        .sum();
+    // The list and the diff come first when many files are only named.
+    let note_rows = note_rows.min(usize::from(inner.height) / 3) as u16;
+    let footer_height = note_rows + 1 + u16::from(review.run_checkpoint_id().is_some());
     let changeset_lines = review
         .changeset()
         .map(|summary| review_changeset_lines(summary, config));
@@ -102,6 +108,7 @@ pub(in crate::view) fn draw_review_overlay(
             dim_style_with(config.palette.subtle),
         )));
     }
+    footer_lines.extend(notes);
     frame.render_widget(
         Paragraph::new(footer_lines).wrap(Wrap { trim: true }),
         chunks[footer_index],

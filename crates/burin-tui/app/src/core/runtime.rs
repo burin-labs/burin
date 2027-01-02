@@ -947,6 +947,7 @@ where
         // every non-`set_result` host call, so the guard preserves an earlier
         // capture and a repeated `set_result` this turn keeps the latest value.
         transport.pump_host_request(responder, id.clone(), method, params)?;
+        app.show_changed_files();
         if let Some(result_text) = responder.take_result() {
             app.turn_final_reply = Some(result_text);
         }

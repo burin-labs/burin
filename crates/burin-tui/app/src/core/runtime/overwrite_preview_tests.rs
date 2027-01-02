@@ -39,19 +39,6 @@ fn automatic_overwrite_captures_original_bytes_without_a_permission_request() {
             assert!(detail.contains("-original"), "{detail}");
         }
         assert!(detail.contains("+replacement"), "{detail}");
-        assert_eq!(app.overlay_data.review.staged_file_count(), 1);
-        app.overlay_data.review.toggle_focused_hunk();
-        let inverse = app
-            .overlay_data
-            .review
-            .patch_for_path(
-                "README.md",
-                Some("replacement"),
-                super::super::overlay_data::ReviewPatchDirection::RevertDiscarded,
-            )
-            .unwrap();
-        assert_eq!(inverse.content, original);
-        assert!(!inverse.delete_file);
     }
 }
 

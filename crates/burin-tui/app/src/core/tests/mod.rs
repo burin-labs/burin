@@ -41,7 +41,6 @@ mod parse_feedback;
 mod plan_document_workspace;
 mod prompt_checkpoint;
 mod question;
-mod review_recovery;
 mod session_control;
 mod session_inputs;
 mod session_update_other;
@@ -85,7 +84,41 @@ pub(super) fn chunk(text: &str) -> RenderEvent {
     }
 }
 
+/// A text before and after an edit in two places far enough apart for two hunks.
+pub(crate) const TWO_CHANGES: [&str; 2] =
+    ["a\n1\n2\n3\n4\n5\n6\n7\nx\n", "b\n1\n2\n3\n4\n5\n6\n7\ny\n"];
+
+/// Change a file under `root` the way an edit tool does, telling the host
+/// before and after.
+pub(crate) fn change_file(
+    controls: &burin_tui_host::HostSessionControls,
+    root: &std::path::Path,
+    path: &str,
+    [before, after]: [&str; 2],
+) {
+    let folders = [root.to_path_buf()];
+    let file = root.join(path);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, before).unwrap();
+    controls.start_keeping_for_review();
+    controls.keep_for_review(&folders, path, false);
+    std::fs::write(&file, after).unwrap();
+    controls.keep_for_review(&folders, path, true);
+}
+
+/// `path` as the host reports it after an edit, in a project of its own.
+pub(crate) fn changed_file(path: &str) -> burin_tui_host::ReviewedFile {
+    let project = canonical_tempdir().unwrap();
+    let controls = burin_tui_host::HostSessionControls::default();
+    change_file(&controls, project.path(), path, TWO_CHANGES);
+    controls.reviewed_files(&mut 0).unwrap().remove(0)
+}
+
 pub(super) fn stage_review_diff(app: &mut App, tool_call_id: &str, path: &str) {
+    let mut files = app.overlay_data.review.files().to_vec();
+    files.retain(|file| file.path != path);
+    files.push(changed_file(path));
+    app.overlay_data.review.set_files(files);
     apply_render_event(
         app,
         &RenderEvent::ToolCall {

@@ -46,7 +46,7 @@ impl App {
         self.card_approvals.clear();
         // Command handles belong to the session being left.
         self.background_commands.clear();
-        self.overlay_data.review.clear_turn();
+        self.clear_review();
         self.plan_workspace = None;
         self.queued_plan_execution = None;
     }

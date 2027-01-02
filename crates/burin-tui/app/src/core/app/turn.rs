@@ -410,7 +410,7 @@ impl App {
         // reply fallback never surfaces a stale message on the next turn.
         self.turn_final_reply = None;
         // A new turn starts a fresh review window (mirrors the TS `clearTurn`).
-        self.overlay_data.review.clear_turn();
+        self.clear_review();
         self.runtime.mark_running(None);
         self.ignore_late_turn_frames = false;
         self.stopped_tool_calls.clear();

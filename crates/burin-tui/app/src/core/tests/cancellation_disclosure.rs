@@ -289,6 +289,19 @@ fn a_stopped_edit_reads_as_stopped_and_takes_harns_typed_outcome() {
     for (status, mutation, expected_status, expected_preview, staged) in cases {
         let mut app = active_app();
         begin_edit(&mut app, "running", "test_calc.py");
+        // The stop comes after the write and before the tool says it is done.
+        let project = canonical_tempdir().unwrap();
+        let file = project.path().join("test_calc.py");
+        std::fs::write(&file, "before\n").unwrap();
+        app.host_session_controls.start_keeping_for_review();
+        app.host_session_controls.keep_for_review(
+            &[project.path().to_path_buf()],
+            "test_calc.py",
+            false,
+        );
+        if staged == 1 {
+            std::fs::write(&file, "after\n").unwrap();
+        }
         cancel(&mut app);
         let (stopped, _) = row(&app);
         assert_eq!(stopped, ToolStatus::Interrupted);

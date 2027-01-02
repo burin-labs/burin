@@ -1008,7 +1008,7 @@ impl CommandContext for AppCommandContext<'_> {
                 apply_review_decisions(self.app, self.transport, mode).map(Some)
             }
             ReviewAction::Clear => {
-                self.app.overlay_data.review.clear_turn();
+                self.app.clear_review();
                 self.app.close_overlay();
                 Ok(Some(
                     burin_tui_util::localization::translate(

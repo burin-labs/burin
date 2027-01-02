@@ -1,21 +1,15 @@
 //! Post-turn edit review pane data (`/review`, #2218).
 //!
-//! Glue between the agent-event stream and the pure review surfaces that
-//! shipped in earlier slices: [`burin_tui_state::ReviewStore`] (staged files +
-//! per-hunk discard flags) and `burin_tui_render::review` (the two-pane
-//! renderer over parsed [`FileDiff`]s). The app records a *candidate* diff when
-//! an edit tool call announces its input, then promotes it into the store when
-//! the call completes successfully (a failed/aborted edit never reaches the
-//! pane).
-//!
-//! The pane also plans the user's accept/discard decisions for actuation. It
-//! stays pure: Harn ACP requests and disk writes are performed by the app layer,
-//! while this module owns the deterministic hunk-to-file-content projection.
+//! Glue between the files the host kept ([`ReviewedFile`]) and the pure review
+//! surfaces: [`burin_tui_state::ReviewStore`] (files and per-hunk marks) and
+//! `burin_tui_render::review` (the two-pane renderer over [`FileDiff`]s). The
+//! diffs are made from the files' real text, never from a tool's input.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 
+use burin_tui_host::{FileState, LeftAlone, ReviewedFile};
 use burin_tui_protocol::ReviewChangeset;
-use burin_tui_render::{DiffHunk, DiffLineKind, DiffPreview, FileDiff, ReviewViewState};
+use burin_tui_render::{FileDiff, ReviewViewState};
 use burin_tui_state::{ReviewStore, TimelineStore, ToolStatus};
 
 /// Review evidence captured before cancellation seals in-flight tool rows.
@@ -25,61 +19,22 @@ pub(crate) struct CancelledEditDisclosure {
     pub interrupted_paths: Vec<String>,
 }
 
-/// Direction for a local review-content patch.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ReviewPatchDirection {
-    /// Current disk content is the post-edit image; replace marked hunks with
-    /// their pre-edit lines.
-    RevertDiscarded,
-    /// Current disk content is the pre-edit image; replace accepted hunks with
-    /// their post-edit lines.
-    ApplyAccepted,
-}
-
-/// Result of applying review hunks to one file body.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ReviewContentEdit {
-    /// The file body to write when `delete_file` is false.
-    pub content: String,
-    /// Remove the file instead of writing `content`.
-    pub delete_file: bool,
-}
-
-/// Staged-mode plan: accepted files can be committed through Harn, discarded
-/// files can be dropped through Harn, and partially accepted files need a local
-/// accepted-hunk write after dropping their staged overlay.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct ReviewStagedApplyPlan {
-    pub commit_paths: Vec<String>,
-    pub discard_paths: Vec<String>,
-    pub patch_paths: Vec<String>,
-}
-
-/// Live-mode plan: whole-file discards restore Harn snapshots by tool call,
-/// while partial discards become local inverse-patch writes.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct ReviewLiveApplyPlan {
-    pub restore_paths_by_tool_call: BTreeMap<String, Vec<String>>,
-    pub patch_paths: Vec<String>,
-}
-
-/// Owned review-pane state: the staged-file store, the parsed diff bodies the
-/// renderer consumes, the focus/scroll cursor, and the per-tool-call candidate
-/// diffs awaiting a terminal status.
+/// Owned review-pane state: the changed files, their diffs and marks, and the
+/// focus/scroll cursor.
 #[derive(Clone, Debug, Default)]
 pub struct ReviewPane {
-    /// Staged files + per-hunk discard flags (path-keyed).
+    /// Files that can be marked, with their per-hunk marks (path-keyed).
     pub store: ReviewStore,
-    /// Parsed diff bodies, one per staged path (the renderer joins on path).
+    /// Diffs, one per path in the store (the renderer joins on path).
     pub diffs: Vec<FileDiff>,
     /// Focus cursor + vertical scroll for the overlay.
     pub view: ReviewViewState,
-    /// Diff previews recorded from in-flight edit tool calls, keyed by
-    /// tool-call id. Promoted on success, dropped on failure.
-    pending: HashMap<String, DiffPreview>,
-    /// Source tool-call id for each staged path. Whole-file live discards use
-    /// this to reuse Harn's snapshot restore seam.
-    sources: HashMap<String, String>,
+    /// Every file the agent changed this turn, as the host kept it.
+    files: Vec<ReviewedFile>,
+    /// Which of the host's lists `files` is.
+    pub(crate) seen_version: u64,
+    /// Paths of announced edit tool calls, by tool-call id.
+    running_edits: BTreeMap<String, String>,
     /// Pre-turn Git checkpoint id for reverting the whole agent run.
     run_checkpoint_id: Option<String>,
     /// Harn-owned semantic summary for the current turn.
@@ -92,76 +47,86 @@ pub struct ReviewPane {
     unlisted_command_changes: bool,
 }
 
+/// Whether the file has a diff to mark. One that changed again since has, and is
+/// refused only when its change is taken back.
+fn has_diff(file: &ReviewedFile) -> bool {
+    matches!(file.left_alone(), None | Some(LeftAlone::ChangedSince))
+}
+
 impl ReviewPane {
-    /// Remember an in-flight edit tool call's diff preview. Later inputs for
-    /// the same call replace earlier ones (the last announced input wins).
-    pub fn record_candidate(&mut self, tool_call_id: &str, preview: DiffPreview) {
-        self.pending.insert(tool_call_id.to_string(), preview);
+    /// Remember which file an announced edit tool call is about.
+    pub fn record_running_edit(&mut self, tool_call_id: &str, path: &str) {
+        self.running_edits
+            .insert(tool_call_id.to_string(), path.to_string());
     }
 
-    /// Promote a completed edit tool call's candidate into the store. Returns
-    /// `true` when a file was (re)staged. Re-editing a path replaces its diff
-    /// and resets its discard flags, matching `ReviewStore::stage_file`.
-    pub fn commit_candidate(&mut self, tool_call_id: &str) -> bool {
-        let Some(preview) = self.pending.remove(tool_call_id) else {
-            return false;
-        };
-        let diff = FileDiff::parse(&preview.path, &preview.unified_diff);
-        self.store.stage_file(&diff.path, diff.hunks.len());
-        self.diffs.retain(|existing| existing.path != diff.path);
-        self.sources
-            .insert(diff.path.clone(), tool_call_id.to_string());
-        self.diffs.push(diff);
+    /// Show `files`. Marks stay on a file whose change is still the same.
+    pub fn set_files(&mut self, files: Vec<ReviewedFile>) {
+        for old in std::mem::take(&mut self.files) {
+            if !files.contains(&old) {
+                self.store.remove_file(&old.path);
+                self.diffs.retain(|diff| diff.path != old.path);
+            }
+        }
+        for file in files.iter().filter(|file| has_diff(file)) {
+            if self.store.file(&file.path).is_none() {
+                let diff = FileDiff::between(
+                    &file.path,
+                    file.before.text(),
+                    file.after.text(),
+                    file.before == FileState::Absent,
+                );
+                self.store.stage_file(&file.path, diff.hunks.len());
+                self.diffs.push(diff);
+            }
+        }
+        self.files = files;
         self.clamp_view();
-        true
     }
 
-    /// Drop a failed/aborted edit tool call's candidate without staging it.
-    pub fn drop_candidate(&mut self, tool_call_id: &str) {
-        self.pending.remove(tool_call_id);
+    /// Every changed file, with those the review can only name.
+    pub fn files(&self) -> &[ReviewedFile] {
+        &self.files
+    }
+
+    /// Files with marks, each with its text after taking the marked changes
+    /// back. `None` stands for the whole file as it was.
+    pub(crate) fn taken_back(&self) -> Vec<(ReviewedFile, Option<String>)> {
+        self.store
+            .files_with_discards()
+            .filter_map(|marks| {
+                let file = self.files.iter().find(|file| file.path == marks.path)?;
+                let diff = self.diffs.iter().find(|diff| diff.path == marks.path)?;
+                let (before, after) = (file.before.text(), file.after.text());
+                let part = (!marks.is_fully_discarded())
+                    .then(|| diff.without(before, after, marks.discarded_hunks()));
+                Some((file.clone(), part))
+            })
+            .collect()
+    }
+
+    /// Changed files without a diff to mark, in sentences.
+    pub fn notes(&self) -> Vec<String> {
+        let mut elsewhere = Vec::new();
+        let mut notes = Vec::new();
+        for file in self.files.iter().filter(|file| !has_diff(file)) {
+            match file.left_alone() {
+                Some(LeftAlone::Elsewhere) | None => elsewhere.push(file.path.as_str()),
+                Some(why) => notes.push(left_alone_sentence(&file.path, why)),
+            }
+        }
+        if !elsewhere.is_empty() {
+            notes.push(left_alone_sentence(
+                &elsewhere.join(", "),
+                &LeftAlone::Elsewhere,
+            ));
+        }
+        notes
     }
 
     /// Reset the pane for a new turn (mirrors the TS `clearTurn`).
     pub fn clear_turn(&mut self) {
         *self = Self::default();
-    }
-
-    pub(crate) fn retain_paths(&mut self, paths: &[String]) {
-        let removed: Vec<_> = self
-            .store
-            .iter()
-            .filter(|file| !paths.contains(&file.path))
-            .map(|file| file.path.clone())
-            .collect();
-        for path in removed {
-            self.remove_path(&path);
-        }
-        self.clamp_view();
-    }
-
-    pub(crate) fn confirm_restored_paths(&mut self, tool_call_id: &str, paths: &[String]) {
-        let mut removed = false;
-        for path in paths {
-            if self
-                .sources
-                .get(path)
-                .is_some_and(|source| source == tool_call_id)
-            {
-                self.remove_path(path);
-                removed = true;
-            }
-        }
-        if removed && self.store.is_empty() && self.pending.is_empty() {
-            self.clear_turn();
-        } else {
-            self.clamp_view();
-        }
-    }
-
-    fn remove_path(&mut self, path: &str) {
-        self.store.remove_file(path);
-        self.diffs.retain(|diff| diff.path != path);
-        self.sources.remove(path);
     }
 
     /// Attach the pre-turn checkpoint id that can revert the entire run.
@@ -189,13 +154,6 @@ impl ReviewPane {
         self.store.len()
     }
 
-    /// Workspace-relative paths staged for the current turn, sorted by path.
-    /// This is the authoritative disclosure set used by both `/review` and the
-    /// failed-turn recovery notice.
-    pub fn staged_paths(&self) -> impl Iterator<Item = &str> {
-        self.store.iter().map(|file| file.path.as_str())
-    }
-
     /// Record what one finished command reported changing. `None` is a command
     /// with no census, which may have changed anything.
     pub(crate) fn record_command_census(
@@ -210,12 +168,12 @@ impl ReviewPane {
         self.command_changed_paths.extend(census.changed_paths);
     }
 
-    /// Every path this turn is known to have changed: staged edits and command
-    /// changes together, sorted by path.
+    /// Every path this turn is known to have changed: the agent's edits and
+    /// command changes together, sorted by path.
     pub fn turn_changed_paths(&self) -> Vec<String> {
-        let mut paths: BTreeSet<&str> = self.staged_paths().collect();
-        paths.extend(self.command_changed_paths.iter().map(String::as_str));
-        paths.into_iter().map(str::to_string).collect()
+        let mut paths = self.command_changed_paths.clone();
+        paths.extend(self.files.iter().map(|file| file.path.clone()));
+        paths.into_iter().collect()
     }
 
     /// Whether a command this turn may have changed files the turn's path list
@@ -224,29 +182,26 @@ impl ReviewPane {
         self.unlisted_command_changes
     }
 
-    /// Separate completed review entries from still-running edit candidates.
-    /// Approval waits have not authorized a write, and terminal failures are
-    /// not completion evidence. Paths come from the existing diff owner, not
-    /// tool-name guesses or truncated argument summaries.
+    /// Separate completed review entries from still-running edits. Approval
+    /// waits have not authorized a write, and a finished call is no longer
+    /// running, whatever came of it.
     pub(crate) fn cancellation_disclosure(
         &self,
         timeline: &TimelineStore,
     ) -> CancelledEditDisclosure {
-        let mut interrupted_paths: Vec<_> = self
-            .pending
+        let interrupted: BTreeSet<_> = self
+            .running_edits
             .iter()
             .filter(|(id, _)| {
                 timeline.tool_call(id).is_some_and(|entry| {
                     entry.status == ToolStatus::Running && entry.approval_wait_started_at.is_none()
                 })
             })
-            .map(|(_, preview)| preview.path.clone())
+            .map(|(_, path)| path.clone())
             .collect();
-        interrupted_paths.sort();
-        interrupted_paths.dedup();
         CancelledEditDisclosure {
-            completed_paths: self.staged_paths().map(str::to_string).collect(),
-            interrupted_paths,
+            completed_paths: self.files.iter().map(|file| file.path.clone()).collect(),
+            interrupted_paths: interrupted.into_iter().collect(),
         }
     }
 
@@ -318,109 +273,6 @@ impl ReviewPane {
         self.view.structural
     }
 
-    /// Build the staged-FS actuation plan for the current marks.
-    pub(crate) fn staged_apply_plan(&self) -> ReviewStagedApplyPlan {
-        let mut plan = ReviewStagedApplyPlan::default();
-        for file in self.store.iter() {
-            if file.is_fully_discarded() {
-                plan.discard_paths.push(file.path.clone());
-            } else if file.has_discards() {
-                plan.discard_paths.push(file.path.clone());
-                plan.patch_paths.push(file.path.clone());
-            } else {
-                plan.commit_paths.push(file.path.clone());
-            }
-        }
-        plan
-    }
-
-    /// Build the live-filesystem actuation plan for the current marks.
-    pub(crate) fn live_apply_plan(&self) -> ReviewLiveApplyPlan {
-        let mut plan = ReviewLiveApplyPlan::default();
-        for file in self.store.iter() {
-            if file.is_fully_discarded() {
-                if let Some(tool_call_id) = self.sources.get(&file.path) {
-                    plan.restore_paths_by_tool_call
-                        .entry(tool_call_id.clone())
-                        .or_default()
-                        .push(file.path.clone());
-                } else {
-                    plan.patch_paths.push(file.path.clone());
-                }
-            } else if file.has_discards() {
-                plan.patch_paths.push(file.path.clone());
-            }
-        }
-        plan
-    }
-
-    /// Compute the local file body after applying the selected review hunks in
-    /// `direction`. The caller supplies the current file content from disk; a
-    /// missing file is represented as `None`.
-    pub(crate) fn patch_for_path(
-        &self,
-        path: &str,
-        current: Option<&str>,
-        direction: ReviewPatchDirection,
-    ) -> Result<ReviewContentEdit, String> {
-        let file = self
-            .store
-            .file(path)
-            .ok_or_else(|| format!("No reviewed file found for {path}."))?;
-        let diff = self
-            .diffs
-            .iter()
-            .find(|diff| diff.path == path)
-            .ok_or_else(|| format!("No review diff found for {path}."))?;
-        let selected = selected_hunk_indices(file, direction);
-        if selected.is_empty() {
-            return Ok(ReviewContentEdit {
-                content: current.unwrap_or_default().to_string(),
-                delete_file: false,
-            });
-        }
-
-        let mut image = TextImage::parse(current.unwrap_or_default());
-        let mut hunks = selected
-            .into_iter()
-            .map(|index| {
-                diff.hunks
-                    .get(index)
-                    .map(|hunk| (index, hunk))
-                    .ok_or_else(|| {
-                        format!("Review diff for {path} no longer has hunk {}.", index + 1)
-                    })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        hunks.sort_by(|(left_index, left), (right_index, right)| {
-            hunk_start_line(right, direction)
-                .cmp(&hunk_start_line(left, direction))
-                .then_with(|| right_index.cmp(left_index))
-        });
-
-        for (index, hunk) in hunks {
-            let expected = hunk_expected_lines(hunk, direction);
-            let replacement = hunk_replacement_lines(hunk, direction);
-            let start = hunk_start_line(hunk, direction).saturating_sub(1);
-            let end = start.saturating_add(expected.len());
-            if end > image.lines.len() || image.lines[start..end] != expected[..] {
-                return Err(burin_tui_util::localized_format!("Cannot apply review decision for {path} hunk {}: current file no longer matches the reviewed diff.",
-                    index + 1, path = path));
-            }
-            image.lines.splice(start..end, replacement);
-        }
-
-        let delete_file = matches!(direction, ReviewPatchDirection::RevertDiscarded)
-            && file.is_fully_discarded()
-            && diff.is_new_file
-            && diff_is_pure_addition(diff)
-            && image.lines.is_empty();
-        Ok(ReviewContentEdit {
-            content: image.render(),
-            delete_file,
-        })
-    }
-
     /// Clamp the focus cursor against the current staged set (used when the
     /// overlay opens after the set changed since the last view).
     pub fn clamp_view(&mut self) {
@@ -454,6 +306,30 @@ impl ReviewPane {
     }
 }
 
+/// Why a file was left as it is, for the person.
+pub(crate) fn left_alone_sentence(path: &str, why: &LeftAlone) -> String {
+    match why {
+        LeftAlone::ChangedSince => burin_tui_util::localized_format!(
+            "{path} has changed since. It was left alone.",
+            path = path
+        ),
+        LeftAlone::TooLarge => {
+            burin_tui_util::localized_format!("{path} is too large to take back here.", path = path)
+        }
+        LeftAlone::NotText => {
+            burin_tui_util::localized_format!("{path} is not text. It was left alone.", path = path)
+        }
+        LeftAlone::Elsewhere => {
+            burin_tui_util::localized_format!("Other files changed too: {path}", path = path)
+        }
+        LeftAlone::Failed(error) => burin_tui_util::localized_format!(
+            "Could not write reviewed file {path}: {error}",
+            path = path,
+            error = error
+        ),
+    }
+}
+
 fn clamp_move(current: usize, delta: i32, len: usize) -> usize {
     debug_assert!(len > 0);
     clamp_signed_add(current.min(len - 1), delta).min(len - 1)
@@ -464,146 +340,15 @@ fn clamp_signed_add(current: usize, delta: i32) -> usize {
     usize::try_from(next.max(0)).unwrap_or(0)
 }
 
-fn selected_hunk_indices(
-    file: &burin_tui_state::StagedFile,
-    direction: ReviewPatchDirection,
-) -> Vec<usize> {
-    match direction {
-        ReviewPatchDirection::RevertDiscarded => file.discarded_hunks().collect(),
-        ReviewPatchDirection::ApplyAccepted => (0..file.hunk_count)
-            .filter(|index| !file.is_hunk_discarded(*index))
-            .collect(),
-    }
-}
-
-fn hunk_start_line(hunk: &DiffHunk, direction: ReviewPatchDirection) -> usize {
-    match direction {
-        ReviewPatchDirection::RevertDiscarded => hunk.new_start,
-        ReviewPatchDirection::ApplyAccepted => hunk.old_start,
-    }
-}
-
-fn hunk_expected_lines(hunk: &DiffHunk, direction: ReviewPatchDirection) -> Vec<String> {
-    hunk.lines
-        .iter()
-        .filter_map(|line| match (direction, line.kind) {
-            (
-                ReviewPatchDirection::RevertDiscarded,
-                DiffLineKind::Context | DiffLineKind::Added,
-            )
-            | (
-                ReviewPatchDirection::ApplyAccepted,
-                DiffLineKind::Context | DiffLineKind::Removed,
-            ) => Some(line.text.clone()),
-            _ => None,
-        })
-        .collect()
-}
-
-fn hunk_replacement_lines(hunk: &DiffHunk, direction: ReviewPatchDirection) -> Vec<String> {
-    hunk.lines
-        .iter()
-        .filter_map(|line| match (direction, line.kind) {
-            (ReviewPatchDirection::RevertDiscarded, DiffLineKind::Context | DiffLineKind::Removed)
-            | (ReviewPatchDirection::ApplyAccepted, DiffLineKind::Context | DiffLineKind::Added) => {
-                Some(line.text.clone())
-            }
-            _ => None,
-        })
-        .collect()
-}
-
-fn diff_is_pure_addition(diff: &FileDiff) -> bool {
-    diff.hunks.iter().any(|hunk| !hunk.lines.is_empty())
-        && diff
-            .hunks
-            .iter()
-            .flat_map(|hunk| hunk.lines.iter())
-            .all(|line| line.kind == DiffLineKind::Added)
-}
-
-struct TextImage {
-    lines: Vec<String>,
-    trailing_newline: bool,
-    line_ending: &'static str,
-}
-
-impl TextImage {
-    fn parse(text: &str) -> Self {
-        Self {
-            lines: text.lines().map(ToString::to_string).collect(),
-            trailing_newline: text.ends_with('\n'),
-            line_ending: if text.contains("\r\n") { "\r\n" } else { "\n" },
-        }
-    }
-
-    fn render(self) -> String {
-        let mut rendered = self.lines.join(self.line_ending);
-        if self.trailing_newline && !rendered.is_empty() {
-            rendered.push_str(self.line_ending);
-        }
-        rendered
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn preview(path: &str, unified_diff: &str) -> DiffPreview {
-        burin_tui_render::diff_preview_for_tool_input(
-            "edit",
-            &serde_json::json!({ "path": path, "unified_diff": unified_diff }),
-            |_| None,
-        )
-        .expect("diff preview")
-    }
-
-    const TWO_HUNKS: &str = "@@ -1,2 +1,2 @@\n-a\n+b\n context\n@@ -9,1 +9,1 @@\n-x\n+y";
-
-    #[test]
-    fn commit_candidate_stages_file_with_parsed_hunk_count() {
-        let mut pane = ReviewPane::default();
-        pane.record_candidate("call-1", preview("src/lib.rs", TWO_HUNKS));
-        assert_eq!(pane.staged_file_count(), 0, "pending only until terminal");
-        assert!(pane.commit_candidate("call-1"));
-        assert_eq!(pane.staged_file_count(), 1);
-        assert_eq!(pane.store.file("src/lib.rs").unwrap().hunk_count, 2);
-        assert_eq!(pane.diffs.len(), 1);
-        assert_eq!(pane.diffs[0].hunks.len(), 2);
-    }
-
-    #[test]
-    fn drop_candidate_discards_failed_edits() {
-        let mut pane = ReviewPane::default();
-        pane.record_candidate("call-1", preview("src/lib.rs", TWO_HUNKS));
-        pane.drop_candidate("call-1");
-        assert!(!pane.commit_candidate("call-1"));
-        assert_eq!(pane.staged_file_count(), 0);
-    }
-
-    #[test]
-    fn re_editing_a_path_replaces_its_diff() {
-        let mut pane = ReviewPane::default();
-        pane.record_candidate("call-1", preview("a.rs", TWO_HUNKS));
-        pane.commit_candidate("call-1");
-        pane.toggle_focused_hunk();
-        assert!(pane.has_pending_discards());
-        pane.record_candidate("call-2", preview("a.rs", "@@ -1,1 +1,1 @@\n-a\n+b"));
-        pane.commit_candidate("call-2");
-        assert_eq!(pane.staged_file_count(), 1);
-        assert_eq!(pane.diffs.len(), 1);
-        assert_eq!(pane.diffs[0].hunks.len(), 1);
-        assert!(!pane.has_pending_discards(), "restage resets discard flags");
-    }
+    use crate::core::tests::{changed_file, TWO_CHANGES};
 
     #[test]
     fn navigation_clamps_and_toggles() {
         let mut pane = ReviewPane::default();
-        pane.record_candidate("c1", preview("a.rs", TWO_HUNKS));
-        pane.commit_candidate("c1");
-        pane.record_candidate("c2", preview("b.rs", "@@ -1,1 +1,1 @@\n-1\n+2"));
-        pane.commit_candidate("c2");
+        pane.set_files(vec![changed_file("a.rs"), changed_file("b.rs")]);
 
         // Hunk nav within a.rs (path-sorted first).
         assert_eq!(pane.focused_path(), Some("a.rs"));
@@ -628,146 +373,21 @@ mod tests {
     }
 
     #[test]
-    fn toggle_structural_flips_the_view_flag() {
+    fn a_mark_takes_back_its_own_change_and_survives_another_file() {
+        let edited = changed_file("a.rs");
         let mut pane = ReviewPane::default();
-        assert!(
-            !pane.view.structural,
-            "structural overlay is off by default"
-        );
-        assert!(pane.toggle_structural());
-        assert!(pane.view.structural);
-        assert!(!pane.toggle_structural());
-        assert!(!pane.view.structural);
-    }
-
-    #[test]
-    fn clear_turn_resets_everything() {
-        let mut pane = ReviewPane::default();
-        pane.record_candidate("c1", preview("a.rs", TWO_HUNKS));
-        pane.commit_candidate("c1");
-        pane.record_candidate("c2", preview("pending.rs", TWO_HUNKS));
-        pane.set_changeset(ReviewChangeset {
-            schema: "harn.review_changeset.v1".to_string(),
-            status: "ok".to_string(),
-            changes: Vec::new(),
-            candidate_callers: Vec::new(),
-            counts: Default::default(),
-        });
-        pane.clear_turn();
-        assert_eq!(pane.staged_file_count(), 0);
-        assert!(pane.diffs.is_empty());
-        assert!(pane.changeset().is_none());
-        assert!(!pane.commit_candidate("c2"), "pending cleared too");
-    }
-
-    #[test]
-    fn staged_plan_splits_accepted_discarded_and_partial_files() {
-        let mut pane = ReviewPane::default();
-        pane.record_candidate("c1", preview("accepted.rs", TWO_HUNKS));
-        pane.commit_candidate("c1");
-        pane.record_candidate("c2", preview("partial.rs", TWO_HUNKS));
-        pane.commit_candidate("c2");
-        pane.record_candidate("c3", preview("discarded.rs", TWO_HUNKS));
-        pane.commit_candidate("c3");
-        pane.store.toggle_hunk("partial.rs", 1);
-        pane.store.discard_file("discarded.rs");
-
-        let plan = pane.staged_apply_plan();
-        assert_eq!(plan.commit_paths, vec!["accepted.rs"]);
-        assert_eq!(plan.discard_paths, vec!["discarded.rs", "partial.rs"]);
-        assert_eq!(plan.patch_paths, vec!["partial.rs"]);
-    }
-
-    #[test]
-    fn live_plan_groups_whole_file_restores_by_tool_call() {
-        let mut pane = ReviewPane::default();
-        pane.record_candidate("edit-1", preview("a.rs", TWO_HUNKS));
-        pane.commit_candidate("edit-1");
-        pane.record_candidate("edit-2", preview("b.rs", TWO_HUNKS));
-        pane.commit_candidate("edit-2");
-        pane.store.discard_file("a.rs");
-        pane.store.toggle_hunk("b.rs", 0);
-
-        let plan = pane.live_apply_plan();
-        assert_eq!(
-            plan.restore_paths_by_tool_call.get("edit-1").cloned(),
-            Some(vec!["a.rs".to_string()])
-        );
-        assert_eq!(plan.patch_paths, vec!["b.rs"]);
-    }
-
-    #[test]
-    fn patch_reverts_selected_live_hunk() {
-        let mut pane = ReviewPane::default();
-        pane.record_candidate("call-1", preview("a.rs", TWO_HUNKS));
-        pane.commit_candidate("call-1");
+        pane.set_files(vec![edited.clone()]);
+        assert_eq!(pane.diffs[0].hunks[1].new_start, 6);
         pane.store.toggle_hunk("a.rs", 1);
+        pane.set_files(vec![edited, changed_file("b.rs")]);
 
-        let edit = pane
-            .patch_for_path(
-                "a.rs",
-                Some("b\ncontext\n3\n4\n5\n6\n7\n8\ny\n"),
-                ReviewPatchDirection::RevertDiscarded,
-            )
-            .expect("patch");
-        assert_eq!(edit.content, "b\ncontext\n3\n4\n5\n6\n7\n8\nx\n");
-        assert!(!edit.delete_file);
-    }
-
-    #[test]
-    fn patch_applies_only_accepted_staged_hunks() {
-        let mut pane = ReviewPane::default();
-        pane.record_candidate("call-1", preview("a.rs", TWO_HUNKS));
-        pane.commit_candidate("call-1");
-        pane.store.toggle_hunk("a.rs", 1);
-
-        let edit = pane
-            .patch_for_path(
-                "a.rs",
-                Some("a\ncontext\nx\n"),
-                ReviewPatchDirection::ApplyAccepted,
-            )
-            .expect("patch");
-        assert_eq!(edit.content, "b\ncontext\nx\n");
-    }
-
-    #[test]
-    fn patch_rejects_drifted_content() {
-        let mut pane = ReviewPane::default();
-        pane.record_candidate("call-1", preview("a.rs", TWO_HUNKS));
-        pane.commit_candidate("call-1");
+        let taken = pane.taken_back();
+        assert_eq!(taken.len(), 1);
+        assert_eq!(taken[0].1, Some(TWO_CHANGES[1].replace('y', "x")));
         pane.store.toggle_hunk("a.rs", 0);
+        assert_eq!(pane.taken_back()[0].1, None, "the whole file");
 
-        let error = pane
-            .patch_for_path(
-                "a.rs",
-                Some("someone else changed it\ncontext\nx\n"),
-                ReviewPatchDirection::RevertDiscarded,
-            )
-            .expect_err("drift rejected");
-        assert!(error.contains("current file no longer matches"));
-    }
-
-    #[test]
-    fn reverting_a_fully_discarded_added_file_deletes_it() {
-        let mut pane = ReviewPane::default();
-        pane.record_candidate(
-            "call-1",
-            preview(
-                "new.rs",
-                "--- /dev/null\n+++ b/new.rs\n@@ -0,0 +1,2 @@\n+one\n+two",
-            ),
-        );
-        pane.commit_candidate("call-1");
-        pane.store.discard_file("new.rs");
-
-        let edit = pane
-            .patch_for_path(
-                "new.rs",
-                Some("one\ntwo"),
-                ReviewPatchDirection::RevertDiscarded,
-            )
-            .expect("patch");
-        assert!(edit.delete_file);
+        pane.set_files(vec![changed_file("a.rs")]);
+        assert!(!pane.has_pending_discards(), "a new edit has no marks");
     }
 }

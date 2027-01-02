@@ -726,16 +726,16 @@ fn open_folder(project: &Path, trusted: bool, replies: Option<&str>) -> SampleTe
     }
 }
 
-/// Let a recorded model make `edits` in `project`, one `edit` call each, and
-/// return once its turn is over.
-fn edit_files(project: &Path, edits: &[serde_json::Value]) -> SampleTerminal {
+/// Let a recorded model make the tool `calls` in `project`, and return once its
+/// turn is over.
+fn change_files(project: &Path, calls: &[(&str, serde_json::Value)]) -> SampleTerminal {
     let auxiliary =
         r#"{"id":"auxiliary","scope":"default","consume":"sticky","match":"*","text":"{}"}"#;
     let mut replies = format!("{{\"schemaVersion\":1,\"strictScopes\":false}}\n{auxiliary}\n");
-    for (index, edit) in edits.iter().enumerate() {
+    for (index, (tool, arguments)) in calls.iter().enumerate() {
         let reply = serde_json::json!({
-            "id": format!("edit-{index}"), "scope": "agent.main", "consume": "once", "match": "*",
-            "text": "Working.", "tool_calls": [{"name": "edit", "arguments": edit}]
+            "id": format!("call-{index}"), "scope": "agent.main", "consume": "once", "match": "*",
+            "text": "Working.", "tool_calls": [{"name": tool, "arguments": arguments}]
         });
         replies.push_str(&format!("{reply}\n"));
     }
@@ -746,51 +746,144 @@ fn edit_files(project: &Path, edits: &[serde_json::Value]) -> SampleTerminal {
     replies.push_str(&format!("{complete}\n"));
     let mut terminal = open_folder(project, true, Some(&replies));
     terminal.wait_for("the composer", |visible| visible.contains("enter: send"));
-    terminal.send(b"Change the file.\r");
-    terminal.wait_for("the finished turn", |visible| {
-        visible.contains("The edits are made.") && visible.contains(" idle ")
-    });
-    terminal
+    terminal.send(b"Change the files.\r");
+    loop {
+        let asked = |visible: &str| visible.contains("Allow once");
+        let visible = terminal.wait_for("the finished turn", |visible| {
+            asked(visible) || visible.contains("The edits are made.") && visible.contains(" idle ")
+        });
+        if !asked(&visible) {
+            return terminal;
+        }
+        terminal.send(b"\x19");
+        terminal.wait_for("the answered question", |visible| !asked(visible));
+    }
 }
 
-/// The review cannot take back this edit, which is not at the top of its file.
-/// That is an answer about one file, not the end of the program.
+/// Every file under `folder` that holds `text`.
+fn files_with(folder: &Path, text: &str, found: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(folder).unwrap().flatten() {
+        let (path, kind) = (entry.path(), entry.file_type().unwrap());
+        if kind.is_dir() {
+            files_with(&path, text, found);
+        } else if kind.is_file() {
+            let bytes = std::fs::read(&path).unwrap_or_default();
+            if bytes
+                .windows(text.len())
+                .any(|part| part == text.as_bytes())
+            {
+                found.push(path);
+            }
+        }
+    }
+}
+
+/// The review shows and takes back what is really in the files: one change of
+/// two in the middle of a file, a file edited twice, a new one and a deleted
+/// one. A file the person changed afterwards keeps the person's text, and so
+/// does one the agent tried and failed to change.
 #[test]
-fn a_refused_review_decision_names_the_file_and_keeps_it_listed() {
+fn the_review_takes_back_what_the_agent_changed_in_the_files() {
+    use std::os::unix::fs::PermissionsExt;
+    const ONLY_IN_FILE: &str = "text-that-only-the-deleted-file-holds";
     let project = tempfile::tempdir().unwrap();
-    let file = project.path().join("a.txt");
+    let at = |name: &str| project.path().join(name);
+    let read = |name: &str| std::fs::read_to_string(at(name)).unwrap();
     let lines = |range: std::ops::RangeInclusive<u32>| -> String {
         range.map(|line| format!("line {line}\n")).collect()
     };
-    std::fs::write(&file, lines(1..=40)).unwrap();
-    let old = lines(20..=34);
-    let new = old
+    let whole = lines(1..=40) + "no newline at the end";
+    for name in ["cut.txt", "same.txt", "touched.txt", "twice.txt"] {
+        std::fs::write(at(name), &whole).unwrap();
+    }
+    std::fs::set_permissions(at("twice.txt"), PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::write(at("gone.txt"), format!("{ONLY_IN_FILE}\r\nlast line")).unwrap();
+
+    let middle = lines(20..=34);
+    let middle_changed = middle
         .replace("line 20\n", "first change\n")
         .replace("line 34\n", "second change\n");
-    let mut terminal = edit_files(
+    let patch = |name: &str, old: &str, new: &str| {
+        let call = serde_json::json!({
+            "action": "exact_patch", "path": name, "old_string": old, "new_string": new
+        });
+        ("edit", call)
+    };
+    let create = |name: &str, text: &str| {
+        let call = serde_json::json!({"action": "create", "path": name, "content": text});
+        ("edit", call)
+    };
+    let mut terminal = change_files(
         project.path(),
-        &[serde_json::json!({
-            "action": "exact_patch", "path": "a.txt", "old_string": old, "new_string": new
-        })],
+        &[
+            patch("cut.txt", &middle, &middle_changed),
+            patch("twice.txt", "line 30\n", "changed once\n"),
+            patch(
+                "twice.txt",
+                "line 29\nchanged once\n",
+                "line 29\nchanged twice\n",
+            ),
+            patch("touched.txt", "line 30\n", "changed\n"),
+            create("new.txt", "one\ntwo\n"),
+            create("same.txt", "refused: the file is there\n"),
+            (
+                "delete",
+                serde_json::json!({"path": "gone.txt", "reason": "not needed"}),
+            ),
+        ],
     );
-    let edited = std::fs::read_to_string(&file).unwrap();
-    assert!(edited.contains("line 19\nfirst change\n"), "{edited}");
+    assert_eq!(read("cut.txt"), whole.replace(&middle, &middle_changed));
+    assert!(read("twice.txt").contains("line 29\nchanged twice\nline 31\n"));
+    assert_eq!(read("new.txt"), "one\ntwo\n");
+    assert!(!at("gone.txt").exists());
+    assert_eq!(read("same.txt"), whole);
+    let mut found = Vec::new();
+    for folder in [terminal.dirs[0].path(), terminal.dirs[2].path()] {
+        files_with(folder, ONLY_IN_FILE, &mut found);
+    }
+    assert!(found.is_empty(), "kept on disk: {found:?}");
+    for name in ["same.txt", "touched.txt"] {
+        std::fs::write(at(name), "the person's text\n").unwrap();
+    }
 
     terminal.send(b"/review\r");
     terminal.wait_for("the two changes", |visible| {
-        visible.contains("a.txt, hunks: 2")
+        visible.contains("cut.txt, hunks: 2")
     });
+    terminal.send(b"\x1b[B");
     terminal.send(b" ");
-    terminal.wait_for("the mark", |visible| {
+    for name in ["gone.txt", "new.txt", "touched.txt", "twice.txt"] {
+        terminal.wait_for("the mark", |visible| {
+            visible.contains(", ↩ marked for revert")
+        });
+        terminal.send(b"\x1b[C");
+        terminal.wait_for(name, |visible| {
+            visible.contains(&format!("{name}, hunks: 1"))
+                && !visible.contains(", ↩ marked for revert")
+        });
+        terminal.send(b" ");
+    }
+    let screen = terminal.wait_for("the last mark", |visible| {
         visible.contains(", ↩ marked for revert")
     });
+    assert!(!screen.contains("same.txt"), "{screen}");
     terminal.send(b"\r");
-    let screen = terminal.wait_for("the refusal", |visible| {
-        visible.contains("Cannot apply review decision for a.txt")
+    terminal.wait_for("the refusal", |visible| {
+        visible.contains("touched.txt has changed since. It was left alone.")
+            && visible.contains("touched.txt, hunks: 1")
+            && !visible.contains("cut.txt, hunks")
     });
-    assert!(
-        screen.contains("a.txt, hunks: 2") && screen.contains(", ↩ marked for revert"),
-        "the file stays listed with its mark: {screen}"
+    assert_eq!(
+        read("cut.txt"),
+        whole.replace("line 20\n", "first change\n"),
+        "only the marked change goes back"
     );
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), edited);
+    assert_eq!(read("twice.txt"), whole);
+    let mode = std::fs::metadata(at("twice.txt")).unwrap().permissions();
+    assert_eq!(mode.mode() & 0o777, 0o755);
+    assert!(!at("new.txt").exists());
+    assert_eq!(read("gone.txt"), format!("{ONLY_IN_FILE}\r\nlast line"));
+    for name in ["same.txt", "touched.txt"] {
+        assert_eq!(read(name), "the person's text\n");
+    }
 }

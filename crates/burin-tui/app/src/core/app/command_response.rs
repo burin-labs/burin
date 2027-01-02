@@ -43,7 +43,6 @@ pub enum PendingCommandResponse {
     RestoreToolCall {
         tool_call_id: String,
     },
-    ReviewRestore(super::super::review_apply::ReviewRestoreRequest),
     ForkToNewSession {
         source_session_id: String,
         reanchor: workspace_anchor::WorkspaceAnchorCommand,
@@ -81,7 +80,7 @@ impl PendingCommandResponse {
             Self::CanonicalForkHistory(_) => unreachable!("history is decoded before rendering"),
             Self::ForkSession => unreachable!("fork results are validated before rendering"),
             Self::WorkspaceAnchor(command) => command.render_response(result),
-            Self::RestoreToolCall { .. } | Self::ReviewRestore(_) => {
+            Self::RestoreToolCall { .. } => {
                 unreachable!("restore results are validated before rendering")
             }
             Self::ForkToNewSession { .. } => {
@@ -111,7 +110,7 @@ impl PendingCommandResponse {
             Self::WorkspaceAnchor(_) => {
                 burin_tui_util::localization::translate("Workspace anchor command")
             }
-            Self::RestoreToolCall { .. } | Self::ReviewRestore(_) => {
+            Self::RestoreToolCall { .. } => {
                 burin_tui_util::localization::translate("Tool-call restore")
             }
             Self::ForkToNewSession { .. } => {

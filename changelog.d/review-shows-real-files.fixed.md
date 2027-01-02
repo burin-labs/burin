@@ -1,0 +1,1 @@
+- `/review` now shows what the agent really changed in your files, including deleted files and files it edited more than once, and puts marked changes back exactly. A file you changed yourself since then is left alone and named.

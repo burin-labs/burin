@@ -333,7 +333,6 @@ pub fn apply_render_event(app: &mut App, event: &RenderEvent) -> bool {
             // `failed`, but it never ran. Showing it as `Edit failed` told the
             // reader an edit failed when its re-proposal had already landed.
             if mapped.is_terminal() && tool_call_not_dispatched(raw_output.as_ref()) {
-                app.overlay_data.review.drop_candidate(tool_call_id);
                 app.timeline.discard_undispatched_tool_call(tool_call_id);
                 app.runtime.set_running_phase(None);
                 return false;
@@ -358,11 +357,9 @@ pub fn apply_render_event(app: &mut App, event: &RenderEvent) -> bool {
                 || burin_tui_protocol::error_category_is_stop_cutoff(error_category.as_deref());
             if was_stopped && mapped != ToolStatus::Ok && cut_off {
                 // An edit Harn reports applied is on disk, so it is reviewable
-                // like a completed one; anything else never reached the pane.
+                // like a completed one.
                 if *mutation_status == Some(burin_tui_protocol::ToolMutationStatus::Applied) {
-                    app.overlay_data.review.commit_candidate(tool_call_id);
-                } else {
-                    app.overlay_data.review.drop_candidate(tool_call_id);
+                    app.show_stopped_edits();
                 }
                 app.timeline.finish_tool_call(
                     tool_call_id,
@@ -401,13 +398,6 @@ pub fn apply_render_event(app: &mut App, event: &RenderEvent) -> bool {
                 } else {
                     mapped
                 };
-                // Review pane (#2218): a successful edit stages its diff for
-                // post-turn review; a failed/aborted one never reaches it.
-                if mapped == ToolStatus::Ok {
-                    app.overlay_data.review.commit_candidate(tool_call_id);
-                } else {
-                    app.overlay_data.review.drop_candidate(tool_call_id);
-                }
                 let output_preview = output.as_ref().map(|preview| preview.summary.clone());
                 app.timeline
                     .finish_tool_call(tool_call_id, mapped, output_preview.clone());
