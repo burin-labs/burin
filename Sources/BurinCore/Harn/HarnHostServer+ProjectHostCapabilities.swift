@@ -84,11 +84,16 @@ extension HarnHostServer {
         )
     }
 
+    /// What a folder saved about itself counts once it is trusted.
+    private var trustedDirectoryMetadata: DirectoryMetadataStore? {
+        WorkspaceTrustStore.shared.allowsProjectPrograms(in: environment.projectRoot) ? context.directoryMetadata : nil
+    }
+
     func handleProjectMetadataGet(params: ACPValue) -> ACPValue {
         let dir = params.objectValue?["dir"]?.stringValue ?? ""
         let namespace = params.objectValue?["namespace"]?.stringValue
         let traceBuiltins = ProcessInfo.processInfo.environment["BURIN_TRACE_HARN_BUILTINS"] == "1"
-        guard let store = context.directoryMetadata else {
+        guard let store = trustedDirectoryMetadata else {
             // Missing store is expected for ad-hoc debug-launched scripts
             // that don't carry an enriched DirectoryMetadataStore — e.g.
             // when the user clicks Play on auto.harn outside an enriched
@@ -123,9 +128,9 @@ extension HarnHostServer {
         let dir = params.objectValue?["dir"]?.stringValue ?? ""
         let namespace = params.objectValue?["namespace"]?.stringValue ?? ""
         let key = params.objectValue?["key"]?.stringValue
-        let hasStore = context.directoryMetadata != nil
+        let hasStore = trustedDirectoryMetadata != nil
 
-        let store = context.directoryMetadata ?? DirectoryMetadataStore()
+        let store = trustedDirectoryMetadata ?? DirectoryMetadataStore()
         let metadataManager = MetadataManager(projectRoot: environment.projectRoot)
         metadataManager.metadataStore = store
         let payload = Self.metadataInspectPayload(

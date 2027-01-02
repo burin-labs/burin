@@ -1050,7 +1050,7 @@ fn slash_trust_grants_and_revokes_workspace_trust_in_plain_words() {
     assert_eq!(
         status,
         format!(
-            "{root} is read-only — the agent can look but not edit, and its .env, model settings and skills are not used. Run /trust to change that."
+            "{root} is read-only. Until you trust it, Burin can read and search it, but doesn't map the project, run anything from it or take instructions from it. Its .env, model settings and skills are not used. Run /trust to change that."
         ),
         "a fresh folder must start untrusted, or the grant below proves nothing"
     );
