@@ -437,13 +437,14 @@ final class NotificationManagerTests: XCTestCase {
         await registry.waitForSelection()
         XCTAssertEqual(registry.selectedModel.provider, .openai)
         let recorder = RecordingSummarizer(stubbed: nil)
+        let mgr = makeManager(summarizer: recorder)
 
         BackgroundCompletionNotifier.shared.deliver(
             for: HarnSessionEntry(
                 kind: .agentLoop, label: "chat", projectRoot: "/tmp/proj", task: "Explain the parser",
                 model: "chat-model", provider: "mlx", state: .finished
             ),
-            through: makeManager(summarizer: recorder)
+            through: mgr
         )
         await drainDeliveries()
 
