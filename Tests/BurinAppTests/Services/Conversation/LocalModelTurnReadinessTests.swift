@@ -194,6 +194,31 @@ final class LocalModelTurnReadinessTests: XCTestCase {
         try await stopTurn(of: manager)
     }
 
+    /// Burin used to run the message on another local model instead.
+    func testALlamaServerThatIsNotRunningKeepsTheChosenModelAndOffersAnother() async throws {
+        let root = try makeTemporaryDirectory(prefix: "llama-server-off")
+        try isolateRuntime(root: root)
+        setenv("LLAMACPP_BASE_URL", "http://127.0.0.1:1", 1)
+        unsetenv("BURIN_AUTO_START_LLAMACPP")
+        await NotebookProbe.preserveModelSelection(in: self)
+        let registry = ModelRegistry.shared
+        let model = try XCTUnwrap(registry.model(id: "qwen3.6-35b-a3b-ud-q4-k-xl", provider: .llamacpp))
+        XCTAssertTrue(registry.selectModel(model))
+        await registry.waitForSelection()
+        let project = root.appendingPathComponent("project")
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: false)
+        let manager = try await makeManager(project: project)
+        defer { manager.cancelCurrentOperation(); manager.workspaceRuntime.retire() }
+
+        XCTAssertTrue(manager.startTurn("Say hello without using tools.", images: [], contentBlocks: []))
+        await TestWait.until("the end of the turn", lastSeen: "\(manager.entries.map(\.text))") { !manager.isProcessing }
+
+        XCTAssertEqual(registry.selectedModel, model)
+        let stop = try XCTUnwrap(manager.entries.last)
+        XCTAssertEqual(stop.stoppedModel, model, stop.text)
+        XCTAssertTrue(manager.offersRetry(at: stop), stop.text)
+    }
+
     private func stopTurn(of manager: ConversationManager) async throws {
         let bridge = try XCTUnwrap(manager.activeVMBridge)
         let running = try XCTUnwrap(manager.agentTask)
@@ -233,7 +258,8 @@ final class LocalModelTurnReadinessTests: XCTestCase {
     }
 
     private func isolateRuntime(root: URL) throws {
-        let keys = ["BURIN_HOME", "HARN_STATE_DIR", "OLLAMA_HOST", "BURIN_LLM_MOCK_PATH", "HARN_LLM_MOCK_PATH", "BURIN_SKIP_KEYCHAIN"]
+        let keys = ["BURIN_HOME", "HARN_STATE_DIR", "OLLAMA_HOST", "BURIN_LLM_MOCK_PATH", "HARN_LLM_MOCK_PATH", "BURIN_SKIP_KEYCHAIN",
+                    "LLAMACPP_BASE_URL", "BURIN_AUTO_START_LLAMACPP"]
         let previous = keys.map { ($0, getenv($0).map { String(cString: $0) }) }
         addTeardownBlock {
             for (key, value) in previous {
