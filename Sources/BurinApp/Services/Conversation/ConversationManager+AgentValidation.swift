@@ -36,7 +36,15 @@ extension ConversationManager {
         reloadEditors((changes.map(\.path) + others).map { fullPath($0, in: root) })
         guard !files.isEmpty, chat == draftConversationID, root == projectRoot else { return }
         (lastEditBatch, undoneEditBatch) = (files, [])
+        guard stoppedByPerson == executionGeneration, !isProcessing, !admittingTurn else { return }
         if PendingEditsManager.shared.diffReviewStyle == .modal { showDiffReview = true }
+    }
+
+    /// For Stop itself. Whatever else cancels a run has the person busy with
+    /// something else, and the review window must not come up over that.
+    func stopAndReview() {
+        cancelCurrentOperation()
+        stoppedByPerson = executionGeneration
     }
 
     private func appendActivitySummaryIfNeeded() {
