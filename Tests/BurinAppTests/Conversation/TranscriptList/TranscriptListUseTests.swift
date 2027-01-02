@@ -8,7 +8,7 @@ import XCTest
 final class TranscriptListUseTests: XCTestCase {
     override func setUp() async throws {
         try await super.setUp()
-        AccessibilityProbe.enable()
+        AccessibilityProbe.enable(for: self)
     }
 
     override func tearDown() async throws {
@@ -210,8 +210,7 @@ final class TranscriptListUseTests: XCTestCase {
                 }
                 if number > 20, number % 10 == 0 { pane.resize(to: [300, 700, 420][number / 10 % 3]) }
                 if number == 35 || number == 55 {
-                    ListPane.setZoom(number == 35 ? 8 : 0)
-                    pane.chat.zoom = number == 35 ? 8 : 0
+                    ListPane.setZoom(number == 35 ? 6 : 0)
                 }
                 pane.step()
                 if reading, number > 20 {

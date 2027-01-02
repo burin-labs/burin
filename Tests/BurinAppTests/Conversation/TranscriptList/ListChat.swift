@@ -8,7 +8,6 @@ import XCTest
 @MainActor
 final class ListChat: ObservableObject {
     @Published var entries: [ChatEntry] = []
-    @Published var zoom = 0
     let tree = ConversationTree()
     @Published private(set) var store = TranscriptStore()
     let expansion = ToolCallExpansionStore()
@@ -107,7 +106,6 @@ final class ListChat: ObservableObject {
                 ChatEntryView(entry: entry)
             }
         }
-        .id(zoom)
         .background(RowMarker(id: "entry-\(entry.id.uuidString)"))
     }
 
