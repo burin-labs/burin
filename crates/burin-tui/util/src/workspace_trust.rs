@@ -676,11 +676,15 @@ fn write_trust_ledger(path: &Path, ledger: &Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_env::EnvGuard;
+    use crate::workspace_authority::WORKSPACE_AUTHORITY_ENV;
 
     const NOW: &str = "2027-01-01T00:00:00Z";
 
-    /// A watch on a folder that `ledger` trusts.
-    fn watched(temp: &Path) -> (PathBuf, String, TrustWatch) {
+    /// A watch on a folder that `ledger` trusts. A watch reads this process's
+    /// authority, so the guard keeps other tests from changing it meanwhile.
+    fn watched(temp: &Path) -> (PathBuf, String, TrustWatch, EnvGuard) {
+        let environment = EnvGuard::new(&[WORKSPACE_AUTHORITY_ENV]);
         let ledger = temp.join("workspace-trust.json");
         let root = temp.join("project").to_string_lossy().into_owned();
         std::fs::create_dir(&root).unwrap();
@@ -690,14 +694,14 @@ mod tests {
             trusted: true,
             unreadable_since: None,
         };
-        (ledger, root, watch)
+        (ledger, root, watch, environment)
     }
 
     #[test]
     fn losing_trust_is_noticed_once_however_it_goes() {
         for how in ["distrust", "forget", "file removed"] {
             let temp = tempfile::tempdir().unwrap();
-            let (ledger, root, mut watch) = watched(temp.path());
+            let (ledger, root, mut watch, _environment) = watched(temp.path());
             let start = Instant::now();
             assert!(!watch.taken_away_at(&ledger, start), "{how}");
 
@@ -720,7 +724,7 @@ mod tests {
     #[test]
     fn other_changes_stop_nothing() {
         let temp = tempfile::tempdir().unwrap();
-        let (ledger, root, mut watch) = watched(temp.path());
+        let (ledger, root, mut watch, _environment) = watched(temp.path());
         let other = temp.path().join("other").to_string_lossy().into_owned();
         let start = Instant::now();
 
@@ -736,7 +740,7 @@ mod tests {
     #[test]
     fn a_half_written_ledger_gets_a_moment_to_become_readable() {
         let temp = tempfile::tempdir().unwrap();
-        let (ledger, _, mut watch) = watched(temp.path());
+        let (ledger, _, mut watch, _environment) = watched(temp.path());
         let whole = std::fs::read(&ledger).unwrap();
         let start = Instant::now();
         let late = start + UNREADABLE_LEDGER_GRACE;
@@ -754,7 +758,7 @@ mod tests {
     #[test]
     fn trust_for_this_run_does_not_follow_the_ledger() {
         let temp = tempfile::tempdir().unwrap();
-        let (ledger, root, mut watch) = watched(temp.path());
+        let (ledger, root, mut watch, _environment) = watched(temp.path());
         declare_trusted_for_run(&root);
 
         record_workspace_trust_at(&ledger, &root, TrustDecision::Distrust, NOW).unwrap();
