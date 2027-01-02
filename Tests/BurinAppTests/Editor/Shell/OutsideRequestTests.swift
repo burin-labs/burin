@@ -349,13 +349,19 @@ final class OutsideRequestTests: XCTestCase {
         window.isReleasedWhenClosed = false
         let content = NSHostingView(rootView: view)
         window.contentView = content
-        defer { window.contentView = nil }
+        // A list makes its rows only in a window that was shown.
+        window.takePresses()
+        defer {
+            window.orderOut(nil)
+            window.contentView = nil
+        }
         func button() -> NSAccessibilityProtocol? {
             content.layoutSubtreeIfNeeded()
             return AccessibilityProbe.elements(label, in: content).first
         }
         TestWait.until("the button \(label)", line: line) { button() != nil }
-        XCTAssertTrue(try XCTUnwrap(button(), line: line).accessibilityPerformPress(), label, line: line)
+        let shown = AccessibilityProbe.texts(in: content, inside: .infinite)
+        XCTAssertTrue(try XCTUnwrap(button(), "it shows \(shown)", line: line).accessibilityPerformPress(), label, line: line)
     }
 
     private func git(_ arguments: [String], in folder: URL) throws {
