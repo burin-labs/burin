@@ -126,6 +126,28 @@ final class TaskLinkTests: XCTestCase {
         assertBoxShows("Hi there")
     }
 
+    /// A key can come in the same turn in which the box gets the keyboard.
+    func testAFastFirstKeyKeepsWhatIsTyped() throws {
+        try openProject()
+        NotificationCenter.default.post(name: .focusAIChat, object: nil)
+        typeIntoTheBox("Hi")
+        assertBoxShows("Hi")
+        let front = try XCTUnwrap(window.hosting.window)
+        let box = try XCTUnwrap((front.firstResponder as? NSTextView)?.delegate as? NSTextField)
+        front.makeFirstResponder(nil)
+        window.services.putCaretAtEndOfMessageBox()
+        front.makeFirstResponder(box)
+        let field = try XCTUnwrap(box.currentEditor() as? NSTextView)
+        XCTAssertEqual(field.selectedRange(), NSRange(location: 0, length: 2), "macOS no longer selects the text")
+        // F13 types nothing itself, and reaches the app as any key does.
+        NSApp.sendEvent(try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+            characters: "\u{F710}", charactersIgnoringModifiers: "\u{F710}", isARepeat: false, keyCode: 105
+        )))
+        field.insertText("!", replacementRange: NSRange(location: NSNotFound, length: 0))
+        assertBoxShows("Hi!")
+    }
+
     func testCommandLKeepsTheSelectionWhileTheBoxHasTheKeyboard() throws {
         try openProject()
         NotificationCenter.default.post(name: .focusAIChat, object: nil)
