@@ -5345,6 +5345,16 @@ public func discoverSkills(locations: SkillCatalogLocations, includeBody: Bool)t
     )
 })
 }
+public func foldersThatAreNoProject(temporary: String, home: String, burinHome: String) -> [String]  {
+    return try!  FfiConverterSequenceString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_burin_host_core_ffi_fn_func_folders_that_are_no_project(
+        FfiConverterString.lower(temporary),
+        FfiConverterString.lower(home),
+        FfiConverterString.lower(burinHome),uniffiCallStatus
+    )
+})
+}
 public func inheritedWorkspacePolicyParent(ledgerPath: String, projectRoot: String) -> String?  {
     return try!  FfiConverterOptionString.lift(try! rustCall() {
         uniffiCallStatus in
@@ -5486,6 +5496,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_burin_host_core_ffi_checksum_func_discover_skills() != 12620) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_burin_host_core_ffi_checksum_func_folders_that_are_no_project() != 12342) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_burin_host_core_ffi_checksum_func_inherited_workspace_policy_parent() != 14838) {
