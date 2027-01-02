@@ -85,6 +85,47 @@ final class NativeRewindAcceptanceTests: XCTestCase {
         XCTAssertEqual(forkPlan.entries.first?.action, .delete)
     }
 
+    /// What helper agents write is decided on in the same review as the agent's own changes.
+    func testTheReviewListsWhatHelperAgentsChanged() async throws {
+        try SubprocessIntegrationTestSupport.requireOptIn()
+        let project = try makeGitProject()
+        let manager = try await makeManager(project)
+        let review = PendingEditsManager.shared
+        review.pendingEdits = []
+        defer { manager.cancelCurrentOperation(); review.pendingEdits = [] }
+        func text(_ name: String) -> String? { try? String(contentsOf: project.appendingPathComponent(name), encoding: .utf8) }
+        let readme = try XCTUnwrap(text("README.md"))
+
+        // Only the agent sees the message, and each helper sees only its own task.
+        let names = ["one.txt", "README.md"]
+        var rows: [[String: Any]] = [
+            ["id": "start", "scope": "agent.main", "consume": "once", "match": "*Ask two helpers*", "text": "Two helpers write.",
+             "tool_calls": [["name": "dispatch", "arguments": ["tasks": names.map { ["task": "Write \($0)", "targets": [$0]] as [String: Any] }]]]],
+            ["id": "end", "scope": "agent.main", "consume": "sticky", "match": "*Ask two helpers*", "text": "Completed.\n\n##DONE##"]
+        ]
+        for name in names {
+            if text(name) != nil {
+                rows.append(["id": "read-\(name)", "scope": "agent.main", "consume": "once", "match": "*Write \(name)*", "text": "Reading.",
+                             "tool_calls": [["name": "look", "arguments": ["file": name, "intent": "read"]]]])
+            }
+            rows.append(["id": "write-\(name)", "scope": "agent.main", "consume": "once", "match": "*Write \(name)*", "text": "Writing.",
+                         "tool_calls": [["name": "edit", "arguments": ["action": "create", "path": name, "content": "by a helper\n", "overwrite": true] as [String: Any]]]])
+            rows.append(["id": "report-\(name)", "scope": "agent.main", "consume": "sticky", "match": "*Write \(name)*",
+                         "text": #"{"summary":"Written.","outcome":"changed","reason":""}"#])
+        }
+        try script(manager, project: project, rows: rows)
+        XCTAssertTrue(manager.startTurn("Ask two helpers to write the files", images: [], contentBlocks: []))
+        try await waitUntil("the answer") { !manager.admittingTurn && !manager.isProcessing }
+
+        let said = manager.entries.map { $0.toolResult ?? $0.text }.joined(separator: "\n")
+        XCTAssertEqual(names.map(text), ["by a helper\n", "by a helper\n"], said)
+        XCTAssertEqual(Set(review.pendingEdits.map { URL(fileURLWithPath: $0.change.fullPath).lastPathComponent }), Set(names), said)
+        review.rejectAll()
+        XCTAssertNil(text("one.txt"))
+        XCTAssertEqual(text("README.md"), readme)
+        XCTAssertFalse(review.hasPendingEdits)
+    }
+
     /// Wall time per phase; assertions between phases are excluded.
     private struct PhaseClock {
         private var start = ContinuousClock.now
@@ -101,17 +142,22 @@ final class NativeRewindAcceptanceTests: XCTestCase {
     }
 
     private func script(_ manager: ConversationManager, project: URL, edits: [[String: String]]) throws {
-        var rows: [[String: Any]] = [
-            ["schemaVersion": 1, "strictScopes": false],
-            ["id": "auxiliary", "scope": "default", "consume": "sticky", "match": "*", "text": "ok"],
-            ["id": "completion", "scope": "completion.judge", "consume": "sticky", "match": "*",
-             "text": #"{"verdict":"done","detail":"The requested files exist."}"#]
-        ]
+        var rows: [[String: Any]] = []
         for (index, edit) in edits.enumerated() {
             rows.append(["id": "edit-\(index)", "scope": "agent.main", "consume": "once", "match": "*", "text": "Writing \(edit["path"] ?? "").",
                          "tool_calls": [["name": "edit", "arguments": ["action": "create", "path": edit["path"] ?? "", "content": edit["content"] ?? "", "overwrite": true]]]])
         }
-                rows.append(["id": "done", "scope": "agent.main", "consume": "sticky", "match": "*", "text": "Completed.\n\n##DONE##"])
+        rows.append(["id": "done", "scope": "agent.main", "consume": "sticky", "match": "*", "text": "Completed.\n\n##DONE##"])
+        try script(manager, project: project, rows: rows)
+    }
+
+    private func script(_ manager: ConversationManager, project: URL, rows: [[String: Any]]) throws {
+        let rows: [[String: Any]] = [
+            ["schemaVersion": 1, "strictScopes": false],
+            ["id": "auxiliary", "scope": "default", "consume": "sticky", "match": "*", "text": "ok"],
+            ["id": "completion", "scope": "completion.judge", "consume": "sticky", "match": "*",
+             "text": #"{"verdict":"done","detail":"The requested files exist."}"#]
+        ] + rows
         let lines = try rows.map { try XCTUnwrap(String(data: JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys]), encoding: .utf8)) }
         // Gitignored and written by the test, so it is never an agent-written path.
         let path = project.appendingPathComponent("rewind-fixture.jsonl")
