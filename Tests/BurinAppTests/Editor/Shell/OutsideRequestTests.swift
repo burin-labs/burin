@@ -77,7 +77,7 @@ final class OutsideRequestTests: XCTestCase {
         one.services.documents.all[one.path("notes.txt")]?.discardEdits()
     }
 
-    /// The new project stays "opening", so that no task starts.
+    /// The new project stays "opening", so that no task starts. A file doesn't wait for that.
     func testAFileAndATaskOfAnotherProjectLeaveUnsavedTextAlone() throws {
         let one = try openWithUnsavedText()
         let question = LeaveProjectQuestion.ask
@@ -97,11 +97,18 @@ final class OutsideRequestTests: XCTestCase {
             defer { gate.letGo() }
             ProjectWindows.shared.openNew = { [unowned self] in openEmpty(heldBy: gate) }
             let two = try makeFolder()
+            try "text".write(to: two.appendingPathComponent("notes.txt"), atomically: true, encoding: .utf8)
             expected.append(two)
-            SystemIntegrationActionHandler.shared.handle(request.action(two.path))
+            let action = request.action(two.path)
+            SystemIntegrationActionHandler.shared.handle(action)
             expectProjects(expected, front: two, request.name)
-            let conversation = try XCTUnwrap(windows.last).services.conversation
-            XCTAssertEqual(conversation.pendingSystemIntegrationAction?.action, request.action(two.path), request.name)
+            let second = try XCTUnwrap(windows.last)
+            let conversation = second.services.conversation
+            if case .openFile = action {
+                expect("notes.txt", in: second)
+            } else {
+                XCTAssertEqual(conversation.pendingSystemIntegrationAction?.action, action, request.name)
+            }
             XCTAssertNil(one.services.conversation.pendingSystemIntegrationAction, request.name)
             XCTAssertEqual(one.fileSystem.rootPath, one.directory.path, request.name)
             XCTAssertEqual(one.services.documents.all[one.path("notes.txt")]?.content, "edited", request.name)
@@ -397,12 +404,17 @@ final class OutsideRequestTests: XCTestCase {
             window.orderOut(nil)
             window.contentView = nil
         }
+        func views(in view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+        // A list is a table of its own, which the content does not name as its child.
         func button() -> NSAccessibilityProtocol? {
             content.layoutSubtreeIfNeeded()
-            return AccessibilityProbe.elements(label, in: content).first
+            for case let table as NSTableView in views(in: content) {
+                for row in 0..<table.numberOfRows { _ = table.view(atColumn: 0, row: row, makeIfNecessary: true) }
+            }
+            return views(in: content).compactMap { AccessibilityProbe.elements(label, in: $0).first }.first
         }
         TestWait.until("the button \(label)", line: line) { button() != nil }
-        let shown = AccessibilityProbe.texts(in: content, inside: .infinite)
+        let shown = views(in: content).map { "\(type(of: $0)): \(AccessibilityProbe.texts(in: $0, inside: .infinite))" }
         XCTAssertTrue(try XCTUnwrap(button(), "it shows \(shown)", line: line).accessibilityPerformPress(), label, line: line)
     }
 
