@@ -5237,6 +5237,13 @@ public func prepareDefaultHarnStateDirectory(projectRoot: String) -> String  {
     )
 })
 }
+public func questionNoAnswer() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_burin_host_core_ffi_fn_func_question_no_answer(uniffiCallStatus
+    )
+})
+}
 public func suggestedModelDisclosure(provider: String) -> String  {
     return try!  FfiConverterString.lift(try! rustCall() {
         uniffiCallStatus in
@@ -5426,6 +5433,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_burin_host_core_ffi_checksum_func_prepare_default_harn_state_directory() != 55466) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_burin_host_core_ffi_checksum_func_question_no_answer() != 7421) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_burin_host_core_ffi_checksum_func_suggested_model_disclosure() != 39423) {
