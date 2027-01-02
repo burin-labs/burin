@@ -1840,7 +1840,6 @@
 "Next" = "Avanti";
 "Next Tab" = "Scheda successiva";
 "Next match" = "Corrispondenza successiva";
-"Next response variant" = "Variante di risposta successiva";
 "Next tab" = "Scheda successiva";
 "Nitpick" = "Cavillare";
 "No" = "No";
@@ -2306,7 +2305,6 @@
 "Preview unavailable." = "Anteprima non disponibile.";
 "Previous Tab" = "Scheda precedente";
 "Previous match" = "Corrispondenza precedente";
-"Previous response variant" = "Variante di risposta precedente";
 "Previous tab" = "Scheda precedente";
 "Priority" = "Priorità";
 "Privacy" = "Privacy";
