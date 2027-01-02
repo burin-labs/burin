@@ -32,7 +32,6 @@ public final class AgentContext: Sendable {
         var scanResult: ScanResult?
         var templateLibrary: TemplateLibrary?
         var structuralHints = StructuralHints()
-        var preReadFiles: [String: String] = [:]
         var hostCallbacks: HostCallbackRegistry?
         var secretProvider: (any SecretProvider)?
         var sessionInputs: HostSessionInputs?
@@ -56,10 +55,6 @@ public final class AgentContext: Sendable {
     public var structuralHints: StructuralHints {
         get { state.withLock { $0.structuralHints } }
         set { state.withLock { $0.structuralHints = newValue } }
-    }
-    public var preReadFiles: [String: String] {
-        get { state.withLock { $0.preReadFiles } }
-        set { state.withLock { $0.preReadFiles = newValue } }
     }
     public var hostCallbacks: HostCallbackRegistry? {
         get { state.withLock { $0.hostCallbacks } }
@@ -103,14 +98,6 @@ public final class AgentContext: Sendable {
     public var isDryRun: Bool {
         get { state.withLock { $0.dryRunOverride ?? $0.config?.dryRun ?? false } }
         set { state.withLock { $0.dryRunOverride = newValue } }
-    }
-
-    /// Atomically insert/replace one pre-read file. Used by the host
-    /// `read_file` capability, which mutates the shared dictionary in place;
-    /// a plain `preReadFiles[path] = …` through the computed property would be
-    /// a non-atomic get-modify-set.
-    public func setPreReadFile(_ path: String, content: String) {
-        state.withLock { $0.preReadFiles[path] = content }
     }
 
     public init(

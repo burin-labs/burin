@@ -662,13 +662,6 @@ extension HarnHostServer {
         [
             "active_roots": { _ in .array(self.environment.allProjectRoots.map { .string($0) }) },
             "load_skill": { params in try await self.handleSessionLoadSkill(params: params) },
-            "preread_get": { _ in self.handleGetPrereadFiles() },
-            "preread_put": { params in
-                self.handleCacheFile([
-                    params.objectValue?["path"] ?? .string(""),
-                    params.objectValue?["value"] ?? .string("")
-                ])
-            },
             "changed_paths": { _ in self.handleSessionChangedPaths() },
             // Live, unlike the policy a turn fixed at its start: lets the
             // reviewer answer calls held on a trust the person has since given.

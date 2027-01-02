@@ -622,12 +622,6 @@
           "name": "load_skill"
         },
         {
-          "name": "preread_get"
-        },
-        {
-          "name": "preread_put"
-        },
-        {
           "name": "workspace_trusted",
           "headless": { "supported": true }
         }

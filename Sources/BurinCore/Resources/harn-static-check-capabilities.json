@@ -164,8 +164,6 @@
     "active_roots",
     "changed_paths",
     "load_skill",
-    "preread_get",
-    "preread_put",
     "workspace_trusted"
   ],
   "session_inputs": [

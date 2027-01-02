@@ -2,39 +2,9 @@
 //
 // Burin-owned wrapper surface for host-provided context and discovery capabilities.
 // Pipelines should call these functions instead of naming host operations directly.
-import { as_dict } from "../types/coerce"
 import { EnrichmentTargets, enrichment_targets } from "./enrichment-strategy"
 
 /** Return enrichment targets (test dirs, source dirs, manifests) from the scan result. */
 pub fn host_enrichment_targets(harness: Harness) -> EnrichmentTargets {
   return enrichment_targets(harness)
-}
-
-/** Normalize the host-owned project-path cache without inventing its payload schema. */
-fn preread_payloads_from_host(raw: unknown) -> dict<string, unknown> {
-  const source = as_dict(raw)
-  let payloads: dict<string, unknown> = {}
-  for raw_path in keys(source) {
-    const path = to_string(raw_path).trim()
-    if path {
-      payloads[path] = source[raw_path]
-    }
-  }
-  return payloads
-}
-
-/**
- * Get pre-read files from the session cache.
- *
- * Registry exception: this is intentionally a generic map keyed by project
- * path. Each value is the opaque pre-read cache payload owned by the session
- * host, so a closed struct would falsely discard valid path-specific facts.
- */
-pub fn host_get_preread_files() -> dict<string, unknown> {
-  const raw = try {
-    host_call("session.preread_get", {}) ?? {}
-  } catch {
-    {}
-  }
-  return preread_payloads_from_host(raw)
 }
