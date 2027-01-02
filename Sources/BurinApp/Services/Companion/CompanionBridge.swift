@@ -232,7 +232,7 @@ final class CompanionBridge: ObservableObject {
     private func handle(_ event: CompanionConnection.Event, key: ObjectIdentifier) {
         guard let client = clients[key] else { return }
         switch event {
-        case .ready:
+        case .ready, .unreachable:
             break
         case .closed:
             retireClient(key)

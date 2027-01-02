@@ -28,6 +28,9 @@ extension L10n {
         static func codeAccessibility(_ spokenCode: String) -> String {
             String(localized: "Pairing code \(spokenCode)")
         }
+        static func unreachable(_ host: String) -> String {
+            String(localized: "\(host) isn't answering. Make sure Burin Code is open on that Mac and on the same network. This iPad keeps trying.")
+        }
         static func connectFailed(_ host: String) -> String {
             String(localized: "Couldn't finish connecting to \(host). Make sure Burin Code is open on that Mac and on the same network.")
         }
