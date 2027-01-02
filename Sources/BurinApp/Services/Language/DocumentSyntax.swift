@@ -23,8 +23,8 @@ final class DocumentSyntax {
     /// The longest the main thread waits for colors: half a frame at 60 Hz.
     nonisolated static let longestWait: TimeInterval = 0.008
 
-    /// Sent when colors that took too long are ready. Ask again: the text or
-    /// the part on screen may have changed, and a late answer is never used.
+    /// Sent when colors that took too long are ready. Ask again to get them: the
+    /// text or the part on screen may have changed, and then they do not fit.
     let didCatchUp = PassthroughSubject<Void, Never>()
 
     private var isBehind = false
