@@ -144,6 +144,8 @@ fn names_and_summaries_ask_only_the_chats_own_model() {
         "BURIN_SKIP_KEYCHAIN",
         "HARN_STATE_DIR",
         "HARN_PROJECT_ROOT",
+        "HARN_HOST_PROVIDERS_CONFIG",
+        "HARN_PROVIDERS_CONFIG",
         "LOCAL_LLM_BASE_URL",
         "LOCAL_LLM_MODEL",
         "MLX_BASE_URL",
@@ -161,6 +163,16 @@ fn names_and_summaries_ask_only_the_chats_own_model() {
         json!({"privacy": {"inferenceReach": "anyHosted", "allowTrainingDiscounts": true}});
     std::fs::write(home.path().join("config.json"), privacy.to_string()).unwrap();
     std::fs::write(home.path().join("empty.env"), "").unwrap();
+    // The app starts with Burin's own provider file. Harn's privacy check knows
+    // a cloud provider only at the address in its settings, so a second file
+    // names the stand-in's.
+    let providers = home.path().join("providers.toml");
+    let cloud_address = format!("{}/v1", cloud.endpoint);
+    std::fs::write(
+        &providers,
+        format!("[providers.{}]\nbase_url = \"{cloud_address}\"\n", CLOUD.0),
+    )
+    .unwrap();
     env.set("BURIN_HOME", home.path());
     env.set("BURIN_EVAL_ENV_FILE", home.path().join("empty.env"));
     env.set("BURIN_HARN_BINARY", &harn);
@@ -168,10 +180,15 @@ fn names_and_summaries_ask_only_the_chats_own_model() {
     env.set("BURIN_SKIP_KEYCHAIN", "1");
     env.set("HARN_STATE_DIR", project.join(".harn"));
     env.set("HARN_PROJECT_ROOT", &project);
+    env.set(
+        "HARN_HOST_PROVIDERS_CONFIG",
+        resources.join("providers.toml"),
+    );
+    env.set("HARN_PROVIDERS_CONFIG", &providers);
     env.set("MLX_BASE_URL", &chat.endpoint);
     env.set("OLLAMA_HOST", "http://127.0.0.1:9");
     env.set("TOGETHER_AI_API_KEY", "made-up-key");
-    env.set("TOGETHER_AI_BASE_URL", format!("{}/v1", cloud.endpoint));
+    env.set("TOGETHER_AI_BASE_URL", &cloud_address);
     let root = project.to_str().unwrap();
     burin_tui_util::workspace_trust::declare_trusted_for_run(root);
     let engine =
