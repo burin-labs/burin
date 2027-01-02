@@ -1,0 +1,140 @@
+import AcceptanceSupport
+import BurinCore
+import XCTest
+@testable import BurinApp
+
+/// "Create & Open" in the worktree sheet, in an app started from the Dock: such
+/// an app runs in "/", where nothing can be written.
+@MainActor
+final class CreateWorktreeTests: XCTestCase {
+    private var window: MountedEditorWindow!
+    private var savedFolder = ""
+    private var savedHarn: String?
+    private var worktree: URL { URL(fileURLWithPath: window.directory.path + "-feature") }
+
+    override func setUp() async throws {
+        savedFolder = FileManager.default.currentDirectoryPath
+        savedHarn = ProcessInfo.processInfo.environment["BURIN_HARN_BINARY"]
+    }
+
+    override func tearDown() async throws {
+        XCTAssertTrue(FileManager.default.changeCurrentDirectoryPath(savedFolder))
+        if let savedHarn { setenv("BURIN_HARN_BINARY", savedHarn, 1) } else { unsetenv("BURIN_HARN_BINARY") }
+        if let window {
+            try? FileManager.default.removeItem(at: worktree)
+            window.close()
+        }
+        window = nil
+    }
+
+    func testAProjectWithSavedSettingsGetsItsWorktree() throws {
+        try openForm(savedSettings: true)
+        try create()
+        TestWait.until("the worktree", lastSeen: texts().joined(separator: " | ")) { worktreeExists }
+    }
+
+    func testAProjectWithoutSettingsNeedsNoCheck() throws {
+        try openForm(savedSettings: false)
+        try breakHarn()
+        try create()
+        TestWait.until("the worktree", lastSeen: texts().joined(separator: " | ")) { worktreeExists }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: RepoEnvironmentProfile.path(projectRoot: window.directory.path)))
+    }
+
+    func testTheReasonStandsBesideTheButton() throws {
+        try openForm(savedSettings: true)
+        try breakHarn()
+        try create()
+        TestWait.until("the reason", lastSeen: texts().joined(separator: " | ")) { texts().contains { $0.contains("disk is full") } }
+        XCTAssertFalse(worktreeExists)
+    }
+
+    func testTheWholeFormIsInTheSheet() throws {
+        try openForm(savedSettings: true)
+        let sheet = try XCTUnwrap(window.sheet)
+        for label in [L10n.Common.dismiss, L10n.Worktrees.createAndOpen] {
+            let frame = try XCTUnwrap(elements(label).first).accessibilityFrame()
+            XCTAssertTrue(sheet.frame.contains(frame), "\(label) at \(frame), the sheet at \(sheet.frame)")
+        }
+    }
+
+    private var worktreeExists: Bool { FileManager.default.fileExists(atPath: worktree.appendingPathComponent(".git").path) }
+
+    /// Opens the sheet as the menu does, and the form with its plus button.
+    private func openForm(savedSettings: Bool) throws {
+        AccessibilityProbe.enable()
+        window = try MountedEditorWindow(files: ["README.md": "A project\n"]) { directory in
+            try self.git("init", "-q", "-b", "main", in: directory)
+            try self.git("add", "README.md", in: directory)
+            try self.git(
+                "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
+                "commit", "-q", "-m", "First", in: directory
+            )
+        }
+        let conversation = window.services.conversation
+        TestWait.until("the project") { conversation.projectRoot == window.directory.path && conversation.openingWorkspace == nil }
+        let settings = RepoEnvironmentProfile.path(projectRoot: window.directory.path)
+        if savedSettings {
+            try RepoEnvironmentProfile().save(projectRoot: window.directory.path)
+        } else {
+            try? FileManager.default.removeItem(atPath: settings)
+        }
+        XCTAssertEqual(FileManager.default.fileExists(atPath: settings), savedSettings)
+        XCTAssertTrue(FileManager.default.changeCurrentDirectoryPath("/"))
+
+        window.show()
+        window.bringToFront()
+        NotificationCenter.default.post(name: .manageWorktrees, object: nil)
+        TestWait.until("the sheet") { !elements(L10n.Worktrees.create).isEmpty }
+        _ = elements(L10n.Worktrees.create).first?.accessibilityPerformPress()
+        TestWait.until("the form") { !elements(L10n.Worktrees.createAndOpen).isEmpty }
+        window.settle(1)
+    }
+
+    private func create() throws {
+        let sheet = try XCTUnwrap(window.sheet)
+        let field = try XCTUnwrap(fields(in: try XCTUnwrap(sheet.contentView)).first { $0.placeholderString == "feature/my-branch" })
+        XCTAssertTrue(sheet.makeFirstResponder(field))
+        field.currentEditor()?.insertText("feature")
+        window.settle(0.3)
+        let button = try XCTUnwrap(elements(L10n.Worktrees.createAndOpen).first)
+        XCTAssertTrue(button.isAccessibilityEnabled(), "the branch's name never arrived")
+        _ = button.accessibilityPerformPress()
+    }
+
+    /// From now on Harn fails as it does on a full disk.
+    private func breakHarn() throws {
+        let program = window.directory.appendingPathComponent("broken-harn")
+        try "#!/bin/sh\necho 'error: the disk is full' >&2\nexit 1\n".write(to: program, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: program.path)
+        setenv("BURIN_HARN_BINARY", program.path, 1)
+    }
+
+    private func elements(_ label: String) -> [NSAccessibilityProtocol] {
+        guard let content = window.sheet?.contentView else { return [] }
+        content.layoutSubtreeIfNeeded()
+        return AccessibilityProbe.elements(label, in: content)
+    }
+
+    /// The words on both sides of the button, as far as the sheet shows them.
+    private func texts() -> [String] {
+        guard let sheet = window.sheet, let content = sheet.contentView,
+              let button = elements(L10n.Worktrees.createAndOpen).first else { return [] }
+        return AccessibilityProbe.texts(
+            in: content, inside: button.accessibilityFrame().insetBy(dx: -600, dy: -60).intersection(sheet.frame)
+        )
+    }
+
+    private func fields(in view: NSView) -> [NSTextField] {
+        ((view as? NSTextField).map { [$0] } ?? []) + view.subviews.flatMap(fields)
+    }
+
+    private func git(_ arguments: String..., in directory: URL) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        process.arguments = ["-C", directory.path] + arguments
+        try process.run()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0, "git \(arguments)")
+    }
+}
