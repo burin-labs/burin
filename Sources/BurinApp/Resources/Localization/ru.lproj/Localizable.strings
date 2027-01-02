@@ -3964,3 +3964,6 @@
 "%@ was not opened" = "Файл %1$@ не открыт";
 "It is in no open project. Open its folder first with File > Open Folder..." = "Его нет ни в одном открытом проекте. Сначала откройте его папку: «Файл» > «Открыть папку...».";
 "Choose another name or folder, or cancel and save that file first." = "Выберите другое имя или папку либо отмените и сначала сохраните этот файл.";
+"Remote agent" = "Удалённый агент";
+"Queued" = "В очереди";
+"Step" = "Шаг";

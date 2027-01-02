@@ -3965,3 +3965,6 @@
 "%@ was not opened" = "未打开 %1$@";
 "It is in no open project. Open its folder first with File > Open Folder..." = "该文件不在任何已打开的项目中。请先通过“文件”>“打开文件夹...”打开其所在文件夹。";
 "Choose another name or folder, or cancel and save that file first." = "请选择其他名称或文件夹，或取消并先保存该文件。";
+"Remote agent" = "远程代理";
+"Queued" = "已入队";
+"Step" = "步骤";

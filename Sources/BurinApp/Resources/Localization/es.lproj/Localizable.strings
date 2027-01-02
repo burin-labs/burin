@@ -3965,3 +3965,6 @@
 "%@ was not opened" = "%1$@ no se abrió";
 "It is in no open project. Open its folder first with File > Open Folder..." = "No está en ningún proyecto abierto. Abre primero su carpeta con Archivo > Abrir carpeta...";
 "Choose another name or folder, or cancel and save that file first." = "Elige otro nombre u otra carpeta, o cancela y guarda primero ese archivo.";
+"Remote agent" = "Agente remoto";
+"Queued" = "En cola";
+"Step" = "Paso";
