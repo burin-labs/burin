@@ -189,23 +189,28 @@ final class OneShotAnswerTests: XCTestCase {
         set("HARN_HOST_PROVIDERS_CONFIG", to: providers.path)
         set("GROQ_API_KEY", to: "made-up-key")
         set("OLLAMA_HOST", to: endpoint)
-        func requests() throws -> Int { try JSONDecoder().decode([String].self, from: Data(contentsOf: receipt)).count }
+        func requests() throws -> [String] { try JSONDecoder().decode([String].self, from: Data(contentsOf: receipt)) }
 
         for (reach, provider) in [(.anyHosted, .groq), (.localOnly, .groq), (.localOnly, .ollama)] as [(InferenceReach, LLMProviderType)] {
             let arrives = reach == .anyHosted || provider == .ollama
+            // Ollama is first asked what the model can do; that request carries only the model's name.
+            let paths = !arrives ? [] : provider == .ollama ? ["/api/show", "/api/chat"] : ["/v1/chat/completions"]
             let model = try await choose(provider)
+            // The list names Groq's models `groq/…`; Groq itself doesn't.
+            let name = model.id.hasPrefix("groq/") ? String(model.id.dropFirst(5)) : model.id
             try PrivacyProfile.update { $0 = PrivacyProfile(inferenceReach: reach) }
             for feature in Feature.allCases {
                 let what = "\(feature), \(reach), \(provider)"
                 let before = try requests()
                 let (shown, said) = try await ask(feature)
                 let told = said.map { "\($0.message) \($0.detail ?? "")" }.joined()
-                XCTAssertEqual(try requests() - before, arrives ? 1 : 0, "\(what): \(told)")
+                XCTAssertEqual(try Array(requests().dropFirst(before.count)), paths, "\(what): \(told)")
                 XCTAssertEqual(shown, arrives ? "privacy transport fired" : nil, what)
                 XCTAssertEqual(told.contains("inference_boundary.local_only"), !arrives, "\(what): \(told)")
                 guard arrives else { continue }
                 let sent = try String(contentsOf: receipt.deletingPathExtension().appendingPathExtension("last"), encoding: .utf8)
-                XCTAssertTrue(sent.contains(model.id), what)
+                let body = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(sent.utf8)) as? [String: Any])
+                XCTAssertEqual(body["model"] as? String, name, "\(what): \(model.id) was chosen")
                 XCTAssertTrue(sent.contains(feature == .branchReview ? "marker-committed" : "marker-changed"), what)
                 XCTAssertFalse(sent.contains("marker-secret"), what)
                 XCTAssertEqual(sent.contains(#""high""#), provider == .groq, "\(what): the effort chosen by hand")
