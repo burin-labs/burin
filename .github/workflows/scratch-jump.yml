@@ -4,7 +4,7 @@ name: Scratch far jump
 
 on:
   push:
-    branches: [scratch/far-jump-seen]
+    branches: [scratch/far-jump-shrink]
 
 permissions:
   contents: read
@@ -120,42 +120,16 @@ jobs:
           key: ${{ steps.packages.outputs.cache-primary-key }}
       - name: Build the package
         run: make -o host-core swift-build ARGS=--build-tests
-      - name: Repeat probe
+      - name: Repeat shrink
         env:
           BURIN_SKIP_KEYCHAIN: "1"
         run: |
           bundle="$(find "$PWD/.build" -name '*.xctest' -type d -not -path '*Intermediates*' | grep -E '/(BurinAppTests|[A-Za-z]*PackageTests)\.xctest$' | head -1)"
           [ -n "$bundle" ] || { echo "no test bundle"; exit 1; }
-          LIBRARY="$PWD/.build/host-core/debug" bash scripts/scratch-jump.sh "$bundle" "$RUNNER_TEMP/probe" probe 40
+          LIBRARY="$PWD/.build/host-core/debug" bash scripts/scratch-jump.sh "$bundle" "$RUNNER_TEMP/shrink" shrink 10
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: seen-probe
-          path: ${{ runner.temp }}/probe
-          retention-days: 1
-      - name: Repeat reader
-        env:
-          BURIN_SKIP_KEYCHAIN: "1"
-        run: |
-          bundle="$(find "$PWD/.build" -name '*.xctest' -type d -not -path '*Intermediates*' | grep -E '/(BurinAppTests|[A-Za-z]*PackageTests)\.xctest$' | head -1)"
-          [ -n "$bundle" ] || { echo "no test bundle"; exit 1; }
-          LIBRARY="$PWD/.build/host-core/debug" bash scripts/scratch-jump.sh "$bundle" "$RUNNER_TEMP/reader" reader 40
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: seen-reader
-          path: ${{ runner.temp }}/reader
-          retention-days: 1
-      - name: Repeat quiet
-        env:
-          BURIN_SKIP_KEYCHAIN: "1"
-        run: |
-          bundle="$(find "$PWD/.build" -name '*.xctest' -type d -not -path '*Intermediates*' | grep -E '/(BurinAppTests|[A-Za-z]*PackageTests)\.xctest$' | head -1)"
-          [ -n "$bundle" ] || { echo "no test bundle"; exit 1; }
-          LIBRARY="$PWD/.build/host-core/debug" bash scripts/scratch-jump.sh "$bundle" "$RUNNER_TEMP/quiet" quiet 60
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: seen-quiet
-          path: ${{ runner.temp }}/quiet
+          name: seen-shrink
+          path: ${{ runner.temp }}/shrink
           retention-days: 1

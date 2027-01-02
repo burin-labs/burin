@@ -17,8 +17,8 @@ for round in $(seq 1 "$rounds"); do
   [ "$round" -gt 1 ] && rm -f "$out/$way-$round"-*-ok-*.png
 done
 echo "$way: runs $(ls "$out"/*.log | wc -l), finished $(cat "$out"/*.log | grep -ac "\]' passed (")" >> "$out/result"
-cat "$out"/*.log | grep -a "^SEE" | sed 's/drawn.*//; s/: [-0-9]* *$//; s/: [-0-9]*-[-0-9]* *$//' | sort | uniq -c >> "$out/result"
-grep -a "^SEE MISSING\|^SEE told" "$out"/*.log | sed "s/^.*\/$way-/$way-/" | head -60 >> "$out/result"
+cat "$out"/*.log | grep -a "^SEE" | sed 's/: [-0-9]*-[-0-9]* at.*//' | sort | uniq -c >> "$out/result"
+grep -a "^SEE" "$out/$way-1-1.log" >> "$out/result"
 cat "$out/result"
 }
 main "$@"; exit
