@@ -24,7 +24,6 @@ pub fn normalized_language_entry(entry: dict) -> dict {
     {snake: "test_file_command", camel: "testFileCommand"},
     {snake: "build_commands", camel: "buildCommands"},
     {snake: "warm_build", camel: "warmBuild"},
-    {snake: "fast_check", camel: "fastCheck"},
     {snake: "static_check", camel: "staticCheck"},
     {snake: "coverage_check", camel: "coverageCheck"},
     {snake: "authoritative_check", camel: "authoritativeCheck"},

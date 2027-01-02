@@ -31,8 +31,7 @@ extension EditorView {
         if oldWorkspace?.primary.path != newWorkspace?.primary.path { leaveProjectTabs(of: oldWorkspace) }
         let opening = beginOpening(newWorkspace?.primary.path)
         defer { finishOpening(opening) }
-        await configureConversation()
-        guard isStill(opening, newWorkspace?.primary.path) else { return }
+        configureConversation()
         configuredConversationRoot = newWorkspace?.primary.path
         guard let workspace = newWorkspace else { return }
         let root = workspace.primary.path
@@ -42,12 +41,7 @@ extension EditorView {
         if trustLevel.allowsProjectCapabilities {
             WorktreeBootstrapService.dispatchFromMainProjectIfNeeded(projectRoot: root)
         }
-        await conversation.chatHistory.load()
-        guard isStill(opening, root),
-              conversation.chatHistory.isFor(root) else { return }
-        if conversation.chatHistory.conversations.isEmpty {
-            conversation.chatHistory.createConversation()
-        }
+        conversation.chatHistory.loadInBackground()
         RepoScanner.shared.configure(projectRoot: root)
         RepoScanner.shared.scan()
         recentProjects.recordProject(

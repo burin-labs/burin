@@ -430,4 +430,34 @@ final class HoverMarkdownParserTests: XCTestCase {
         XCTAssertTrue(result.sections.contains(where: { if case .example = $0 { return true }; return false }))
         XCTAssertTrue(result.sections.contains(where: { if case .deprecation = $0 { return true }; return false }))
     }
+
+    /// The tip is one text, so a kind of section left out of it would just be missing.
+    @MainActor
+    func testTheTipSaysEverything() {
+        let content = HoverTooltipContent(symbolName: "pick", sections: [
+            .codeSignature("func pick(n: Int) -> Fruit"), .documentation("Picks `n` of them."), .separator,
+            .codeBlock(language: "ts", code: "const a = 1"),
+            .parameterList([.init(name: "n", type: "Int", description: "how many")]),
+            .returnType(type: "Fruit", description: "the best one"), .example(code: "pick(n: 2)"),
+            .deprecation("Use `choose`."), .seeAlso(["choose"]), .throwsDoc("when none is left")
+        ], isDeprecated: true)
+        XCTAssertEqual(content.text(isDark: false).string, """
+        Deprecated
+        pick
+        func pick(n: Int) -> Fruit
+        Picks n of them.
+        const a = 1
+        Parameters
+        n: Int — how many
+        Returns
+        Fruit — the best one
+        Example
+        pick(n: 2)
+        Use choose.
+        See also
+        choose
+        Throws
+        when none is left
+        """)
+    }
 }

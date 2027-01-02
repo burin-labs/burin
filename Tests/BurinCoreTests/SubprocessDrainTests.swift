@@ -22,6 +22,25 @@ final class SubprocessDrainTests: XCTestCase {
         }
     }
 
+    #if canImport(Darwin)
+    func testAProgramThatTookTooLongEndsWithEverythingItStarted() throws {
+        let result = SubprocessDrain.capture(
+            executable: "/bin/sh",
+            arguments: ["-c", "sleep 60 >/dev/null & echo $!; perl -e 'setpgrp(0, 0); exec \"sleep\", \"60\"' >/dev/null & echo $!; wait"],
+            currentDirectory: nil, environment: nil, timeout: 1
+        )
+        guard case .failure(let failure) = result, case .timedOut = failure.error else { return XCTFail("\(result)") }
+        let started = failure.output.stdout.split(separator: "\n").compactMap { Int32($0) }
+        XCTAssertEqual(started.count, 2)
+        for pid in started {
+            let end = Date().addingTimeInterval(5)
+            while kill(pid, 0) == 0, Date() < end { usleep(20_000) }
+            XCTAssertEqual(kill(pid, 0), -1, "\(pid) still runs")
+            kill(pid, SIGKILL)
+        }
+    }
+    #endif
+
     func testNilEnvironmentInheritsWhileExplicitEmptyEnvironmentDoesNot() throws {
         let path = try XCTUnwrap(ProcessInfo.processInfo.environment["PATH"])
         XCTAssertFalse(path.isEmpty, "The inherited environment control must be measured")

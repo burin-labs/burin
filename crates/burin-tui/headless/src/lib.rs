@@ -308,8 +308,9 @@ mod tests {
 /// A policy stop (no progress, a spent budget, or a completion gate refusal)
 /// exits `ERROR`, the same as a failure. That is deliberate: the exit code
 /// answers "did the agent finish", and a stop before completion is not finished
-/// even when edits landed. Whether the goal was met is Harn's own assessment,
-/// in `goal_outcome`. The JSON envelope's `terminal` record (`stop_owner`,
+/// even when edits landed. Nothing judges whether the goal was met: Harn's
+/// `goal_outcome` stays unknown unless a run declares requirements to it, and no
+/// Burin mode does. The JSON envelope's `terminal` record (`stop_owner`,
 /// `stop_reason`, `work_landed`) is where a caller tells a policy stop from a
 /// crash. A second non-zero code would split "not done" into cases a gate
 /// cannot act on differently.

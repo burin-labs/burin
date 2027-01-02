@@ -2713,11 +2713,6 @@
     {
       "kind": "resource",
       "minBytes": 1,
-      "path": "pipelines/lib/runtime/workflow/planner-helpers.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
       "path": "pipelines/lib/runtime/workflow/planner-values.harn"
     },
     {
@@ -3663,6 +3658,11 @@
     {
       "kind": "resource",
       "minBytes": 1,
+      "path": "pipelines/lib/tools/prompts/unread-message/held.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
       "path": "pipelines/lib/tools/prompts/verifier-workaround-edit-guard/error-blocked-configures-how-the-tests.harn.prompt"
     },
     {
@@ -3879,6 +3879,11 @@
       "kind": "resource",
       "minBytes": 1,
       "path": "pipelines/lib/tools/typed-surface-handlers.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
+      "path": "pipelines/lib/tools/unread-message-hold.harn"
     },
     {
       "kind": "resource",

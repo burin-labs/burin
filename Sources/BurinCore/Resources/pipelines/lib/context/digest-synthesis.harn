@@ -89,16 +89,12 @@ fn scanner_language(directory: string, files: list) -> string {
 }
 
 /** Names no test command: `lib/project/checks.harn` owns which one this project uses. */
-fn verification_facts_section(metadata: dict, profile: dict) -> string {
+fn verification_facts_section(metadata: dict) -> string {
   const build_command = text_field(metadata, "codebase", "buildCommand")
   const lint_command = text_field(metadata, "classification", "lintCommand")
-  const fast_check = to_string(profile?.fastCheck ?? profile?.fast_check ?? "").trim()
   let facts = []
   if build_command {
     facts = facts + ["- Build: `${build_command}`"]
-  }
-  if fast_check {
-    facts = facts + ["- Fast check: `${fast_check}`"]
   }
   if lint_command {
     facts = facts + ["- Lint: `${lint_command}`"]
@@ -196,7 +192,7 @@ fn test_digest(harness: Harness, entry: dict, files: list, behavior_notes: dict)
   if namespace_warning {
     body = body + "## Namespace rules\n${namespace_warning}\n\n"
   }
-  body = body + verification_facts_section(metadata, profile)
+  body = body + verification_facts_section(metadata)
   const notes = relevant_behavior_notes(metadata, behavior_notes)
   if len(notes) > 0 {
     body = body + "## Known gotchas\n" + limited_lines(notes, len(notes), "- ", false) + "\n"
@@ -269,7 +265,7 @@ fn source_digest(harness: Harness, entry: dict, files: list) {
   if file_pattern {
     body = body + "## File creation pattern\n${file_pattern}\n\n"
   }
-  body = body + verification_facts_section(metadata, profile)
+  body = body + verification_facts_section(metadata)
   return {
     id: "source-${safe_directory_slug(directory)}",
     name: "Working in ${directory ? directory : "."}",

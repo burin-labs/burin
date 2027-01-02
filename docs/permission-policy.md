@@ -270,6 +270,12 @@ directories such as `/usr` or `/tmp`, your home directory itself, and paths with
 glob characters are refused. `permissions validate` lists any hand-edited root
 the policy ignores for that reason.
 
+Burin's own folder (`~/.burin`) can't be a root either. The assistant's file
+tools, search and edits can't use it, whatever the rules say. They can read
+skills, personal instructions and installed pipelines there, and change nothing.
+A project that Burin keeps in its folder, such as a worker's checkout, opens
+only itself.
+
 Approval prompts support one-shot approval, session approval, workspace rule
 memory, and deny-pattern memory. Remembered workspace rules are evaluated before
 prompting, but they never bypass deterministic host guards such as disabled MCP

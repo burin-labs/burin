@@ -292,36 +292,6 @@ struct ChatEntry: Identifiable {
         notice != nil && text == Self.uncheckedFinishText
     }
 
-    /// Whether the goal was met, in the terminal app's words. `nil` when there
-    /// was nothing to assess, as in an ordinary question.
-    static func goalResultNotice(_ outcome: HarnACPValue?) -> ChatEntry? {
-        let met = outcome?["requirements"]?["met_count"]?.intValue ?? 0
-        let required = outcome?["requirements"]?["required_count"]?.intValue ?? 0
-        let text: String
-        switch outcome?["kind"]?.stringValue {
-        case "achieved":
-            text = L10n.Chat.goalMet
-        case "partially_achieved":
-            text = required > 0 ? L10n.Chat.goalPartlyMetCount(met, of: required) : L10n.Chat.goalPartlyMet
-        case "not_achieved":
-            text = required > 0 ? L10n.Chat.goalNotMetCount(met, of: required) : L10n.Chat.goalNotMet
-        case "unknown":
-            let reason = outcome?["reason"]?.stringValue ?? ""
-            guard !["", "unassessed", "no_declared_requirements"].contains(reason) else { return nil }
-            text = L10n.Chat.goalUnclear
-        default:
-            return nil
-        }
-        var entry = turnOutcomeNotice(text, level: text == L10n.Chat.goalMet ? .info : .warn)
-        entry.notice?.code = TranscriptNoticeCode.burinGoalOutcome
-        return entry
-    }
-
-    /// A line about the outcome that belongs to the reply above it.
-    var isClosingNotice: Bool {
-        isUncheckedFinishNotice || notice?.code == TranscriptNoticeCode.burinGoalOutcome
-    }
-
     /// Text the model wrote for the reader, as opposed to Burin's notices.
     var isAssistantReply: Bool {
         kind == .assistantText && stream == .conversation && notice == nil

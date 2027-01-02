@@ -221,7 +221,7 @@ private func fakeHarnScriptHeader() -> String {
                 print(json.dumps({"jsonrpc": "2.0", "id": pending_prompt, "result": {
                     "stopReason": "end_turn", "_meta": {"harn": {"terminal": {
                         "kind": "natural", "reason": "completed", "owner": "agent"
-                    }, "goal_outcome": {"kind": "not_achieved"}}}
+                    }}}
                 }}), flush=True)
                 pending_prompt = None
                 continue

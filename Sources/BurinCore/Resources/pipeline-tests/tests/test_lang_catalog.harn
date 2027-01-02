@@ -434,35 +434,6 @@ pipeline test_cpp_build_commands_prefer_ninja_for_parallel_speed(harness: Harnes
   )
 }
 
-pipeline test_cpp_fast_check_is_not_a_slow_full_build(harness: Harness, task: any) {
-  // C++ wall, in-loop half: the catalog `fastCheck` was prepended
-  // to every in-loop verify as a "surface compile errors in
-  // seconds" pre-clause. The cpp/c fastCheck used to be a bare
-  // `cmake -B build && cmake --build build` — a FULL project build on the
-  // DEFAULT (Make) generator, ~50s, into a DIFFERENT build dir than the verify's
-  // own configure+Ninja+single-target build — so every verify cycle paid a
-  // redundant slow whole-project Make build before the real (fast) verify. The
-  // verify already compiles via Ninja single-target, so the fast-check value is
-  // already captured; cpp/c fastCheck must NOT be a full cmake build. (java
-  // already ships fastCheck:null, so the consumer tolerates a missing entry.)
-  const entries = language_catalog(harness)
-  for lang_id in ["cpp", "c"] {
-    let profile = {}
-    for candidate in entries {
-      if (candidate?.id ?? "") == lang_id {
-        profile = candidate
-      }
-    }
-    const fast = to_string(profile?.fastCheck ?? profile?.fast_check ?? "")
-    assert(
-      !fast.contains("cmake --build"),
-      "`${lang_id}` fastCheck must not run a full `cmake --build` — it is prepended to "
-        + "every in-loop verify and the verify's own configure+Ninja+single-target build "
-        + "already compiles; got: ${fast}",
-    )
-  }
-}
-
 pipeline test_authoritative_capability_extends_by_config_only(task: any) {
   // RE-VERIFY the generalization: a SECOND language earns the authoritative
   // escape with config ALONE (a catalog `authoritativeCheck.argv`), no code

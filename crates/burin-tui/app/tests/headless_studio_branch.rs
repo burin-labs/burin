@@ -223,10 +223,24 @@ fn guidance_edit(recording: &Path) -> Value {
     }])
 }
 
+/// Change the recorded commands after the first model call, so that a replay
+/// finds no match for its own and stops there.
+fn forget_recorded_commands(recording: &Path) {
+    let path = recording.join("run.tape");
+    let mut lines = tape(recording);
+    for call in lines.iter_mut().filter_map(|line| line.get_mut("kind")) {
+        if call["tool"] == "process:hostlib_tools_run_command" && call["after_calls"] == 1 {
+            call["args_digest"] = "another command".into();
+        }
+    }
+    let lines: Vec<_> = lines.iter().map(Value::to_string).collect();
+    std::fs::write(path, lines.join("\n") + "\n").unwrap();
+}
+
 /// Record a run and replay it with one edited passage, started as the Mac app
 /// starts both: the app passes `--trust-workspace` when the project is trusted
-/// at that moment.
-fn replay_with_an_edit(trusted_then: bool, trusted_now: bool) {
+/// at that moment. With `stops`, the replay can't follow the recording.
+fn replay_with_an_edit(trusted_then: bool, trusted_now: bool, stops: bool) {
     let _environment =
         reasoning_provider::isolate_provider_environment(&common::bundled_pipelines_dir());
     let provider = reasoning_provider::Provider::start(false);
@@ -280,10 +294,13 @@ fn replay_with_an_edit(trusted_then: bool, trusted_now: bool) {
     );
     let edits = artifacts.path().join("edits.json");
     std::fs::write(&edits, guidance_edit(&recording).to_string()).unwrap();
+    if stops {
+        forget_recorded_commands(&recording);
+    }
     let recorded_requests = provider.requests().len();
 
     let replay = artifacts.path().join("replay");
-    let report = run(
+    run(
         trusted_now,
         &[
             "--branch-from",
@@ -294,16 +311,25 @@ fn replay_with_an_edit(trusted_then: bool, trusted_now: bool) {
             replay.to_str().unwrap(),
         ],
     );
-    let studio = &report["studio"];
+    // What the app reads. A replay that stopped has it too, its report doesn't.
+    let studio = &json(&replay.join("studio-result.json"));
+    let divergence = &studio["branch"]["divergence"];
+    let refusal = &studio["replay_refusal"];
+    if stops {
+        assert!(divergence.is_object(), "{studio}");
+    }
     if trusted_then && !trusted_now {
         // The limits are back, so a command may no longer match. Then it says why.
-        if !studio["branch"]["divergence"].is_null() {
-            let message = studio["replay_refusal"]["message"].as_str().unwrap();
+        if !divergence.is_null() {
+            let message = refusal["message"].as_str().unwrap();
             assert!(message.contains("isn't now"), "{studio}");
+            assert_eq!(refusal["diagnostic"], divergence["detail"], "{studio}");
         }
+    } else if stops {
+        assert!(refusal.is_null(), "{studio}");
     } else {
-        assert!(studio["branch"]["divergence"].is_null(), "{studio}");
-        assert!(studio["replay_refusal"].is_null(), "{studio}");
+        assert!(divergence.is_null(), "{studio}");
+        assert!(refusal.is_null(), "{studio}");
         assert_eq!(studio["branch"]["served_calls"], 1, "{studio}");
         assert!(studio["branch"]["served_tool_calls"].as_u64().unwrap() > 0);
         let requests = provider.requests();
@@ -319,25 +345,32 @@ fn replay_with_an_edit(trusted_then: bool, trusted_now: bool) {
     // Both copies follow the Burin home that is set.
     let seeds = home.path().join("burin-home/studio/seeds");
     let seeds = seeds.canonicalize().unwrap();
-    for run in [&baseline, &report] {
-        assert!(workspace(run).starts_with(&seeds), "{run}");
+    for run in [&baseline["studio"], studio] {
+        let copy = Path::new(run["workspace"].as_str().unwrap());
+        assert!(copy.starts_with(&seeds), "{run}");
     }
     assert!(!home.path().join(".burin/studio").exists());
 }
 
 #[test]
 fn a_trusted_project_replays_with_an_edited_prompt() {
-    replay_with_an_edit(true, true);
+    replay_with_an_edit(true, true, false);
 }
 
 #[test]
 fn an_untrusted_project_replays_with_an_edited_prompt() {
-    replay_with_an_edit(false, false);
+    replay_with_an_edit(false, false, false);
 }
 
 #[test]
 fn a_replay_after_trust_was_taken_away_goes_through_or_says_why() {
-    replay_with_an_edit(true, false);
+    replay_with_an_edit(true, false, false);
+}
+
+#[test]
+fn a_stopped_replay_blames_trust_only_when_it_was_taken_away() {
+    replay_with_an_edit(true, false, true);
+    replay_with_an_edit(true, true, true);
 }
 
 fn random_id_after_first_call(recording: &Path) -> String {

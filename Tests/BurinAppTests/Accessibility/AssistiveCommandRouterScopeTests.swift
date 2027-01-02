@@ -15,21 +15,19 @@ import BurinCore
 final class AssistiveCommandRouterScopeTests: XCTestCase {
 
     private var tempDir: URL!
-    private var previousRoot: String?
-    private var previousProvider: (@Sendable () -> String?)?
+    private var previousProvider: (@MainActor () -> String?)?
 
     override func setUp() async throws {
         try await super.setUp()
-        previousRoot = AssistiveCommandRouterProjectRoot.shared.path
         previousProvider = AssistiveCommandRouter.projectRootProvider
         tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("assistive-router-scope-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        AssistiveCommandRouterProjectRoot.shared.set(tempDir.path)
+        let root = tempDir.path
+        AssistiveCommandRouter.projectRootProvider = { root }
     }
 
     override func tearDown() async throws {
-        AssistiveCommandRouterProjectRoot.shared.set(previousRoot)
         if let prev = previousProvider {
             AssistiveCommandRouter.projectRootProvider = prev
         }
@@ -99,7 +97,7 @@ final class AssistiveCommandRouterScopeTests: XCTestCase {
     }
 
     func testOpenFileWithNoProjectOpenIsRefused() throws {
-        AssistiveCommandRouterProjectRoot.shared.set(nil)
+        AssistiveCommandRouter.projectRootProvider = { nil }
         let center = NotificationCenter()
         let fired = MutexBox<Bool>(initialState: false)
         let token = center.addObserver(

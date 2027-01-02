@@ -43,7 +43,7 @@ import AppKit
             SystemIntegrationActionDispatcher.dispatch(
                 .runAgentTask(
                     prompt: text,
-                    projectPath: AssistiveCommandRouterProjectRoot.shared.path
+                    projectPath: AssistiveCommandRouter.projectRootProvider()
                 )
             )
         }

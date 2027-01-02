@@ -3976,6 +3976,8 @@
 "%@ is read-only" = "%1$@ 是只读文件";
 "Overwrite it anyway? It stays read-only afterwards." = "仍要覆盖吗？之后它仍为只读。";
 "Overwrite" = "覆盖";
+"Loading chats…" = "正在加载聊天…";
+"Your saved chats could not be loaded. They are still on this Mac, and you can start a new one." = "无法加载已保存的聊天。它们仍在这台 Mac 上，你可以开始新的聊天。";
 "This chat’s messages could not be loaded. They are still saved on this Mac." = "无法加载此聊天的消息。消息仍保存在这台 Mac 上。";
 "“%@” could not be deleted. It is still saved on this Mac." = "无法删除“%@”。它仍保存在这台 Mac 上。";
 "“%@” could not be renamed." = "无法重命名“%@”。";
@@ -3993,9 +3995,3 @@
 "Stop Reply" = "停止回复";
 "%@ is open with unsaved changes" = "%1$@ 已打开，且有未保存的更改";
 "Choose another name or folder, or cancel and save that file first." = "请选择其他名称或文件夹，或取消并先保存该文件。";
-"Burin could not tell whether the goal was met." = "Burin 无法判断目标是否达成。";
-"Goal met." = "目标已达成。";
-"Goal not met." = "目标未达成。";
-"Goal not met: %lld of %lld requirements." = "目标未达成：%2$lld 项要求中完成 %1$lld 项。";
-"Goal partly met." = "目标部分达成。";
-"Goal partly met: %lld of %lld requirements." = "目标部分达成：%2$lld 项要求中完成 %1$lld 项。";

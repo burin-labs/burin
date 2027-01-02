@@ -98,6 +98,10 @@ struct RecoveryPromptView: View {
 
                 Spacer()
 
+                // Keeps every copy, to be offered again.
+                Button("Not now") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+
                 Button("Discard All") {
                     onDiscard()
                     dismiss()

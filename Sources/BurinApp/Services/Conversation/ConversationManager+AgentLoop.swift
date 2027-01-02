@@ -44,6 +44,9 @@ extension ConversationManager {
         var sessionStart = localAgentSessionStart()
         let historyContext = chatHistory.isFor(ownerRoot) ? chatHistory.bindingContext(for: savedChatID) : nil
         let modelRegistry = ModelRegistry.shared
+        // The reply writes to the store, which a clean-up keeps for itself.
+        await ProjectServices.existing(at: ownerRoot)?.chatHistory.cleanUp?.makeWay()
+        guard ownsTurn() else { return }
         let resolvedModel = await modelRegistry.beginTurnResolution()
         guard ownsTurn() else { return }
         guard resolvedModel else {
@@ -552,7 +555,6 @@ extension ConversationManager {
             if HarnNaturalTurnEnd.finishedWork(terminalOutcome) {
                 monitorIdleTurnSettled(completed: true)
                 reportNaturalTurnWarning(naturalEnd, delegate: delegate)
-                delegate.noteGoalResult(receipt.goalOutcome)
                 let transcriptPath = persistedRunPath ?? currentRunRecordPath ?? ""
                 if let persistedRunPath, !persistedRunPath.isEmpty {
                     let inspector = HarnSessionInspector.shared
