@@ -499,10 +499,9 @@ extension EditorView {
 
         // Build environment with API keys and provider info so the Harn VM
         // knows which LLM provider/model to use (matches agent loop behavior)
-        var llmEnv = await HarnLLMEnvironment.build(providerName: provider.harnProviderName)
+        var llmEnv = await HarnLLMEnvironment.build(providerName: provider.harnProviderName, requestLimitSeconds: 180)
         llmEnv["HARN_LLM_PROVIDER"] = provider.harnProviderName
         llmEnv["HARN_LLM_MODEL"] = provider.modelId
-        llmEnv["HARN_LLM_TIMEOUT"] = "180"
 
         var store = DirectoryMetadataStore.load(from: projectRoot)
             ?? DirectoryMetadataStore.build(from: scanResult)
