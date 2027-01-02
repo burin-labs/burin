@@ -440,7 +440,8 @@ fn a_question_for_the_person_is_asked_despite_auto_and_a_remembered_yes() {
             if remembered {
                 app.session_allowed_tools.insert("notes__post".to_string());
             }
-            let mut params = permission_params("r", "t", "notes__post", json!({"text": "made up"}));
+            let input = json!({"text": "message ".repeat(24), "targets": ["team"]});
+            let mut params = permission_params("r", "t", "notes__post", input.clone());
             params["toolCall"]["_meta"] = json!({"harn": {"policyDecision": {
                 "reason": "made-up rule", "required_approval": {"metadata": metadata}
             }}});
@@ -466,6 +467,8 @@ fn a_question_for_the_person_is_asked_despite_auto_and_a_remembered_yes() {
                 continue;
             };
             assert!(card.request.options.iter().all(|option| !option.remember));
+            let detail = card.request.detail.as_deref().expect("the full call");
+            assert_eq!(serde_json::from_str::<Value>(detail).unwrap(), input);
             assert_eq!(
                 burin_tui_state::humanize(&card.request.tool_name),
                 "Notes post",
