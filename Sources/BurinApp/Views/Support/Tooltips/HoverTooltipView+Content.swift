@@ -16,16 +16,18 @@ extension HoverTooltipContent {
     @MainActor
     func text(isDark: Bool) -> NSAttributedString {
         let text = NSMutableAttributedString()
+        let zoom = BurinZoom.shared
         func add(_ part: NSAttributedString, indent: CGFloat = 0, gap: CGFloat = 6) {
             if text.length > 0 { text.append(NSAttributedString(string: "\n")) }
             let start = text.length
             text.append(part)
             let paragraph = NSMutableParagraphStyle()
-            (paragraph.firstLineHeadIndent, paragraph.headIndent, paragraph.lineSpacing) = (indent, indent, 2)
+            (paragraph.firstLineHeadIndent, paragraph.headIndent) = (zoom.size(indent), zoom.size(indent))
+            paragraph.lineSpacing = zoom.size(2)
             let whole = NSRange(location: start, length: text.length - start)
             text.addAttribute(.paragraphStyle, value: paragraph, range: whole)
             let first = paragraph.mutableCopy() as? NSMutableParagraphStyle ?? paragraph
-            first.paragraphSpacingBefore = start == 0 ? 0 : gap
+            first.paragraphSpacingBefore = start == 0 ? 0 : zoom.size(gap)
             text.addAttribute(
                 .paragraphStyle, value: first,
                 range: NSIntersectionRange((text.string as NSString).paragraphRange(for: NSRange(location: start, length: 0)), whole)
@@ -35,7 +37,8 @@ extension HoverTooltipContent {
             _ string: String, _ color: NSColor = HoverTooltipPalette.primaryText,
             weight: NSFont.Weight = .regular, isCode: Bool = false, size: CGFloat = BurinFontSize.label
         ) -> NSMutableAttributedString {
-            NSMutableAttributedString(string: string, attributes: [
+            let size = zoom.size(size)
+            return NSMutableAttributedString(string: string, attributes: [
                 .font: isCode ? NSFont.monospacedSystemFont(ofSize: size, weight: weight) : .systemFont(ofSize: size, weight: weight),
                 .foregroundColor: color
             ])
@@ -45,14 +48,14 @@ extension HoverTooltipContent {
         }
         func addProse(_ markdown: String, _ color: NSColor? = nil, indent: CGFloat = 0) {
             let prose = NSMutableAttributedString(
-                attributedString: HoverMarkdownParser.attributedString(from: markdown, fontSize: BurinFontSize.label))
+                attributedString: HoverMarkdownParser.attributedString(from: markdown, fontSize: zoom.size(BurinFontSize.label)))
             if let color { prose.addAttribute(.foregroundColor, value: color, range: NSRange(location: 0, length: prose.length)) }
             add(prose, indent: indent)
         }
         func addCode(_ code: String, _ language: String?) {
             add(MultiLanguageHighlighter().getAttributedString(
                 for: code, language: Self.fullName(ofLanguage: language ?? ""),
-                colors: ThemeManager.shared.builtInColors(for: isDark ? .dark : .light), fontSize: BurinFontSize.label
+                colors: ThemeManager.shared.builtInColors(for: isDark ? .dark : .light), fontSize: zoom.size(BurinFontSize.label)
             ))
         }
         /// `name: type — description`, with whichever of them there are.
@@ -196,8 +199,9 @@ class HoverTooltipWindow: NSPanel {
         dismiss()
         guard !content.sections.isEmpty else { return }
         let isDark = parentWindow.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let largest = NSSize(width: BurinZoom.shared.size(450), height: BurinZoom.shared.size(350))
         current = HoverTooltipWindow(
-            content.text(isDark: isDark), largest: NSSize(width: 450, height: 350), showsValue: false,
+            content.text(isDark: isDark), largest: largest, showsValue: false,
             beside: NSRect(x: point.x, y: point.y - 4, width: 0, height: 8), in: parentWindow
         )
     }
@@ -208,7 +212,7 @@ class HoverTooltipWindow: NSPanel {
     }
 
     private static func textView(_ text: NSAttributedString, largest: NSSize) -> (view: NSTextView, seen: NSSize) {
-        let inset = NSSize(width: 10, height: 8)
+        let inset = NSSize(width: BurinZoom.shared.size(10), height: BurinZoom.shared.size(8))
         let room = NSRect(x: 0, y: 0, width: largest.width - inset.width * 2, height: largest.height)
         let view = NSTextView(usingTextLayoutManager: false)
         guard let layout = view.layoutManager, let container = view.textContainer else { return (view, largest) }

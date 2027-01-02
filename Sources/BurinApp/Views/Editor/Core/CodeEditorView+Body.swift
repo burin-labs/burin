@@ -136,22 +136,15 @@ extension CodeEditorView {
                 }
             }
             .onWindowCommand(.inlineAIEdit) { _ in
-                NotificationCenter.default.post(
-                    name: .getEditorSelectionForInlineEdit,
-                    object: nil,
-                    userInfo: ["filePath": filePath]
-                )
-            }
-            .onWindowCommand(.editorSelectionForInlineEdit) { notification in
-                if let selection = notification.userInfo?["selection"] as? String,
-                   let range = notification.userInfo?["range"] as? NSRange,
-                   let sourcePath = notification.userInfo?["filePath"] as? String,
-                   sourcePath == filePath,
-                   !selection.isEmpty {
-                    inlineEdit.selectedCode = selection
-                    inlineEdit.selectionRange = range
-                    inlineEdit.isVisible = true
+                guard let selection = codeDestination?.selection(in: lineIndex) else {
+                    // The window has one such field, in the editor in use.
+                    if inlineEdit.code != nil { inlineEdit = InlineEditState() }
+                    return
                 }
+                // Until the field has the keyboard, a letter would replace the code.
+                codeDestination?.editor(with: lineIndex)?.window?.makeFirstResponder(nil)
+                inlineEdit.code = selection
+                inlineEdit.openings += 1
             }
             .onWindowCommand(.probeTypecheckSelection) { _ in
                 guard EditorStateProvider.shared.activeFilePath == filePath else { return }
@@ -160,6 +153,33 @@ extension CodeEditorView {
                     line: EditorStateProvider.shared.cursorLine
                 )
             }
+    }
+
+    // MARK: - Inline Edit
+
+    /// Return in the field. It asks the model, and then accepts the answer. A
+    /// request that was changed since is a new question.
+    func submitInlineEdit() {
+        guard let code = inlineEdit.code, !inlineEdit.instruction.isEmpty else { return }
+        let request = InlineEditService.Request(instruction: inlineEdit.instruction, code: code.text, range: code.range)
+        if request == inlineEdit.asked, let state = inlineEdits.state(in: pane.id, of: document) {
+            if case .ready(let result) = state { acceptInlineEdit(result) }
+            return
+        }
+        inlineEdit.asked = request
+        inlineEdits.request(request, in: pane.id, of: document)
+    }
+
+    func acceptInlineEdit(_ result: InlineEditService.Result) {
+        inlineEdits.accept(result, in: pane.id, of: document)
+        if inlineEdits.state(in: pane.id, of: document) == nil { closeInlineEdit() }
+    }
+
+    /// Ends the model's work too. The editor has its selection as it was.
+    func closeInlineEdit() {
+        inlineEdits.discard(in: pane.id, of: document)
+        inlineEdit = InlineEditState()
+        codeDestination?.editor(with: lineIndex)?.takeKeyboard()
     }
 
     /// Two windows, or both halves of a split, can show one file.
