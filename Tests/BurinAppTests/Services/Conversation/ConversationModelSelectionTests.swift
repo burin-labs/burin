@@ -15,11 +15,10 @@ final class ConversationModelSelectionTests: XCTestCase {
         )
         registry.selectCatalogSelection(deep.selection)
 
-        let manager = ConversationManager()
         var selectedPayload: [String: HarnValue] = [
             "selected_model": .string(deep.selection.modelID)
         ]
-        manager.applyModelSelectionMetadata(to: &selectedPayload)
+        ConversationManager.applyModelSelectionMetadata(to: &selectedPayload)
 
         XCTAssertEqual(selectedPayload["selected_reasoning_policy"], .string("auto"))
         XCTAssertEqual(
@@ -28,7 +27,7 @@ final class ConversationModelSelectionTests: XCTestCase {
         )
 
         var otherPayload: [String: HarnValue] = ["selected_model": .string("gpt-4o")]
-        manager.applyModelSelectionMetadata(to: &otherPayload)
+        ConversationManager.applyModelSelectionMetadata(to: &otherPayload)
         XCTAssertEqual(otherPayload["selected_reasoning_policy"], .string("auto"))
         XCTAssertNil(otherPayload["selected_reasoning_effort"])
     }

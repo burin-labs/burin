@@ -61,6 +61,8 @@ pub struct PendingCheckpointSubmission {
     /// The transcript bubble echoed on Enter, retracted if the turn never
     /// starts.
     pub echoed_message_id: String,
+    /// The mode shown when it was sent.
+    pub mode: burin_tui_state::AgentMode,
     /// Which checkpoint worker this submission waits on. Unique per submit.
     pub ticket: u64,
 }

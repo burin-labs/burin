@@ -23,7 +23,7 @@ final class LightweightPipelineRunnerTests: XCTestCase {
         // argv. Its host/call uses the same runtime.set_result wire request
         // that HarnHostServer dispatches into LightweightPipelineRunner's
         // registered host.runtime.set_result callback.
-        for name in ["result", "empty", "no-result", "process-error", "exit-initialize", "exit-catalog", "exit-session"] {
+        for name in ["result", "empty", "no-result", "process-error", "exit-initialize", "exit-catalog", "exit-session", "exit-late", "exit-held"] {
             try "pipeline default(harness: Harness) { }\n".write(
                 to: pipelines.appendingPathComponent("\(name).harn"),
                 atomically: true,
@@ -82,7 +82,10 @@ final class LightweightPipelineRunnerTests: XCTestCase {
             XCTAssertTrue(stderr.contains("fixture pipeline failed before result"), stderr)
         }
 
-        for (name, method) in [("exit-initialize", "initialize"), ("exit-catalog", "_harn/providerCatalog"), ("exit-session", "session/new")] {
+        for (name, method) in [
+            ("exit-initialize", "initialize"), ("exit-catalog", "_harn/providerCatalog"), ("exit-session", "session/new"),
+            ("exit-late", "session/new"), ("exit-held", "session/new")
+        ] {
             do {
                 _ = try await runner.run(pipeline: name, timeout: 5)
                 XCTFail("a runtime exit while awaiting \(method) must fail")
@@ -177,12 +180,32 @@ final class LightweightPipelineRunnerTests: XCTestCase {
     }
 }
 
+/// Its error output stays open after the exit: for its last words, or held for no reason.
+private let exitLeavingAChild = #"""
+    def exit_leaving_a_child(late):
+        parent = os.getpid()
+        if not late:
+            print("fixture request exited before reply", file=sys.stderr, flush=True)
+        if os.fork() == 0:
+            while os.getppid() == parent:
+                time.sleep(0.01)
+            if late:
+                time.sleep(0.2)
+                print("fixture request exited before reply", file=sys.stderr, flush=True)
+            else:
+                held_until = time.time() + 30
+                while os.path.exists(__file__) and time.time() < held_until:
+                    time.sleep(0.05)
+        os._exit(2)
+    """#
+
 private func lightweightResultTransportScript() -> String {
     #"""
     #!/usr/bin/python3
     import json
     import os
     import sys
+    import time
 
     result_value = '{"attempted":1,"ok":true,"usage":{"input_tokens":3,"output_tokens":2}}'
     pipeline = sys.argv[-1].rsplit('/', 1)[-1]
@@ -198,6 +221,8 @@ private func lightweightResultTransportScript() -> String {
                 marker.write(text)
             os.replace(path + ".tmp", path)
 
+    \#(exitLeavingAChild)
+
     for line in iter(sys.stdin.readline, ""):
         message = json.loads(line)
         method = message.get("method")
@@ -207,6 +232,9 @@ private func lightweightResultTransportScript() -> String {
         if pipeline in exit_at and method == exit_at[pipeline]:
             print("fixture request exited before reply", file=sys.stderr, flush=True)
             sys.exit(2)
+
+        if method == "session/new" and pipeline in ("exit-late.harn", "exit-held.harn"):
+            exit_leaving_a_child(late=pipeline == "exit-late.harn")
 
         if method == "initialize":
             send({"jsonrpc": "2.0", "id": request_id, "result": {}})

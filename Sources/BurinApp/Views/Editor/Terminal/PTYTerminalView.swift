@@ -136,15 +136,17 @@ final class TerminalContainerView: NSView {
 
     override var mouseDownCanMoveWindow: Bool { false }
 
-    /// Showing a terminal gives it the keyboard.
-    func show(_ terminal: ShellTerminalView, didLayOut: @escaping () -> Void) {
+    /// The one in front gets the keyboard when it is shown, and so does one
+    /// that replaces a terminal with the keyboard.
+    func show(_ terminal: ShellTerminalView, isInFront: Bool = true, didLayOut: @escaping () -> Void) {
         self.didLayOut = didLayOut
         guard terminal.superview !== self else { return }
+        let takesKeyboard = isInFront || (self.terminal.map { window?.firstResponder === $0 } ?? false)
         if let old = self.terminal, old.superview === self { old.removeFromSuperview() }
         self.terminal = terminal
         addSubview(terminal)
         needsLayout = true
-        terminal.takeKeyboard()
+        if takesKeyboard { terminal.takeKeyboard() }
     }
 
     override func setFrameSize(_ newSize: NSSize) {
@@ -177,6 +179,7 @@ struct PTYTerminalViewRepresentable: NSViewRepresentable {
     let session: TerminalSession
     /// Another one after a relaunch.
     let terminal: ShellTerminalView
+    let isInFront: Bool
     let isDarkTheme: Bool
     let font: NSFont
 
@@ -185,7 +188,9 @@ struct PTYTerminalViewRepresentable: NSViewRepresentable {
     func updateNSView(_ container: TerminalContainerView, context: Context) {
         applyTerminalColors(terminal, isDark: isDarkTheme)
         if terminal.font != font { Self.change(terminal, to: font) }
-        container.show(terminal) { [weak session, isDarkTheme] in session?.startShell(isDarkTheme: isDarkTheme) }
+        container.show(terminal, isInFront: isInFront) { [weak session, isDarkTheme] in
+            session?.startShell(isDarkTheme: isDarkTheme)
+        }
     }
 
     /// Lines wrap again at the new size. Someone reading back stays where they

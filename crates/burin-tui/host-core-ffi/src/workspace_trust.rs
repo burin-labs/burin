@@ -25,6 +25,11 @@ impl std::fmt::Display for WorkspaceTrustError {
 
 impl std::error::Error for WorkspaceTrustError {}
 
+#[uniffi::export]
+pub fn read_only_until_trusted() -> String {
+    burin_tui_permissions::READ_ONLY_UNTIL_TRUSTED.to_string()
+}
+
 #[derive(uniffi::Record)]
 pub struct WorkspaceTrustIdentity {
     pub id: String,

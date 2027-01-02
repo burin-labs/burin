@@ -19,7 +19,6 @@ final class AgentEnvironmentReminderTests: XCTestCase {
 }
 
 private final class WarningHookEnvironment: AgentEnvironment {
-    let provider: LLMProviderInfo? = nil
     let projectRoot: String
     let hasProjectOpen = true
     let webToolsEnabled = false
