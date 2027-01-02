@@ -429,9 +429,6 @@
 "Anthropic" = "Anthropic";
 "Anthropic API key" = "Clé API Anthropic";
 "Any configured hosted model" = "N’importe quel modèle hébergé configuré";
-"Apache-2.0, ungated. Opt-in local encoder — fetched on install, never bundled." = "Apache-2.0, non réservé. Encodeur local opt-in — téléchargé à l'installation, jamais inclus dans le bundle.";
-"Apache-2.0, ungated. Recommended default — no account or license gate." = "Apache-2.0, non réservé. Choix par défaut recommandé — aucun compte ni barrière de licence.";
-"Apache-2.0, ungated. Recommended default; no account or license gate." = "Apache-2.0, non réservé. Choix par défaut recommandé ; aucun compte ni barrière de licence.";
 "App version" = "Version de l’app";
 "Appearance" = "Apparence";
 "Appearance mode" = "Mode d’apparence";
@@ -1192,7 +1189,7 @@
 "Event" = "Événement";
 "Event %@" = "Événement %1$@";
 "Events" = "Événements";
-"Everything in Spotlight, plus an on-device classifier that scores untrusted content for injection with a built-in heuristic. A flagged score also gates injection->write attacks." = "Tout ce qu’il y a dans Spotlight, plus un classificateur sur l’appareil qui évalue le contenu non fiable pour détecter les injections avec une heuristique intégrée. Un score signalé bloque également les attaques d’injection->écriture.";
+"Everything in Spotlight, plus a check that looks for suspicious wording in outside content. When it finds some, the agent must also ask before changing files. It only knows common phrases, so it can miss things." = "Tout ce qu’il y a dans Spotlight, plus un contrôle qui cherche des formulations suspectes dans le contenu externe. S’il en trouve, l’agent doit aussi demander avant de modifier des fichiers. Il ne connaît que des formulations courantes et peut donc en manquer.";
 "Everything in Spotlight, plus per-line marking of untrusted content for the strongest framing." = "Tout ce qu’il y a dans Spotlight, plus un marquage ligne par ligne du contenu non fiable pour le cadrage le plus strict.";
 "Evidence" = "Preuve";
 "Evidence gap, %@" = "Écart de preuves, %1$@";
@@ -1418,7 +1415,6 @@
 "Governed by project configuration; implicit context caching is on by default in the serving region." = "Régi par la configuration du projet ; la mise en cache implicite du contexte est activée par défaut dans la région de service.";
 "Graph diff" = "Diff du graphe";
 "Grounded read-only investigation" = "Enquête fondée en lecture seule";
-"Prompt-injection protection models" = "Modèles de protection contre l’injection de prompt";
 "HEAD" = "HEAD";
 "HTML body" = "Corps HTML";
 "HTTP" = "HTTP";
@@ -1466,8 +1462,6 @@
 "Hide the inline diff preview" = "Masquer l'aperçu inline des différences";
 "Hide the replacement field" = "Masquer le champ de remplacement";
 "High" = "Élevé";
-"Higher recall, but GATED — needs Hugging Face access + HF_TOKEN." = "Rappel plus élevé, mais RÉSERVÉ — nécessite l'accès Hugging Face + HF_TOKEN.";
-"Higher recall, gated by Hugging Face access and HF_TOKEN." = "Rappel plus élevé, réservé par l'accès Hugging Face et HF_TOKEN.";
 "Hints" = "Indications";
 "Home" = "Accueil";
 "Home / panel" = "Accueil / panneau";
@@ -1668,7 +1662,6 @@
 "Loading execution evidence…" = "Chargement des preuves d’exécution…";
 "Loading fixes..." = "Chargement des corrections...";
 "Loading folder contents" = "Chargement du contenu du dossier";
-"Loading guard catalog" = "Chargement du catalogue de garde-fous";
 "Loading marketplace…" = "Chargement de la place de marché…";
 "Loading models…" = "Chargement des modèles…";
 "Loading pull requests..." = "Chargement des pull requests...";
@@ -1678,7 +1671,7 @@
 "Loading widget..." = "Chargement du widget...";
 "Loading…" = "Chargement…";
 "Local" = "Local";
-"Local ML" = "ML locale";
+"Word check" = "Contrôle des mots";
 "Local bundle" = "Lot local";
 "Local endpoint. The API documents no retention or training control because no third party receives the request." = "Point de terminaison local. La documentation de l’API n’indique aucune conservation ni aucun contrôle d’entraînement, car aucun tiers ne reçoit la requête.";
 "Local history" = "Historique local";
@@ -1701,7 +1694,6 @@
 "Manage Worktrees" = "Gérer les worktrees";
 "Manage Worktrees..." = "Gérer les worktrees...";
 "Manage personas..." = "Gérer les personas...";
-"Chats don't use these models yet, so none can be installed here." = "Les discussions n’utilisent pas encore ces modèles ; aucun ne peut donc être installé ici.";
 "Manifest" = "Manifeste";
 "Manifest default (%@)" = "Valeur par défaut du manifeste (%1$@)";
 "Manifest file" = "Fichier manifeste";
@@ -3580,8 +3572,6 @@
 "info" = "infos";
 "install from lockfile" = "installer depuis le fichier de verrouillage";
 "installed" = "installé";
-"installed, failed verification" = "installé, vérification échouée";
-"installed, verified" = "installé, vérifié";
 "instructions from %@" = "instructions de %1$@";
 "isolate per worktree" = "isoler par worktree";
 "kept" = "conservé";
@@ -3613,7 +3603,6 @@
 "needs key" = "nécessite une clé";
 "new value" = "nouvelle valeur";
 "not available" = "indisponible";
-"not installed" = "non installé";
 "note" = "note";
 "note: %@" = "note : %1$@";
 "nothing new for %@" = "rien de nouveau pour %1$@";

@@ -10,23 +10,18 @@
 # where the executable lives in Contents/Helpers, `harn` is a symlink, which
 # macOS keeps as current_exe. The developer checkout's Resources/bin instead
 # holds the fetched release harn binary that compiles the bundled pipelines.
-# Release builds may also carry an opt-in harn-guard-neural companion; it is a
-# separate executable because the ONNX runtime is intentionally not part of the
-# lean default Harn binary.
 
 # The current exact-revision Harn source build is 297,259,008 bytes after
 # release-symbol stripping. Keep a measured 320 MiB ceiling (about 13% growth
 # room) so the canonical runtime fits while a duplicated binary or major
 # static-link regression still fails before packaging.
 harn_bundle_max_bytes_default=335544320
-harn_bundle_max_bytes_with_guard_neural_default=524288000
 # The shipped `burin` executable, which carries Harn: 256 MiB on Linux x64 and
 # 218 MiB on macOS arm64 at Harn v0.10.177, so 320 MiB leaves about 25% room.
 harn_bundle_host_max_bytes_default=335544320
 # Windows links with thin LTO and 16 codegen units (release.yml), so burin.exe
 # measured 359 MiB at v0.2.10; 420 MiB leaves about 17% room.
 harn_bundle_windows_host_max_bytes_default=440401920
-harn_bundle_guard_neural_name="harn-guard-neural"
 harn_bundle_multicall_alias_bases=(harn-dap harn-lsp)
 harn_bundle_install_lock_timeout_seconds="${BURIN_HARN_BUNDLE_INSTALL_LOCK_TIMEOUT_SECONDS:-120}"
 harn_bundle_install_lock_poll_seconds="${BURIN_HARN_BUNDLE_INSTALL_LOCK_POLL_SECONDS:-1}"
@@ -106,8 +101,7 @@ harn_bundle_install_multicall_from_file_unlocked() {
   fi
 
   mkdir -p "${dest_bin_dir}"
-  rm -f "${temp_harn}" \
-    "${dest_bin_dir}/${harn_bundle_guard_neural_name}${exe_suffix}"
+  rm -f "${temp_harn}"
   if ! harn_bundle_clone_or_copy "${source_harn}" "${temp_harn}"; then
     rm -f "${temp_harn}"
     return 1
@@ -239,39 +233,26 @@ harn_bundle_assert_multicall_host() {
 }
 
 # Stage the app's Resources/bin: `harn` and its aliases link to the Burin
-# executable at `host` (relative to `dest_bin_dir`), and the optional
-# guard-neural companion is copied from the built resource bundle.
+# executable at `host` (relative to `dest_bin_dir`).
 harn_bundle_stage_multicall_bin() {
-  local source_bin_dir="$1"
-  local dest_bin_dir="$2"
-  local host="$3"
-  local max_bytes="${4:-}"
-  local guard_neural="${source_bin_dir}/${harn_bundle_guard_neural_name}"
+  local dest_bin_dir="$1"
+  local host="$2"
+  local max_bytes="${3:-}"
 
   rm -rf "${dest_bin_dir}"
   mkdir -p "${dest_bin_dir}"
   harn_bundle_link_multicall_host "${dest_bin_dir}" "${host}" "" symbolic || return 1
-  if [ -f "${guard_neural}" ]; then
-    if [ ! -x "${guard_neural}" ]; then
-      harn_bundle_error "expected executable guard-neural harn binary at ${guard_neural}"
-      return 1
-    fi
-    harn_bundle_clone_or_copy "${guard_neural}" "${dest_bin_dir}/${harn_bundle_guard_neural_name}"
-    chmod +x "${dest_bin_dir}/${harn_bundle_guard_neural_name}"
-  fi
   harn_bundle_assert_app_multicall_bin "${dest_bin_dir}" "${max_bytes}"
 }
 
-# The app's Resources/bin holds only links to the Burin executable and the
-# optional guard-neural companion.
+# The app's Resources/bin holds only links to the Burin executable.
 harn_bundle_assert_app_multicall_bin() {
   local bin_dir="$1"
   local max_bytes="${2:-}"
   local link
   local unexpected
   local alias_base
-  local size_bytes
-  local expected=(! -name harn ! -name "${harn_bundle_guard_neural_name}")
+  local expected=(! -name harn)
 
   for alias_base in "${harn_bundle_multicall_alias_bases[@]}"; do
     expected+=(! -name "${alias_base}")
@@ -289,21 +270,6 @@ harn_bundle_assert_app_multicall_bin() {
   if [ -n "${unexpected}" ]; then
     harn_bundle_error "unexpected entries in ${bin_dir}: ${unexpected}"
     return 1
-  fi
-  if [ -e "${bin_dir}/${harn_bundle_guard_neural_name}" ] && {
-    [ -L "${bin_dir}/${harn_bundle_guard_neural_name}" ] || [ ! -x "${bin_dir}/${harn_bundle_guard_neural_name}" ]
-  }; then
-    harn_bundle_error "expected optional ${harn_bundle_guard_neural_name} to be a regular executable"
-    return 1
-  fi
-  # The companion is now the only regular file here, so the bin ceiling that
-  # used to cover it beside the separate harn binary applies to it alone.
-  if [ -e "${bin_dir}/${harn_bundle_guard_neural_name}" ]; then
-    size_bytes="$(wc -c < "${bin_dir}/${harn_bundle_guard_neural_name}" | tr -d '[:space:]')"
-    if [ "${size_bytes}" -gt "${harn_bundle_max_bytes_with_guard_neural_default}" ]; then
-      harn_bundle_error "${bin_dir}/${harn_bundle_guard_neural_name} is ${size_bytes} bytes, above limit ${harn_bundle_max_bytes_with_guard_neural_default}"
-      return 1
-    fi
   fi
 }
 
@@ -333,14 +299,10 @@ harn_bundle_assert_multicall_bin_layout() {
   local max_bytes="${3:-${harn_bundle_max_bytes_default}}"
   local harn_name="harn${exe_suffix}"
   local harn_path="${bin_dir}/${harn_name}"
-  local guard_neural_name="${harn_bundle_guard_neural_name}${exe_suffix}"
-  local guard_neural_path="${bin_dir}/${guard_neural_name}"
   local regular_count
-  local expected_regular_count=1
   local symlink_count
   local expected_symlink_count="${#harn_bundle_multicall_alias_bases[@]}"
   local other_count
-  local unexpected_regular_count
   local size_kib
   local size_bytes
 
@@ -358,14 +320,6 @@ harn_bundle_assert_multicall_bin_layout() {
     harn_bundle_assert_symlink_target "${bin_dir}/${alias_base}${exe_suffix}" "${harn_name}" || return 1
   done
 
-  if [ -e "${guard_neural_path}" ]; then
-    expected_regular_count=2
-    if [ ! -f "${guard_neural_path}" ] || [ -L "${guard_neural_path}" ] || [ ! -x "${guard_neural_path}" ]; then
-      harn_bundle_error "expected optional ${guard_neural_name} to be a regular executable"
-      return 1
-    fi
-  fi
-
   regular_count="$(
     find "${bin_dir}" -maxdepth 1 -type f ! -name '.*' -print | wc -l | tr -d '[:space:]'
   )"
@@ -375,18 +329,9 @@ harn_bundle_assert_multicall_bin_layout() {
   other_count="$(
     find "${bin_dir}" -maxdepth 1 -mindepth 1 ! -name '.*' ! -type f ! -type l -print | wc -l | tr -d '[:space:]'
   )"
-  unexpected_regular_count="$(
-    find "${bin_dir}" -maxdepth 1 -type f ! -name '.*' ! -name "${harn_name}" ! -name "${guard_neural_name}" -print | wc -l | tr -d '[:space:]'
-  )"
-  if [ "${regular_count}" -ne "${expected_regular_count}" ] || [ "${symlink_count}" -ne "${expected_symlink_count}" ] || [ "${other_count}" -ne 0 ] || [ "${unexpected_regular_count}" -ne 0 ]; then
-    harn_bundle_error "expected ${bin_dir} to contain ${expected_regular_count} allowed regular file(s) and ${expected_symlink_count} symlinks; got ${regular_count} regular, ${symlink_count} symlinks, ${other_count} other, ${unexpected_regular_count} unexpected regular"
+  if [ "${regular_count}" -ne 1 ] || [ "${symlink_count}" -ne "${expected_symlink_count}" ] || [ "${other_count}" -ne 0 ]; then
+    harn_bundle_error "expected ${bin_dir} to contain 1 regular file and ${expected_symlink_count} symlinks; got ${regular_count} regular, ${symlink_count} symlinks, ${other_count} other"
     return 1
-  fi
-
-  if [ -z "${max_bytes}" ] && [ -e "${guard_neural_path}" ]; then
-    max_bytes="${harn_bundle_max_bytes_with_guard_neural_default}"
-  elif [ -z "${max_bytes}" ]; then
-    max_bytes="${harn_bundle_max_bytes_default}"
   fi
 
   if [ -n "${max_bytes}" ] && [ "${max_bytes}" -gt 0 ]; then

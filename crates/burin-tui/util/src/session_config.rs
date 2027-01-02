@@ -14,8 +14,6 @@ use serde_json::{Map, Value};
 use crate::config_file::{self, ConfigFileError};
 use crate::paths;
 
-pub const DEFAULT_GUARD_MODEL: &str = "deberta-v3-prompt-injection-v2";
-
 const CONFIG_FILE: &str = "config.json";
 const TUI_KEY: &str = "tui";
 const SESSION_KEY: &str = "session";
@@ -34,8 +32,6 @@ pub struct SessionConfig {
     pub conversation_language: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub security_mode: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub guard_model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git_checkpoint: Option<bool>,
     /// What happens to a message submitted while a turn is running.
@@ -205,14 +201,6 @@ impl SessionConfig {
             .flatten()
     }
 
-    pub fn normalized_guard_model(&self) -> Option<String> {
-        let value = non_empty_owned(self.guard_model.as_deref())?;
-        match normalize_token(&value).as_str() {
-            "clear" | "default" | "harn-default" => None,
-            _ => Some(value),
-        }
-    }
-
     /// On unless the user turned it off. A safety net that has to be switched
     /// on is absent exactly when it is needed: the undo point for a turn has to
     /// exist before the turn runs, and nobody enables it before their first bad
@@ -321,8 +309,11 @@ fn unresolved_config_path_error() -> ConfigFileError {
 
 pub fn pipeline_input_overlay(config: &SessionConfig) -> Map<String, Value> {
     let mut overlay = Map::new();
-    if let Some(policy) = security_policy_overlay(config) {
-        overlay.insert("security_policy".to_string(), Value::Object(policy));
+    if let Some(mode) = config.normalized_security_mode() {
+        overlay.insert(
+            "security_policy".to_string(),
+            serde_json::json!({ "mode": mode }),
+        );
     }
     // Deliver feature flags host-side (bc#4282): resolve the ~/.burin cache +
     // overlay here, where the filesystem is reachable, and carry the merged
@@ -345,9 +336,6 @@ pub fn merge_pipeline_input_overlays(
             (Some(Value::Object(existing)), Value::Object(next)) => {
                 let merged = merge_pipeline_input_overlays(std::mem::take(existing), next);
                 *existing = merged;
-                if key == "security_policy" {
-                    drop_non_local_guard_model(existing);
-                }
             }
             (_, next) => {
                 base.insert(key, next);
@@ -355,33 +343,6 @@ pub fn merge_pipeline_input_overlays(
         }
     }
     base
-}
-
-fn security_policy_overlay(config: &SessionConfig) -> Option<Map<String, Value>> {
-    let mode = config.normalized_security_mode();
-    let guard_model = config.normalized_guard_model();
-    if mode.is_none() && guard_model.is_none() {
-        return None;
-    }
-
-    let mut policy = Map::new();
-    policy.insert(
-        "mode".to_string(),
-        Value::String(mode.unwrap_or("local-ml").to_string()),
-    );
-    if policy.get("mode").and_then(Value::as_str) == Some("local-ml") {
-        policy.insert(
-            "guard_model".to_string(),
-            Value::String(guard_model.unwrap_or_else(|| DEFAULT_GUARD_MODEL.to_string())),
-        );
-    }
-    Some(policy)
-}
-
-fn drop_non_local_guard_model(policy: &mut Map<String, Value>) {
-    if policy.get("mode").and_then(Value::as_str) != Some("local-ml") {
-        policy.remove("guard_model");
-    }
 }
 
 pub fn set_conversation_language(raw: &str) -> Result<ConfigMutation, String> {
@@ -406,84 +367,6 @@ pub fn conversation_language_status(config: &SessionConfig) -> String {
             crate::localization::translate("Conversation language: default English.").to_string()
         }
     }
-}
-
-pub fn run_guard_config_command(args: &[String]) -> Result<String, String> {
-    let action = args.first().map(String::as_str).unwrap_or("status");
-    match action {
-        "status" | "inspect" => Ok(guard_status(&load())),
-        "mode" => {
-            let raw = args.get(1).map(String::as_str).ok_or_else(guard_usage)?;
-            let mode = parse_security_mode(raw)
-                .ok_or_else(guard_usage)?
-                .ok_or_else(guard_usage)?;
-            let mutation = update(|config| {
-                config.security_mode = Some(mode.to_string());
-            })
-            .map_err(|error| format!("failed to save guard mode: {error}"))?;
-            Ok(format!(
-                "{} Saved to {}.",
-                guard_status(&mutation.config),
-                mutation.path.display()
-            ))
-        }
-        "model" => {
-            let raw = args.get(1).map(String::as_str).ok_or_else(guard_usage)?;
-            let normalized = normalize_token(raw);
-            let next_model = match normalized.as_str() {
-                "clear" | "default" | "harn-default" => None,
-                _ => Some(raw.trim().to_string()),
-            };
-            if next_model.as_deref().is_some_and(str::is_empty) {
-                return Err(guard_usage());
-            }
-            let mutation = update(|config| {
-                config.security_mode = Some("local-ml".to_string());
-                config.guard_model = next_model.clone();
-            })
-            .map_err(|error| format!("failed to save guard model: {error}"))?;
-            Ok(format!(
-                "{} Saved to {}.",
-                guard_status(&mutation.config),
-                mutation.path.display()
-            ))
-        }
-        "off" | "disable" => {
-            let mutation = update(|config| {
-                config.security_mode = Some("off".to_string());
-            })
-            .map_err(|error| format!("failed to save guard mode: {error}"))?;
-            Ok(format!(
-                "{} Saved to {}.",
-                guard_status(&mutation.config),
-                mutation.path.display()
-            ))
-        }
-        _ => Err(guard_usage()),
-    }
-}
-
-pub fn guard_status(config: &SessionConfig) -> String {
-    let mode = config
-        .normalized_security_mode()
-        .map(ToString::to_string)
-        .unwrap_or_else(|| crate::localization::translate("runtime default").to_string());
-    let model = config
-        .normalized_guard_model()
-        .unwrap_or_else(|| DEFAULT_GUARD_MODEL.to_string());
-    if mode == "local-ml" {
-        return localized_format!(
-            "Guard: mode {mode}, model {model}.",
-            mode = mode,
-            model = model
-        );
-    }
-    localized_format!(
-        "Guard: mode {mode}, model {model} saved for {saved_mode}.",
-        mode = mode,
-        model = model,
-        saved_mode = "local-ml"
-    )
 }
 
 /// Save the approval rung new sessions start in.
@@ -609,21 +492,8 @@ pub fn language_usage() -> String {
     )
 }
 
-pub fn guard_usage() -> String {
-    "Usage: /guard [status] | /guard mode <spotlight|strict|local-ml|off> | \
-     /guard model <catalog-id|default|clear> | /guard list|install|remove|verify ..."
-        .to_string()
-}
-
 fn normalize_token(raw: &str) -> String {
     raw.trim().to_ascii_lowercase().replace([' ', '_'], "-")
-}
-
-fn non_empty_owned(value: Option<&str>) -> Option<String> {
-    value
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToString::to_string)
 }
 
 #[cfg(test)]
@@ -794,59 +664,8 @@ mod tests {
     }
 
     #[test]
-    fn guard_overlay_projects_local_ml_model() {
-        let config = SessionConfig {
-            security_mode: Some("local-ml".to_string()),
-            guard_model: Some("llama-prompt-guard-2-86m".to_string()),
-            ..Default::default()
-        };
-        let overlay = pipeline_input_overlay(&config);
-        assert_eq!(overlay["security_policy"]["mode"], json!("local-ml"));
-        assert_eq!(
-            overlay["security_policy"]["guard_model"],
-            json!("llama-prompt-guard-2-86m")
-        );
-    }
-
-    #[test]
-    fn guard_overlay_uses_default_model_when_only_model_or_mode_is_set() {
-        let mode_only = SessionConfig {
-            security_mode: Some("local-ml".to_string()),
-            ..Default::default()
-        };
-        assert_eq!(
-            pipeline_input_overlay(&mode_only)["security_policy"]["guard_model"],
-            json!(DEFAULT_GUARD_MODEL)
-        );
-
-        let model_only = SessionConfig {
-            guard_model: Some("deberta-v3-prompt-injection-v2".to_string()),
-            ..Default::default()
-        };
-        assert_eq!(
-            pipeline_input_overlay(&model_only)["security_policy"]["mode"],
-            json!("local-ml")
-        );
-    }
-
-    #[test]
-    fn guard_overlay_omits_model_for_non_local_modes() {
-        let config = SessionConfig {
-            security_mode: Some("strict".to_string()),
-            guard_model: Some("deberta-v3-prompt-injection-v2".to_string()),
-            ..Default::default()
-        };
-        let overlay = pipeline_input_overlay(&config);
-        assert_eq!(overlay["security_policy"]["mode"], json!("strict"));
-        assert!(overlay["security_policy"].get("guard_model").is_none());
-    }
-
-    #[test]
     fn pipeline_input_overlay_merge_preserves_nested_policy_fields() {
-        let base = Map::from_iter([(
-            "security_policy".to_string(),
-            json!({"mode":"local-ml","guard_model":DEFAULT_GUARD_MODEL}),
-        )]);
+        let base = Map::from_iter([("security_policy".to_string(), json!({"mode":"local-ml"}))]);
         let env = Map::from_iter([
             ("security_policy".to_string(), json!({"threshold": 95})),
             ("request_model_compaction".to_string(), json!(true)),
@@ -855,17 +674,5 @@ mod tests {
         assert_eq!(merged["security_policy"]["mode"], json!("local-ml"));
         assert_eq!(merged["security_policy"]["threshold"], json!(95));
         assert_eq!(merged["request_model_compaction"], json!(true));
-    }
-
-    #[test]
-    fn pipeline_input_overlay_merge_drops_guard_model_when_overlay_changes_mode() {
-        let base = Map::from_iter([(
-            "security_policy".to_string(),
-            json!({"mode":"local-ml","guard_model":DEFAULT_GUARD_MODEL}),
-        )]);
-        let env = Map::from_iter([("security_policy".to_string(), json!({"mode":"strict"}))]);
-        let merged = merge_pipeline_input_overlays(base, env);
-        assert_eq!(merged["security_policy"]["mode"], json!("strict"));
-        assert!(merged["security_policy"].get("guard_model").is_none());
     }
 }
