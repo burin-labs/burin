@@ -6,6 +6,7 @@
   "Serve exactly N recorded model calls instead of planning from the edits": "Reproduce exactamente N llamadas grabadas al modelo en lugar de determinar cuáles reproducir a partir de los cambios",
   "Session to keep however old it is (`sweep` only). Repeat for more": "Sesión que se conserva sin importar su antigüedad (solo `sweep`). Repetir para indicar más",
   "The running answer was stopped: your message runs in {mode} mode.": "Se detuvo la respuesta en curso: tu mensaje se ejecuta en modo {mode}.",
+  "{mode} mode asks before every call to a connected server.": "El modo {mode} pregunta antes de cada llamada a un servidor conectado.",
   "{name} needs an API key. Press k to add one.": "{name} necesita una clave API. Pulsa k para añadirla.",
   "Type a task and press Enter to start.": "Escribe una tarea y pulsa Intro para empezar.",
   " of the ${cap:.4} cap": " de un límite de ${cap:.4}",

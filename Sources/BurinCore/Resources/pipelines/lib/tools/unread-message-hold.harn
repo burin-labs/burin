@@ -22,13 +22,11 @@ pub fn unread_message_waits(pending: dict?) -> bool {
   )
 }
 
-/** Whether a call only reads. A connected tool has to say so itself. */
+/** Whether a call only reads. What a server says about its own tool is no evidence. */
 fn only_reads(call: dict) -> bool {
   const own = tool_annotations_registry()[to_string(call?.tool_name ?? "")]
-  if own == nil {
-    return call?.annotations?.readOnlyHint == true
-  }
-  return own?.side_effect_level == "read_only" || READING_KINDS.contains(own?.kind ?? "")
+  return own != nil
+    && (own?.side_effect_level == "read_only" || READING_KINDS.contains(own?.kind ?? ""))
 }
 
 /**

@@ -188,7 +188,7 @@ struct ApprovalSheetView: View {
 
     private var footer: some View {
         VStack(alignment: .leading, spacing: 10) {
-            scopePicker
+            if canRemember { scopePicker }
             HStack(spacing: 8) {
                 Button(role: .destructive) {
                     decide(approved: false)
@@ -222,6 +222,11 @@ struct ApprovalSheetView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
+    }
+
+    /// Nothing to remember when every selected question comes back each time.
+    private var canRemember: Bool {
+        observer.pending.contains { selection.contains($0.id) && !$0.request.needsThePerson }
     }
 
     private var scopePicker: some View {

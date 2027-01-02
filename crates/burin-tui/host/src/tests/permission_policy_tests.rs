@@ -27,8 +27,45 @@ fn permission_policy_deny_all_selects_the_rejection_option() {
     ));
     assert_eq!(
         decision,
-        json!({ "outcome": { "outcome": "selected", "optionId": "reject-token" } })
+        json!({
+            "outcome": { "outcome": "selected", "optionId": "reject-token" },
+            "reason": "review mode"
+        })
     );
+}
+
+/// With nobody there, a question for the person is refused and the agent reads
+/// why, whatever the run approves by itself.
+#[test]
+fn a_question_for_the_person_is_refused_with_its_reason_when_nobody_is_there() {
+    let mut params = permission_params("notes__post", json!({}));
+    params["toolCall"]["_meta"] = json!({"harn": {"policyDecision": {
+        "reason": "Ask mode asks before every call to a connected server.",
+        "required_approval": {"metadata": {"authority": "mode", "mode": "ask"}}
+    }}});
+    for policy in [
+        PermissionPolicy::AutoApprove,
+        PermissionPolicy::DenyAll("no approval here".to_string()),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let config = HostConfig {
+            permission_policy: policy,
+            ..Default::default()
+        };
+        let r = BurinHostResponder::with_config(dir.path().to_path_buf(), config);
+        let decision = ok(r.respond(
+            burin_tui_protocol::method::SESSION_REQUEST_PERMISSION,
+            &params,
+        ));
+        assert_eq!(
+            decision,
+            json!({
+                "outcome": { "outcome": "selected", "optionId": "reject-token" },
+                "reason": "Ask mode asks before every call to a connected server. \
+                           Nobody is here to answer, so the call was refused."
+            })
+        );
+    }
 }
 
 /// Only when the request offers no way to say no.

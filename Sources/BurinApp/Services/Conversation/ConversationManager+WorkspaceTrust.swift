@@ -55,7 +55,7 @@ extension ConversationManager {
         // review model declined to judge this call. The retry is reviewed: the
         // pipeline reads the live trust between model turns and from then on
         // hands held calls to the reviewer.
-        if mode.approvalResolver == .autoReview, !request.reviewerAnswered {
+        if mode.approvalResolver == .autoReview, !request.reviewerAnswered, !request.needsThePerson {
             return AgentToolApprovalDecision(approved: false, reason: Self.trustedNowRetry)
         }
         return await approvalQueue.request(request.withoutWorkspaceTrustAsk())

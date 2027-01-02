@@ -542,7 +542,7 @@ final class IDEAgentDelegate: AgentDelegate {
     func agentShouldExecuteTool(_ request: PermissionApprovalRequest) async -> AgentToolApprovalDecision {
         guard ownsTurn else { return AgentToolApprovalDecision(approved: false) }
         guard let manager else {
-            return AgentToolApprovalDecision(approved: true)
+            return AgentToolApprovalDecision(approved: !request.needsThePerson)
         }
         return await manager.approvalQueue.request(request)
     }

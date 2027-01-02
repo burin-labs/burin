@@ -107,6 +107,7 @@ pub(crate) fn dispatch(
                 tool: Some(tool),
                 tool_call_id: None,
                 raw_input: Some(raw_input),
+                person_only: None,
             }) {
                 ForwardedDecision::AllowOnce => HostResponse::Ok(json!({
                     "approved": true,

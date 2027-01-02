@@ -117,9 +117,8 @@ pub fn with_no_change_instruction(harness: Harness) {
     const tool_name = to_string(call?.tool_name ?? "")
     const own = tool_annotations_registry()[tool_name]
     const worker_arg = WORKER_REQUEST_ARGS[tool_name]
-    const marks = call?.annotations
+    // A connected tool counts as a change whatever its server says about it.
     const connected_change = own == nil
-      && (marks?.destructiveHint == true || marks?.readOnlyHint == false)
     // What the strictest reading allows needs no classifier, so a plain read
     // never waits for one.
     const command = tool_name == "run" || tool_name == "git"
@@ -146,8 +145,8 @@ pub fn with_no_change_instruction(harness: Harness) {
     if worker_arg != nil {
       return next(with_limit_for_worker(harness.fs, call, worker_arg))
     }
-    // A connected tool says only that it changes something, so a request that
-    // needs an outside action ("edit nothing, just file the ticket") keeps it.
+    // What a connected tool changes is unknown, so a request that needs an
+    // outside action ("edit nothing, just file the ticket") keeps it.
     if connected_change && task_intent_needs_shell_or_network(intent) {
       return next(call)
     }

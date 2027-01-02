@@ -3191,6 +3191,7 @@
 "The response's stored file is missing from the recording." = "응답의 저장된 파일이 기록에서 누락되었습니다.";
 "The reviewer did not approve this." = "검토자가 이를 승인하지 않았습니다.";
 "The reviewer did not approve this: %@" = "검토자가 이를 승인하지 않았습니다: %1$@";
+"%@ mode asks before every call to a connected server." = "%@ 모드에서는 연결된 서버를 호출할 때마다 확인합니다.";
 "The rewind preview is out of date. Preview rewind again." = "되감기 미리보기가 최신이 아닙니다. 미리보기를 다시 되감으세요.";
 "The screenshot that will be attached" = "첨부될 스크린샷";
 "The selected model" = "선택된 모델";

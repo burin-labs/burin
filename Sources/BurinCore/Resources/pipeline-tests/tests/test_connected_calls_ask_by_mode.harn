@@ -1,0 +1,85 @@
+// tests/test_connected_calls_ask_by_mode.harn
+//
+// Ask, Plan and Architect put every call to a connected server to the person.
+// Harn's own evaluator judges the rules the loop receives.
+import { with_burin_approval_contract } from "../../pipelines/lib/runtime/approval-reviewer"
+
+/** What the loop's rules decide about one call in one mode. */
+fn decided(harness: Harness, mode: string, rules: list, tool_name: string) -> dict {
+  const input = {approval_policy: {rules: rules}, approval_resolver: "allow_all"}
+  const loop = with_burin_approval_contract(harness, {}, input, "connected-calls", mode, "Look.")
+  const decision = harness.runtime.evaluate_approval_policy(
+    loop.approval_policy,
+    {
+      tool_name: tool_name,
+      arguments: {id: "1"},
+      tool_annotations: {kind: "read", side_effect_level: "network"},
+    },
+  )
+  const request = {tool_name: tool_name, policy_decision: decision}
+  return {decision: decision, reviewed: loop.approval_reviewer(request)}
+}
+
+const REMEMBERED = {id: "kept-yes", action: "allow", match: {tool: "*"}, source: "user"}
+
+const MODE_DEFAULT = {id: "auto", action: "allow", match: {tool: "*"}, source: "mode"}
+
+const REFUSED = {id: "no", action: "deny", match: {mcp_server: "tracker"}, source: "policy"}
+
+const HELD = {
+  id: "workspace-untrusted-read-only",
+  action: "ask",
+  match: {side_effect: ["network"]},
+  source: "policy",
+  approval: {metadata: {authority: "workspace_trust", root: "/made/up"}},
+}
+
+pipeline test_modes_that_only_look_ask_before_each_connected_call(harness: Harness) {
+  const names = {ask: "Ask", plan: "Plan", architect: "Architect"}
+  for mode in names.keys() {
+    for rules in [[], [MODE_DEFAULT], [REMEMBERED, MODE_DEFAULT]] {
+      for tool_name in ["tracker__look", "team/notes__look", "mcp.tracker.look"] {
+        const result = decided(harness, mode, rules, tool_name)
+        assert_eq(result.decision.action, "ask", "${mode} ${tool_name}")
+        assert_eq(
+          result.decision.reason,
+          "${names[mode]} mode asks before every call to a connected server.",
+        )
+        assert_eq(result.reviewed.approved, false, "no resolver may answer for the person")
+        assert_eq(result.reviewed.unavailable_reason, "person_only")
+      }
+    }
+  }
+}
+
+pipeline test_a_deny_rule_wins_over_the_question(harness: Harness) {
+  for mode in ["ask", "plan", "architect", "agent"] {
+    const result = decided(harness, mode, [REMEMBERED, REFUSED], "tracker__look")
+    assert_eq(result.decision.action, "deny", mode)
+  }
+}
+
+pipeline test_other_calls_and_agent_mode_keep_their_rules(harness: Harness) {
+  assert_eq(decided(harness, "agent", [MODE_DEFAULT], "tracker__look").decision.action, "allow")
+  assert_eq(decided(harness, "ask", [MODE_DEFAULT], "look").decision.action, "allow")
+}
+
+pipeline test_the_folder_question_comes_first_and_keeps_the_mode(harness: Harness) {
+  const connected = decided(harness, "ask", [HELD, MODE_DEFAULT], "tracker__look")
+  const metadata = connected.decision.required_approval.metadata
+  assert_eq(
+    [metadata.authority, metadata.mode, metadata.root],
+    ["workspace_trust", "ask", "/made/up"],
+  )
+  assert_eq(connected.reviewed.unavailable_reason, "person_only")
+  const own = decided(harness, "ask", [HELD, MODE_DEFAULT], "look")
+  assert_eq(own.decision.required_approval.metadata?.mode, nil)
+  assert_eq(own.reviewed.unavailable_reason, "workspace_authority")
+}
+
+pipeline test_an_unknown_authority_is_left_to_the_person(harness: Harness) {
+  const later = HELD + {approval: {metadata: {authority: "made_up_later"}}}
+  const result = decided(harness, "agent", [later], "tracker__look")
+  assert_eq(result.reviewed.approved, false)
+  assert_eq(result.reviewed.unavailable_reason, "person_only")
+}

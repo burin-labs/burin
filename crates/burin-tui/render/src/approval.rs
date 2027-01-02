@@ -255,6 +255,8 @@ pub struct ApprovalRequest {
     /// Lethal-trifecta confirmation reason, rendered prominently when present
     /// (untrusted content in context + an exfil/destructive/secret-read tool).
     pub risk_reason: Option<String>,
+    /// Only the person may answer, each time: no remembered or automatic yes.
+    pub person_only: bool,
     /// Set when saying yes here also records workspace trust, because the only
     /// thing holding this call is that the folder is untrusted (bc#8953).
     ///
@@ -285,8 +287,16 @@ impl ApprovalRequest {
             tool_description: None,
             tool_schema_changed: false,
             risk_reason: None,
+            person_only: false,
             workspace_trust_note: None,
         }
+    }
+
+    /// Leave the question to the person, this time only.
+    pub fn for_the_person_only(mut self) -> Self {
+        self.person_only = true;
+        self.options.retain(|option| !option.remember);
+        self
     }
 
     /// Whether only the offered choices answer this question: it says which of
@@ -911,7 +921,11 @@ fn approval_lines_with_detail_limit(
     if let Some(reason) = request.risk_reason.as_deref() {
         lines.push(Line::from(""));
         let warn = Style::default()
-            .fg(config.palette.danger)
+            .fg(if request.person_only {
+                config.palette.warning
+            } else {
+                config.palette.danger
+            })
             .add_modifier(Modifier::BOLD);
         for (index, chunk) in wrap_plain(reason, wrap_cols).into_iter().enumerate() {
             let text = if index == 0 {

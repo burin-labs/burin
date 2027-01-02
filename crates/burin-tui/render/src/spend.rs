@@ -302,6 +302,7 @@ pub fn stop_card_request(mut facts: BudgetCeilingFacts, limits: SpendLimits) -> 
         tool_description: None,
         tool_schema_changed: false,
         risk_reason: None,
+        person_only: false,
         workspace_trust_note: None,
     }
 }

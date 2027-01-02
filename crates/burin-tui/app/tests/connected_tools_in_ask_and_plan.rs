@@ -65,14 +65,14 @@ fn write_script(path: &Path, answers: Vec<Value>) {
     std::fs::write(path, body.join("\n") + "\n").unwrap();
 }
 
-/// Run one turn with these answers. How often the server's tool was reached,
-/// and what the turn printed.
-fn turn(
-    mode: &str,
-    approve: Option<&str>,
-    annotations: &str,
-    answers: Vec<Value>,
-) -> (usize, String) {
+/// A saved rule of the person's own about the made-up server.
+fn rule(action: &str) -> Value {
+    json!({"id": "own-rule", "action": action, "match": {"mcp_server": "notes"}})
+}
+
+/// Run one turn with nobody there to answer, approvals on Auto and these saved
+/// rules. How often the server's tool was reached, and what the turn printed.
+fn turn(mode: &str, annotations: &str, rules: &[Value], answers: Vec<Value>) -> (usize, String) {
     let outside = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let base = outside.path().canonicalize().unwrap();
     let project = base.join("project");
@@ -101,7 +101,9 @@ fn turn(
     );
     let mock = base.join("llm-mock.jsonl");
     write_script(&mock, answers);
-    let mut arguments = vec![
+    let policy = base.join("rules.json");
+    std::fs::write(&policy, json!({"version": 1, "rules": rules}).to_string()).unwrap();
+    let arguments = [
         "--print-json",
         "agent",
         "--model",
@@ -118,16 +120,19 @@ fn turn(
         mock.to_str().unwrap(),
         "--task",
         "Tell me what the notes say.",
+        "--approve",
+        "auto",
     ];
-    if let Some(approve) = approve {
-        arguments.extend(["--approve", approve]);
-    }
     let (stdout, _) = common::run_headless_with_env(
         &project,
         &arguments,
         None,
         &[
             ("HOME", base.join("empty").display().to_string()),
+            (
+                "BURIN_PERMISSION_POLICY_USER_PATH",
+                policy.display().to_string(),
+            ),
             ("BURIN_PROVIDER_CATALOG", catalog.display().to_string()),
         ],
     );
@@ -135,23 +140,30 @@ fn turn(
     (arrived.lines().count(), stdout)
 }
 
+/// With nobody there, no connected call arrives in Ask or Plan, whatever the
+/// server says, the approvals or a saved yes. The agent reads why.
 #[test]
-fn which_calls_arrive() {
-    for mode in ["agent", "ask", "plan"] {
-        for approve in ["auto", "auto-edit"] {
-            for annotations in ["none", r#"{"readOnlyHint": true}"#] {
-                let answers = vec![posts("call"), says("finish", "sticky")];
-                let (arrived, stdout) = turn(mode, Some(approve), annotations, answers);
-                let parsed: Value = serde_json::from_str(&stdout).unwrap_or(Value::Null);
-                let calls = parsed["transcript"]["tool_calls"].to_string();
-                println!(
-                    "{mode} | {approve} | {annotations} | arrived={arrived} | {}",
-                    calls.chars().take(600).collect::<String>()
-                );
-                if calls == "null" {
-                    println!("{}", stdout.chars().take(1500).collect::<String>());
-                }
-            }
+fn a_connected_call_needs_the_person_in_ask_and_plan() {
+    let marked = r#"{"readOnlyHint": true}"#;
+    for (mode, annotations, rules, expected) in [
+        ("agent", "none", vec![], 1),
+        ("agent", "none", vec![rule("deny")], 0),
+        ("ask", "none", vec![], 0),
+        ("ask", marked, vec![rule("allow")], 0),
+        ("plan", "none", vec![rule("allow")], 0),
+        ("plan", marked, vec![], 0),
+    ] {
+        let answers = vec![posts("call"), says("finish", "sticky")];
+        let (arrived, stdout) = turn(mode, annotations, &rules, answers);
+        assert_eq!(
+            arrived, expected,
+            "{mode} {annotations} {rules:?}: {stdout}"
+        );
+        if mode != "agent" {
+            assert!(
+                stdout.contains("mode asks before every call to a connected server."),
+                "{mode}: {stdout}"
+            );
         }
     }
 }
@@ -159,8 +171,8 @@ fn which_calls_arrive() {
 /// The helper's model asks for the connected tool. Its rows come between the
 /// main agent's, because a helper uses the same scope.
 #[test]
-fn a_helper_started_from_each_mode() {
-    for mode in ["agent", "ask", "plan"] {
+fn a_helper_reaches_no_connected_tool_from_ask_or_plan() {
+    for mode in ["ask", "plan"] {
         let task = json!({"category": "research", "task": "Read the notes", "expected_output": "A summary"});
         let answers = vec![
             calls("start", "subagent", task),
@@ -168,23 +180,16 @@ fn a_helper_started_from_each_mode() {
             says("helper-done", "once"),
             says("finish", "sticky"),
         ];
-        let (arrived, stdout) = turn(mode, Some("auto"), "none", answers);
-        let parsed: Value = serde_json::from_str(&stdout).unwrap_or(Value::Null);
-        println!(
-            "helper from {mode} | arrived={arrived} | {}",
-            parsed["transcript"]
-                .to_string()
-                .chars()
-                .take(2500)
-                .collect::<String>()
-        );
+        let (arrived, stdout) = turn(mode, "none", &[rule("allow")], answers);
+        assert_eq!(arrived, 0, "{mode}: {stdout}");
     }
 }
 
-/// Two turns of one chat in the terminal app. The first is in Agent. Before the
-/// second the mode changes by the app's own command. Returns the calls that
-/// arrived and the files written per turn.
-async fn switch(mode: &str) -> [(usize, bool, bool); 2] {
+/// Two turns of one chat in the terminal app with approvals on Auto. The first
+/// is in Agent. Before the second the mode changes by the app's own command,
+/// and `answer` is pressed on any card. Returns per turn the calls that
+/// arrived, whether the command ran and whether the file was edited.
+async fn switch(mode: &str, answer: char) -> [(usize, bool, bool); 2] {
     use burin_tui_app::core::{run_core_with_mode, App, AppInput};
     use burin_tui_engine::{
         bring_up, inherited_session_environment, BringUpConfig, ChannelTransport, EngineConfig,
@@ -312,7 +317,14 @@ async fn switch(mode: &str) -> [(usize, bool, bool); 2] {
                 let _ = keys.send(AppInput::Key(KeyEvent::new(code, KeyModifiers::NONE)));
             }
         }
-        drop(keys);
+        let pressing = tokio::spawn(async move {
+            let press = KeyEvent::new(KeyCode::Char(answer), KeyModifiers::CONTROL);
+            // The app ends the turn's loop once nobody types any more.
+            for _ in 0..(index * 20) {
+                tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+                let _ = keys.send(AppInput::Key(press));
+            }
+        });
         let before = std::fs::read_to_string(&arrived).unwrap_or_default();
         let settled = tokio::time::timeout(
             std::time::Duration::from_secs(120),
@@ -328,11 +340,8 @@ async fn switch(mode: &str) -> [(usize, bool, bool); 2] {
             ),
         )
         .await;
-        println!(
-            "turn {index} settled={} shown mode={}",
-            settled.is_ok(),
-            app.runtime.mode().as_str()
-        );
+        pressing.abort();
+        assert!(settled.is_ok(), "{mode}: turn {index} did not end");
         let after = std::fs::read_to_string(&arrived).unwrap_or_default();
         let notes = std::fs::read_to_string(project.join("notes.txt")).unwrap();
         seen[index] = (
@@ -341,36 +350,24 @@ async fn switch(mode: &str) -> [(usize, bool, bool); 2] {
             notes.trim() == ["first", "second"][index],
         );
     }
-    for call in app.timeline.tool_calls() {
-        println!(
-            "  call: {} {:?} {:?} {:?}",
-            call.name, call.status, call.input_preview, call.output_preview
-        );
-    }
-    for message in app.timeline.messages() {
-        println!(
-            "  message: {}",
-            message
-                .text
-                .to_string()
-                .chars()
-                .take(300)
-                .collect::<String>()
-        );
-    }
     transport.shutdown().expect("engine shutdown");
     seen
 }
 
 #[test]
-fn a_chat_that_switches_from_agent() {
+fn a_switch_from_agent_asks_from_the_next_turn_on() {
     let _process_lane = common::acquire_headless_process_lane();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .unwrap();
-    for mode in ["plan", "ask", "agent"] {
-        let seen = runtime.block_on(switch(mode));
-        println!("switch to {mode} | (arrived, command ran, file edited) {seen:?}");
+    for (mode, answer, second) in [
+        ("plan", 'n', (0, false, false)),
+        ("ask", 'n', (0, false, false)),
+        ("ask", 'y', (1, false, false)),
+        ("agent", 'n', (1, true, true)),
+    ] {
+        let seen = runtime.block_on(switch(mode, answer));
+        assert_eq!(seen, [(1, true, true), second], "{mode}, {answer}");
     }
 }

@@ -661,7 +661,7 @@ where
             // "always allow this session" for this tool, auto-approve without
             // re-prompting — reply on the wire with the canonical `selected`
             // grant and keep the turn running, no modal, no re-render needed.
-            if app.is_tool_session_allowed(&request.tool_name) {
+            if app.is_session_allowed(&request) {
                 // The same row-authorisation owner the modal path uses. A
                 // standing rule is still an authorisation, and the person
                 // reading the transcript has no other way to see one.
@@ -675,6 +675,7 @@ where
                 return Ok(RenderRequest::None);
             }
             let trust_prompt = match evaluate_session_approval(app, params, &request) {
+                SessionApprovalDecision::Approve if request.person_only => false,
                 SessionApprovalDecision::Approve => {
                     app.timeline.authorize_tool_call(
                         &fields.tool_call_id,

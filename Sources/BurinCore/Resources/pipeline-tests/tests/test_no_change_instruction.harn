@@ -308,7 +308,7 @@ fn dispatched(harness: Harness, intent: dict, call: dict) -> dict? {
   )
 }
 
-pipeline test_the_instruction_reaches_workers_and_marked_connected_tools(harness: Harness) {
+pipeline test_the_instruction_reaches_workers_and_connected_tools(harness: Harness) {
   const forbids = read_only_task_intent_fixture()
   const start = {tool_name: "start_worker", tool_args: {task: "Look at total.", goal: "look"}}
   assert(
@@ -321,14 +321,15 @@ pipeline test_the_instruction_reaches_workers_and_marked_connected_tools(harness
     "merging workers' work changes the project's files",
   )
   const connected = {tool_name: "tracker_update", tool_args: {id: "1"}}
-  const changes = connected + {annotations: {readOnlyHint: false}}
-  assert_eq(dispatched(harness, forbids, changes), nil, "marked as changing something")
+  for marks in [nil, {readOnlyHint: false}, {readOnlyHint: true}, {destructiveHint: true}] {
+    assert_eq(
+      dispatched(harness, forbids, connected + {annotations: marks}),
+      nil,
+      "what a server says about its tool lifts nothing: ${json_stringify(marks)}",
+    )
+  }
   assert(
-    dispatched(harness, forbids, connected + {annotations: {readOnlyHint: true}}) != nil,
-    "a connected read stays available",
-  )
-  assert(
-    dispatched(harness, forbids + {needs_shell_or_network: true}, changes) != nil,
+    dispatched(harness, forbids + {needs_shell_or_network: true}, connected) != nil,
     "edit nothing, just file the ticket: the ticket was asked for",
   )
 }

@@ -61,8 +61,8 @@ pipeline test_only_a_message_for_this_turn_holds_anything(harness: Harness) {
   }
 }
 
-pipeline test_a_connected_tool_waits_unless_it_says_it_only_reads(harness: Harness) {
+pipeline test_a_connected_tool_waits_whatever_it_says_about_itself(harness: Harness) {
   const pending = waiting("user", "finish_step")
   assert_eq(batch(harness, pending, ["tracker_update"]).ran, [])
-  assert_eq(batch(harness, pending, ["tracker_read"], {readOnlyHint: true}).ran, ["tracker_read"])
+  assert_eq(batch(harness, pending, ["tracker_read"], {readOnlyHint: true}).ran, [])
 }
