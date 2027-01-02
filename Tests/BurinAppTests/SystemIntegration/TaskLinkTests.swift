@@ -148,9 +148,9 @@ final class TaskLinkTests: XCTestCase {
         // What is typed stays, and the keyboard comes back from elsewhere.
         window.hosting.window?.makeFirstResponder(nil)
         try follow("burin://assistive/start-plan")
-        typeIntoTheBox(nil)
+        typeIntoTheBox(" first")
         window.settle(0.5)
-        assertBoxShows("/plan tests")
+        assertBoxShows("/plan tests first")
         XCTAssertFalse(wasSent, "Plan Mode sent something")
     }
 
@@ -169,7 +169,8 @@ final class TaskLinkTests: XCTestCase {
         assertBoxShows("/plan tests")
         window.hosting.window?.makeFirstResponder(nil)
         NotificationCenter.default.post(name: .focusAIChat, object: nil)
-        typeIntoTheBox(nil)
+        typeIntoTheBox(" first")
+        assertBoxShows("/plan tests first")
     }
 
     func testATaskFromShortcutsIsSent() throws {
@@ -199,13 +200,14 @@ final class TaskLinkTests: XCTestCase {
 
     /// Waits for the keyboard to be in the message box, then types as a key
     /// does: at the caret, and over whatever is selected.
-    private func typeIntoTheBox(_ text: String?, line: UInt = #line) {
+    private func typeIntoTheBox(_ text: String, line: UInt = #line) {
         var field: NSTextView? {
             let view = window.hosting.window?.firstResponder as? NSTextView
             return view is NativeEditorTextView ? nil : view
         }
         XCTAssertTrue(window.wait(10) { field != nil }, "the message box never got the keyboard", line: line)
-        if let text { field?.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0)) }
+        window.settle(0.2)
+        field?.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
     }
 
     private func follow(_ link: String) throws {

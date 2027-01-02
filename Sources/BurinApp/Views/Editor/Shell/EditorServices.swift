@@ -87,6 +87,7 @@ final class EditorServices: ObservableObject {
             guard commandViews[.focusAIChatInput] != nil, let (texts, start) = waitingForMessageBox else { return }
             waitingForMessageBox = nil
             let text = texts.isEmpty ? start : texts.joined(separator: "\n")
+            putCaretAtEndOfMessageBox()
             NotificationCenter.default.post(
                 name: .focusAIChatInput, object: text.isEmpty ? self : conversation,
                 userInfo: [
@@ -95,6 +96,19 @@ final class EditorServices: ObservableObject {
                 ]
             )
         }
+    }
+
+    private var messageBoxCaret: AnyCancellable?
+
+    /// A text field selects its text when it gets the keyboard, and the first
+    /// key would replace it all. Nothing to do if the box has the keyboard already.
+    private func putCaretAtEndOfMessageBox() {
+        messageBoxCaret = window?.publisher(for: \.firstResponder, options: .new)
+            .compactMap { ($0 as? NSTextView).flatMap { $0.isFieldEditor ? $0 : nil } }
+            .first()
+            .timeout(.seconds(1), scheduler: DispatchQueue.main)
+            .receive(on: DispatchQueue.main)
+            .sink { $0.moveToEndOfDocument(nil) }
     }
 
     let documents = OpenDocuments()
