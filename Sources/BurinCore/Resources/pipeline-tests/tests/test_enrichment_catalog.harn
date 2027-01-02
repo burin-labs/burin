@@ -27,7 +27,7 @@ pipeline test_failed_manifest_scan_preserves_prior_language_servers(harness: Har
   with_scenario(
     harness,
     {
-      capabilities: [{capability: "project", method: "metadata_set", result: nil}],
+      capabilities: [{capability: "project", method: "metadata_set", repeat: true, result: nil}],
       llm: [{text: "not JSON"}],
     },
     { _ ->
@@ -64,7 +64,7 @@ pipeline test_polyglot_manifest_scan_persists_one_combined_toolchain(harness: Ha
   with_scenario(
     harness,
     {
-      capabilities: [{capability: "project", method: "metadata_set", result: nil}],
+      capabilities: [{capability: "project", method: "metadata_set", repeat: true, result: nil}],
       llm: [
         {
           text:
