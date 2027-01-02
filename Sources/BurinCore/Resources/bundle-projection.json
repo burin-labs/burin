@@ -2648,11 +2648,6 @@
     {
       "kind": "resource",
       "minBytes": 1,
-      "path": "pipelines/lib/runtime/workflow/checkpoints.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
       "path": "pipelines/lib/runtime/workflow/corrective-lifecycle.harn"
     },
     {
@@ -3898,16 +3893,6 @@
     {
       "kind": "resource",
       "minBytes": 1,
-      "path": "pipelines/lib/types/evidence.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/types/execution.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
       "path": "pipelines/lib/types/feature-flags.harn"
     },
     {
@@ -3989,11 +3974,6 @@
       "kind": "resource",
       "minBytes": 1,
       "path": "pipelines/lib/types/verifier-evidence.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/types/workflow-checkpoint.harn"
     },
     {
       "kind": "resource",

@@ -434,30 +434,6 @@
       "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_struct_shapes.harn"
     },
     {
-      "id": "Sources/BurinCore/Resources/pipelines/lib/types/evidence.harn#EvidenceItem.confidence:field",
-      "kind": "opaque_payload",
-      "returnType": "unknown",
-      "owner": "lib/types/evidence.harn",
-      "reason": "Evidence providers own their confidence scale: deterministic facts may omit it, statistical providers use floats, and qualitative convention sources use named levels; authority and freshness remain closed separately.",
-      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_struct_shapes.harn"
-    },
-    {
-      "id": "Sources/BurinCore/Resources/pipelines/lib/types/evidence.harn#EvidenceItem.value:field",
-      "kind": "opaque_payload",
-      "returnType": "unknown",
-      "owner": "lib/types/evidence.harn",
-      "reason": "Evidence kind selects the owning value contract: paths are strings, discovery surfaces are records, and future evidence providers may add independently typed values; the surrounding authority and provenance remain closed.",
-      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_struct_shapes.harn"
-    },
-    {
-      "id": "Sources/BurinCore/Resources/pipelines/lib/types/execution.harn#ExecutionFrame.input:field",
-      "kind": "opaque_payload",
-      "returnType": "dict<string, unknown>",
-      "owner": "lib/types/execution.harn",
-      "reason": "ExecutionFrame transports the mode-owned pipeline input without claiming the independent input fields of every IDE, TUI, headless, and eval surface; execution policy owns and types classification, intake, evidence, and lane facts separately.",
-      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_struct_shapes.harn"
-    },
-    {
       "id": "Sources/BurinCore/Resources/pipelines/lib/types/feature-flags.harn#FlagArmingReceipt.requested_flags:field",
       "kind": "keyed_map",
       "returnType": "dict<string, string>",
@@ -494,7 +470,7 @@
       "kind": "opaque_payload",
       "returnType": "dict<string, unknown>",
       "owner": "lib/types/host-adapter.harn",
-      "reason": "Workflow providers may attach independently versioned run metadata keys; the adapter types the stage, artifact, transcript, trace, and recording collections while preserving that extension namespace.",
+      "reason": "Workflow providers may attach independently versioned run metadata keys; the adapter types the stages while preserving that extension namespace.",
       "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_struct_shapes.harn"
     },
     {
@@ -502,95 +478,7 @@
       "kind": "opaque_payload",
       "returnType": "dict<string, unknown>",
       "owner": "lib/types/host-adapter.harn",
-      "reason": "The raw run document is retained only for forward-compatible provenance such as replay fixture identity; all fields used as checkpoint authority are separately normalized.",
-      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_struct_shapes.harn"
-    },
-    {
-      "id": "Sources/BurinCore/Resources/pipelines/lib/types/host-adapter.harn#WorkflowRunRecord.test_result:field",
-      "kind": "opaque_payload",
-      "returnType": "unknown",
-      "owner": "lib/types/host-adapter.harn",
-      "reason": "Test frameworks own their parsed result schemas; the durable run record preserves the selected framework payload while stable checkpoint authority fields are normalized separately.",
-      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_struct_shapes.harn"
-    },
-    {
-      "id": "Sources/BurinCore/Resources/pipelines/lib/types/host-adapter.harn#WorkflowRunRecord.usage:field",
-      "kind": "opaque_payload",
-      "returnType": "dict<string, unknown>",
-      "owner": "lib/types/host-adapter.harn",
-      "reason": "Usage keys vary by model provider and Harn runtime version; checkpoint projection retains the provider-owned map without claiming one fixed billing schema.",
-      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_struct_shapes.harn"
-    },
-    {
-      "id": "Sources/BurinCore/Resources/pipelines/lib/types/host-adapter.harn#WorkflowRunRecord.verification_result:field",
-      "kind": "opaque_payload",
-      "returnType": "unknown",
-      "owner": "lib/types/host-adapter.harn",
-      "reason": "Verification adapters emit language- and runner-specific parsed output; the workflow record transports it to the independently typed checkpoint result owner.",
-      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_struct_shapes.harn"
-    },
-    {
-      "id": "Sources/BurinCore/Resources/pipelines/lib/types/host-adapter.harn#WorkflowToolRecording.arguments:field",
-      "kind": "opaque_payload",
-      "returnType": "dict<string, unknown>",
-      "owner": "lib/types/host-adapter.harn",
-      "reason": "Recorded arguments follow the selected tool's input contract; the recording itself closes tool identity, status, and rejection truth.",
-      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_struct_shapes.harn"
-    },
-    {
-      "id": "Sources/BurinCore/Resources/pipelines/lib/types/host-adapter.harn#WorkflowToolRecording.result:field",
-      "kind": "opaque_payload",
-      "returnType": "unknown",
-      "owner": "lib/types/host-adapter.harn",
-      "reason": "Recorded results are a union over registered tool output contracts; checkpoint code consumes the closed recording envelope and leaves result interpretation with the tool owner.",
-      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_struct_shapes.harn"
-    },
-    {
-      "id": "Sources/BurinCore/Resources/pipelines/lib/types/host-adapter.harn#WorkflowTraceSpan.arguments:field",
-      "kind": "opaque_payload",
-      "returnType": "dict<string, unknown>",
-      "owner": "lib/types/host-adapter.harn",
-      "reason": "Trace span arguments retain the invoked tool's independently owned input payload under a closed tool-call span envelope.",
-      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_struct_shapes.harn"
-    },
-    {
-      "id": "Sources/BurinCore/Resources/pipelines/lib/types/host-adapter.harn#WorkflowTraceSpan.metadata:field",
-      "kind": "opaque_payload",
-      "returnType": "dict<string, unknown>",
-      "owner": "lib/types/host-adapter.harn",
-      "reason": "Trace metadata is an extensible observability namespace selected by span kind; stable tool-call span fields are normalized outside it.",
-      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_struct_shapes.harn"
-    },
-    {
-      "id": "Sources/BurinCore/Resources/pipelines/lib/types/host-adapter.harn#WorkflowTraceSpan.result:field",
-      "kind": "opaque_payload",
-      "returnType": "unknown",
-      "owner": "lib/types/host-adapter.harn",
-      "reason": "A trace span can carry any registered tool result; workflow checkpoint code consumes the closed span status and preserves the tool-owned payload.",
-      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_struct_shapes.harn"
-    },
-    {
-      "id": "Sources/BurinCore/Resources/pipelines/lib/types/host-adapter.harn#WorkflowTranscriptEvent.arguments:field",
-      "kind": "opaque_payload",
-      "returnType": "dict<string, unknown>",
-      "owner": "lib/types/host-adapter.harn",
-      "reason": "Transcript arguments follow the invoked tool's registered input contract rather than one workflow-wide record schema.",
-      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_struct_shapes.harn"
-    },
-    {
-      "id": "Sources/BurinCore/Resources/pipelines/lib/types/host-adapter.harn#WorkflowTranscriptEvent.metadata:field",
-      "kind": "opaque_payload",
-      "returnType": "dict<string, unknown>",
-      "owner": "lib/types/host-adapter.harn",
-      "reason": "Transcript event metadata is keyed by event and tool kind; the event envelope and collection are closed while each registered producer owns its metadata payload.",
-      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_struct_shapes.harn"
-    },
-    {
-      "id": "Sources/BurinCore/Resources/pipelines/lib/types/host-adapter.harn#WorkflowTranscriptEvent.result:field",
-      "kind": "opaque_payload",
-      "returnType": "unknown",
-      "owner": "lib/types/host-adapter.harn",
-      "reason": "Transcript results are the heterogeneous outputs of registered tools; checkpoint collection reads only the closed status envelope and preserves the tool-owned result.",
+      "reason": "The raw run document is retained only for forward-compatible provenance such as replay fixture identity; the stable fields are separately normalized.",
       "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_struct_shapes.harn"
     },
     {

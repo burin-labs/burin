@@ -157,20 +157,6 @@ export interface BoundaryCheckReport {
 
 const PRIORITY_TARGETS: PriorityTarget[] = [
   {
-    name: "EvidenceItem",
-    description:
-      "Typed evidence records described in the `context/primitives/` subtree and consumed by agenda/context helpers.",
-    functionNames: [
-      "typed_evidence_item",
-      "select_evidence",
-      "agenda_evidence_id",
-      "agenda_render_evidence_summary",
-      "required_context_evidence",
-    ],
-    paramNames: ["item"],
-    fileHints: ["context/primitives/", "context/agenda.harn", "context/builder.harn"],
-  },
-  {
     name: "InvestigationAgendaItem",
     description: "Agenda blocker/question items normalized and mutated inside `agenda.harn`.",
     functionNames: [
@@ -1164,8 +1150,6 @@ function resolveBoundaryType(type: string, aliases: TypeAliasAudit[]): string {
 }
 
 const PRIORITY_CONTRACT_STRUCTS = new Set([
-  "ExecutionFrame",
-  "LaneContract",
   "InvestigationAgendaItem",
   "CheckpointArtifact",
   "ToolCallResult",
@@ -1793,9 +1777,6 @@ export function renderMarkdown(audit: AuditResult): string {
   lines.push("")
   lines.push("## Migration Notes")
   lines.push("")
-  lines.push(
-    "- `typed_evidence_item` already behaves like a constructor; the remaining risk is downstream direct dict access on evidence items.",
-  )
   lines.push(
     "- Several `dict` values are true maps (`seen`, `tool_counts`, grounded-token stores). Those should stay maps and are intentionally separated by the shape classifier.",
   )

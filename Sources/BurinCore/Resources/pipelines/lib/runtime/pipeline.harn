@@ -4,7 +4,14 @@
 // forbids, and the operations or plan targets it lists.
 import { is_task_path_extension, language_for_path, normalize_runtime_path } from "../lang/runtime"
 import { parse_json_or_nil } from "../types/coerce"
-import { TaskOperation } from "../types/execution"
+
+/** One concrete file mutation inferred from the task or plan. */
+pub struct TaskOperation {
+  operation_kind: string
+  file: string
+  language: string
+  spec: string
+}
 
 /**
  * Extracts file-like paths mentioned in a task description.
