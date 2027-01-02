@@ -3149,6 +3149,7 @@
 "The response's stored file is missing from the recording." = "レスポンスの保存済みファイルが記録から見つかりません。";
 "The reviewer did not approve this." = "査読者はこれを承認しませんでした。";
 "The reviewer did not approve this: %@" = "査読者はこれを承認しませんでした: %1$@";
+"%@ mode asks before every call to a connected server." = "%@ モードでは、接続済みサーバーを呼び出すたびに確認します。";
 "The rewind preview is out of date. Preview rewind again." = "巻き戻しプレビューの内容が古くなっています。もう一度プレビューを巻き戻してください。";
 "The screenshot that will be attached" = "添付されるスクリーンショット";
 "The selected model" = "選択されたモデル";

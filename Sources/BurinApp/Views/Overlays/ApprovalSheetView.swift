@@ -188,7 +188,7 @@ struct ApprovalSheetView: View {
 
     private var footer: some View {
         VStack(alignment: .leading, spacing: 10) {
-            scopePicker
+            if canRemember { scopePicker }
             HStack(spacing: 8) {
                 Button(role: .destructive) {
                     decide(approved: false)
@@ -222,6 +222,11 @@ struct ApprovalSheetView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
+    }
+
+    /// Nothing to remember when every selected question comes back each time.
+    private var canRemember: Bool {
+        observer.pending.contains { selection.contains($0.id) && !$0.request.needsThePerson }
     }
 
     private var scopePicker: some View {
@@ -336,10 +341,12 @@ private struct ApprovalRowView: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                 }
-                Text(item.request.displaySummary)
-                    .font(.burin(BurinFontSize.bodyLarge))
-                    .foregroundColor(.primary)
-                    .textSelection(.enabled)
+                if let summary = item.request.cardSummary {
+                    Text(summary)
+                        .font(.burin(BurinFontSize.bodyLarge))
+                        .foregroundColor(.primary)
+                        .textSelection(.enabled)
+                }
                 if !details.isEmpty {
                     VStack(alignment: .leading, spacing: 2) {
                         ForEach(Array(details.enumerated()), id: \.offset) { _, detail in
@@ -417,13 +424,19 @@ private extension PermissionApprovalRequest {
     var cardReason: String? {
         heldReason ?? policyReason?.nilIfEmpty
     }
+
+    /// What the call does. A call without a command, path or address falls back
+    /// to the policy's reason, which a card with a held reason already gives.
+    var cardSummary: String? {
+        heldReason != nil && displaySummary == policyReason ? nil : displaySummary
+    }
 }
 
 enum ApprovalRequestAccessibility {
     static let hint = String(localized: "Toggle whether this request is included when allowing or denying selected requests")
 
     static func label(for item: ApprovalQueue.PendingApproval) -> String {
-        var pieces = ["\(item.request.toolName): \(item.request.displaySummary)"]
+        var pieces = [[item.request.toolName, item.request.cardSummary].compactMap(\.self).joined(separator: ": ")]
         if let reason = item.request.cardReason {
             pieces.append(reason)
         }

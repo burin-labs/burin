@@ -90,6 +90,7 @@ fn approval_request(project_root: &str, card: FirstRunCard) -> ApprovalRequest {
         tool_description: None,
         tool_schema_changed: false,
         risk_reason: None,
+        person_only: false,
         workspace_trust_note: None,
     }
 }
@@ -122,6 +123,7 @@ pub fn github_login_request() -> ApprovalRequest {
         tool_description: None,
         tool_schema_changed: false,
         risk_reason: None,
+        person_only: false,
         workspace_trust_note: None,
     }
 }

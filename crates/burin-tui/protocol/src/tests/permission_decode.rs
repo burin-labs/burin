@@ -116,3 +116,38 @@ fn lethal_trifecta_policy_reason_retains_priority_and_raw_text() {
     policy.as_object_mut().unwrap().remove("reason");
     assert_eq!(fields_with_policy(policy).risk_reason, None);
 }
+
+#[test]
+fn every_named_authority_but_the_folder_question_is_the_persons_alone() {
+    for (metadata, expected, shown) in [
+        (
+            json!({"authority": "mode", "mode": "ask"}),
+            true,
+            Some("ask"),
+        ),
+        (json!({"authority": "made_up_later"}), true, None),
+        (json!({"authority": 7}), true, None),
+        (
+            json!({"authority": "workspace_trust", "mode": "plan"}),
+            true,
+            Some("plan"),
+        ),
+        (json!({"authority": "workspace_trust"}), false, None),
+        (json!({"authority": null}), false, None),
+        (json!({}), false, None),
+    ] {
+        let fields = fields_with_policy(json!({
+            "reason": "the rule's sentence", "required_approval": {"metadata": metadata}
+        }));
+        assert_eq!(
+            fields.person_only.as_deref(),
+            expected.then_some("the rule's sentence"),
+            "{metadata}"
+        );
+        let hold = match shown {
+            Some(mode) => Some(PermissionHoldReason::Mode(mode.into())),
+            None => expected.then(|| PermissionHoldReason::Policy("the rule's sentence".into())),
+        };
+        assert_eq!(fields.risk_reason, hold, "{metadata}");
+    }
+}

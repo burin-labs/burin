@@ -167,6 +167,7 @@ public struct PermissionPolicyStore: Sendable {
         )
         guard let evaluation = trusted.evaluation(for: request.withoutWorkspaceTrustAsk(), mode: mode) else { return nil }
         switch evaluation.action {
+        case .allow where request.needsThePerson: return nil
         case .allow: return AgentToolApprovalDecision(approved: true, reason: evaluation.reason)
         case .deny: return AgentToolApprovalDecision(approved: false, reason: evaluation.reason)
         case .ask: return nil
@@ -186,7 +187,7 @@ public struct PermissionPolicyStore: Sendable {
     /// evaluated by Harn; replaying them here creates a second decision core.
     func rememberedDecision(for request: PermissionApprovalRequest) -> AgentToolApprovalDecision? {
         guard let evaluation = evaluation(for: request),
-              evaluation.action == .deny || evaluation.source == "user" else { return nil }
+              evaluation.action == .deny || (evaluation.source == "user" && !request.needsThePerson) else { return nil }
         return Self.approvalDecision(from: evaluation)
     }
 
@@ -295,7 +296,7 @@ public struct PermissionPolicyStore: Sendable {
     func sessionDecision(for request: PermissionApprovalRequest, rules: [PermissionPolicyRule]) -> AgentToolApprovalDecision? {
         guard !rules.isEmpty,
               let result = evaluation(for: request, sessionRules: rules),
-              result.action == .deny || result.source == "user" else { return nil }
+              result.action == .deny || (result.source == "user" && !request.needsThePerson) else { return nil }
         return Self.approvalDecision(from: result)
     }
 

@@ -10,6 +10,7 @@ fn ask() -> ForwardedAsk {
         tool: Some("run".to_string()),
         tool_call_id: Some("call-1".to_string()),
         raw_input: Some(json!({"command": "echo hi"})),
+        person_only: None,
     }
 }
 

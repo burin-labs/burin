@@ -7,6 +7,7 @@ import { with_capability_fixtures, with_llm_mocks, with_scenario, with_temp_dir 
 import { reset_bootstrap_cache } from "../../pipelines/lib/context/bootstrap"
 import { run_turn } from "../../pipelines/lib/runtime/agent-loop"
 import { install_llm_mock_fixture_text } from "../../pipelines/lib/runtime/llm-mock-fixtures"
+import { tool_annotations_registry } from "../../pipelines/lib/tools/annotations"
 import { burin_tool_caller } from "../../pipelines/lib/tools/middleware"
 import { burin_read_only_command_refusal } from "../../pipelines/lib/tools/run-policy-read-only"
 import {
@@ -14,7 +15,7 @@ import {
   task_intent_fixture,
   write_task_intent_fixture,
 } from "./task_intent_test_helpers"
-import { unified_loop_project_mocks } from "./unified_loop_test_helpers"
+import { mock_call_tool_names, unified_loop_project_mocks } from "./unified_loop_test_helpers"
 
 const ORIGINAL: string = "def total(a):\n    return sum(a)\n"
 
@@ -70,7 +71,13 @@ fn report_row(id: string) -> dict {
 }
 
 /** What a turn did, what it asked the classifier, and which commands it asked the person about. */
-type TurnRecord = {events: list, classified: list<string>, asked: int, questions: int}
+type TurnRecord = {
+  offered: list<list<string>>,
+  events: list,
+  classified: list<string>,
+  asked: int,
+  questions: int,
+}
 
 /** Run one scripted turn. `steer` arrives as soon as the first edit settles. */
 fn scripted_turn(
@@ -81,6 +88,7 @@ fn scripted_turn(
   rows: list<dict>,
   steer: string = "",
   answer: string? = nil,
+  mode: string = "agent",
 ) -> TurnRecord {
   const input = {
     task: task,
@@ -139,7 +147,7 @@ fn scripted_turn(
           const captured = agent_capture_events(
             harness.agent,
             session_id,
-            fn() { return run_turn(harness, {session_id: session_id}, task, "agent") },
+            fn() { return run_turn(harness, {session_id: session_id}, task, mode) },
           )
           const activity = (harness.agent.snapshot(session_id)?.events ?? []).map(
             { event -> event?.metadata?.activity },
@@ -148,6 +156,9 @@ fn scripted_turn(
             .to_list()
           return {
             events: captured.events,
+            offered: harness.llm.mock_calls().filter({ made -> made.mock_scope == "agent.main" })
+              .map({ made -> mock_call_tool_names(made) })
+              .to_list(),
             classified: harness.llm.mock_calls().filter(
               { made -> made.mock_scope == "burin.classify.task_intent" },
             )
@@ -281,16 +292,31 @@ pipeline test_yes_to_the_agents_offer_is_not_asked_about_again(harness: Harness)
   )
 }
 
-/** What one call does under `intent`: `arguments` as it is run, or nil when refused. */
-fn dispatched(harness: Harness, intent: dict, call: dict) -> dict? {
+/**
+ * What one call does under `intent`: `arguments` as it is run, or nil when
+ * refused. `answer` is what a person there says to a question.
+ */
+fn dispatched(
+  harness: Harness,
+  intent: dict,
+  call: dict,
+  answer: string? = nil,
+  mode: string = "agent",
+) -> dict? {
   return with_capability_fixtures(
     harness.testing,
     [
       {
         capability: "runtime",
         method: "pipeline_input",
-        result: {task: "fixture", task_intent: intent},
+        result: {
+          task: "fixture",
+          task_intent: intent,
+          chat_mode: mode,
+          question_ui_available: answer != nil,
+        },
       },
+      {capability: "interaction", method: "ask", result: answer, unregistered_ok: true},
     ],
     { _ ->
       const caller = burin_tool_caller(harness, {audit_sink: nil, telemetry_sink: nil})
@@ -303,12 +329,21 @@ fn dispatched(harness: Harness, intent: dict, call: dict) -> dict? {
           return {ok: true, status: "ok", tool_name: call.tool_name, result: "ok"}
         },
       )
+      for asked in harness.testing.calls().filter({ made -> made?.capability == "interaction" }) {
+        assert_eq(asked?.params?.options, ["Just this time", "No"])
+        for part in call.tool_name.split("__") {
+          assert(
+            to_string(asked?.params?.question).contains(part),
+            "a question names the server and the tool: ${json_stringify(asked)}",
+          )
+        }
+      }
       return ran
     },
   )
 }
 
-pipeline test_the_instruction_reaches_workers_and_marked_connected_tools(harness: Harness) {
+pipeline test_the_instruction_reaches_workers_and_connected_tools(harness: Harness) {
   const forbids = read_only_task_intent_fixture()
   const start = {tool_name: "start_worker", tool_args: {task: "Look at total.", goal: "look"}}
   assert(
@@ -320,17 +355,34 @@ pipeline test_the_instruction_reaches_workers_and_marked_connected_tools(harness
     nil,
     "merging workers' work changes the project's files",
   )
-  const connected = {tool_name: "tracker_update", tool_args: {id: "1"}}
-  const changes = connected + {annotations: {readOnlyHint: false}}
-  assert_eq(dispatched(harness, forbids, changes), nil, "marked as changing something")
+  const connected = {tool_name: "tracker__update", tool_args: {id: "1"}}
+  for marks in [nil, {readOnlyHint: false}, {readOnlyHint: true}, {destructiveHint: true}] {
+    assert_eq(
+      dispatched(harness, forbids, connected + {annotations: marks}),
+      nil,
+      "what a server says about its tool lifts nothing: ${json_stringify(marks)}",
+    )
+  }
   assert(
-    dispatched(harness, forbids, connected + {annotations: {readOnlyHint: true}}) != nil,
-    "a connected read stays available",
-  )
-  assert(
-    dispatched(harness, forbids + {needs_shell_or_network: true}, changes) != nil,
+    dispatched(harness, forbids + {needs_shell_or_network: true}, connected) != nil,
     "edit nothing, just file the ticket: the ticket was asked for",
   )
+}
+
+pipeline test_a_person_can_let_one_connected_call_through(harness: Harness) {
+  const forbids = read_only_task_intent_fixture()
+  const look = {tool_name: "tracker__look_up", tool_args: {id: "1"}}
+  assert(dispatched(harness, forbids, look, "Just this time") != nil)
+  for answer in ["No", ""] {
+    assert_eq(dispatched(harness, forbids, look, answer), nil, "only the yes lets it through")
+  }
+  assert_eq(dispatched(harness, forbids, look), nil, "nobody is there to ask")
+  for mode in ["ask", "plan", "architect"] {
+    assert(
+      dispatched(harness, forbids, look, nil, mode) != nil,
+      "${mode} has asked about this call already",
+    )
+  }
 }
 
 pipeline test_a_command_is_held_to_the_instruction(harness: Harness) {
@@ -433,4 +485,55 @@ pipeline test_a_plain_read_does_not_wait_for_the_classifier(harness: Harness) {
       )
     },
   )
+}
+
+/** What Harn itself adds to a turn. The search appears when tools are loaded on demand. */
+const ADDED_BY_HARN: list<string> = [
+  "agent_await_resumption",
+  "__harn_resolve_tool_call",
+  "__harn_tool_search",
+]
+
+/** A tool counts as connected because a server owns it, never because Burin doesn't know it. */
+pipeline test_no_offered_tool_is_taken_for_a_connected_one(harness: Harness) {
+  const helper = {category: "research", task: "Read first.py", expected_output: "A summary"}
+  const rows = [call_row("helper", "subagent", helper), report_row("report")]
+  const known = tool_annotations_registry()
+  for mode in ["agent", "ask", "plan", "architect"] {
+    in_project(
+      harness,
+      { root ->
+        const made = scripted_turn(
+          harness,
+          root,
+          "offered-${mode}-" + harness.random.uuid(),
+          "${OPEN}?",
+          rows,
+          "",
+          nil,
+          mode,
+        )
+        const requests = made.offered.filter({ names -> len(names) > 0 }).to_list()
+        assert(len(requests) > 0, "${mode}: the model was offered no tools")
+        if mode == "agent" {
+          const surfaces = unique(requests.map({ names -> join(names, ",") }).to_list())
+          assert(len(surfaces) > 1, "the helper's own request was not seen")
+        }
+        for names in requests {
+          const unknown = names.filter({ name -> known[name] == nil }).to_list()
+          assert(
+            unknown.all({ name -> ADDED_BY_HARN.contains(name) }),
+            "${mode} offers a tool that neither Burin nor Harn is known to own: ${unknown}",
+          )
+        }
+      },
+    )
+  }
+  const forbids = read_only_task_intent_fixture()
+  for name in ADDED_BY_HARN {
+    assert(
+      dispatched(harness, forbids, {tool_name: name, tool_args: {id: "1"}}) != nil,
+      "${name} changes no file and belongs to no server",
+    )
+  }
 }

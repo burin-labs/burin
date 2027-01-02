@@ -1154,10 +1154,15 @@ fn decide_permission(
     if app.is_tool_session_denied(&request.tool_name) {
         return SessionApprovalDecision::Deny;
     }
-    if app.is_tool_session_allowed(&request.tool_name) {
+    if app.is_session_allowed(request) {
         return SessionApprovalDecision::Approve;
     }
-    evaluate_session_approval(app, params, request)
+    match evaluate_session_approval(app, params, request) {
+        SessionApprovalDecision::Approve if request.person_only => {
+            SessionApprovalDecision::Prompt { trust: false }
+        }
+        decision => decision,
+    }
 }
 
 /// Whether the person would see a card about this very call. A card about

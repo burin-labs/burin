@@ -3149,6 +3149,7 @@
 "The response's stored file is missing from the recording." = "Die gespeicherte Datei der Antwort fehlt in der Aufzeichnung.";
 "The reviewer did not approve this." = "Die Prüfung hat dies nicht genehmigt.";
 "The reviewer did not approve this: %@" = "Die Prüfung hat dies nicht genehmigt: %1$@";
+"%@ mode asks before every call to a connected server." = "Der Modus %@ fragt vor jedem Aufruf eines verbundenen Servers.";
 "The rewind preview is out of date. Preview rewind again." = "Die Rewind-Vorschau ist veraltet. Bitte die Vorschau erneut zurückspulen.";
 "The screenshot that will be attached" = "Der Screenshot, der angehängt wird";
 "The selected model" = "Das ausgewählte Modell";

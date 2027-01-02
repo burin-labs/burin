@@ -3149,6 +3149,7 @@
 "The response's stored file is missing from the recording." = "The response's stored file is missing from the recording.";
 "The reviewer did not approve this." = "The reviewer did not approve this.";
 "The reviewer did not approve this: %@" = "The reviewer did not approve this: %1$@";
+"%@ mode asks before every call to a connected server." = "%@ mode asks before every call to a connected server.";
 "The rewind preview is out of date. Preview rewind again." = "The rewind preview is out of date. Preview rewind again.";
 "The screenshot that will be attached" = "The screenshot that will be attached";
 "The selected model" = "The selected model";
