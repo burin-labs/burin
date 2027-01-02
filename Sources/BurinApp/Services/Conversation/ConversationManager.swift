@@ -433,6 +433,8 @@ class ConversationManager: ObservableObject {
     var lastEditBatch: [ChangedFile] = []
     /// Stores undone edits so /redo can re-apply them
     var undoneEditBatch: [ChangedFile] = []
+    /// What `executionGeneration` was after the person pressed Stop. Any new run changes it.
+    var stoppedByPerson: UUID?
 
     /// User-defined rules injected into the system prompt (from Settings)
     @Published var userRules: String = "" {

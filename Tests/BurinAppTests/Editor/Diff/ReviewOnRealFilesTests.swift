@@ -133,6 +133,34 @@ final class ReviewOnRealFilesTests: XCTestCase {
         XCTAssertEqual(try String(contentsOfFile: other + "/a.txt", encoding: .utf8), text)
     }
 
+    /// In the window style the window comes up by itself, but never over something else.
+    func testTheReviewWindowComesUpOnlyAfterStopItself() throws {
+        review.diffReviewStyle = .modal
+        let endings: [(name: String, opens: Bool, end: () -> Void)] = [
+            ("Stop", true, { self.chat.stopAndReview() }),
+            ("closing the pane", false, { self.chat.cancelCurrentOperation() }),
+            ("Stop, then a new message", false, {
+                self.chat.stopAndReview()
+                self.chat.executionGeneration = UUID()
+            }),
+            ("Stop, then another chat", false, {
+                self.chat.stopAndReview()
+                self.chat.leaveChat()
+            })
+        ]
+        for ending in endings {
+            try write(text)
+            try agentEdits("line 10\n", to: "ten\n")
+            let owner = chat.draftConversationID
+            ending.end()
+            chat.reviewLeftovers(of: chat.toolExecutor, in: folder, chat: owner)
+            XCTAssertTrue(review.hasPendingEdits, ending.name)
+            XCTAssertEqual(chat.showDiffReview, ending.opens, ending.name)
+            chat.showDiffReview = false
+            nextAnswer()
+        }
+    }
+
     /// Accepting means leaving it as it is, with the person's own edit in it.
     func testAcceptingAFileChangedSinceNeedsNoWarning() throws {
         try write(text)
