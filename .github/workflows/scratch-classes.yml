@@ -1,0 +1,142 @@
+name: Scratch classes
+
+# Temporary. Runs some test classes of one commit.
+
+on:
+  push:
+    branches: [scratch/row-builder]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  swift-rust:
+    name: Rust ${{ matrix.target }} (macOS)
+    if: github.repository == 'burin-labs/burin'
+    runs-on: macos-latest
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        include:
+          - target: host-core
+            folder: crates/burin-tui/target/host-core
+            output: .build/host-core/debug/libburin_host_core_ffi.dylib
+          - target: tui-binary
+            folder: crates/burin-tui/target/debug
+            output: crates/burin-tui/target/debug/burin crates/burin-tui/target/debug/metadata-writer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &select-xcode
+        name: Select the newest installed Xcode
+        run: |
+          xcode="$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+          sudo xcode-select -s "$xcode"
+          swift --version
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cache
+        with:
+          path: &swift-rust-cache-paths |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ${{ matrix.folder }}
+          key: ${{ matrix.target }}-${{ runner.os }}-${{ hashFiles('crates/burin-tui/Cargo.lock', 'crates/burin-tui/rust-toolchain.toml', 'Makefile') }}
+          restore-keys: ${{ matrix.target }}-${{ runner.os }}-
+      - name: Build ${{ matrix.target }}
+        run: make ${{ matrix.target }}
+      - name: Build the Rust half of the shared metadata check
+        if: matrix.target == 'tui-binary'
+        working-directory: crates/burin-tui
+        run: |
+          cargo test --locked --no-run -p burin-tui-host --lib --message-format=json > "$RUNNER_TEMP/build.json"
+          cp "$(jq -r 'select(.executable and .target.name == "burin_tui_host") | .executable' "$RUNNER_TEMP/build.json")" target/debug/metadata-writer
+      - name: Check that the committed Swift bindings are current
+        if: matrix.target == 'host-core'
+        run: |
+          make -o host-core bindings
+          git diff --exit-code -- Sources/BurinHostCoreBindings Sources/BurinHostCoreFFI ||
+            { echo "::error::Run 'make bindings' and commit the result."; exit 1; }
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: *swift-rust-cache-paths
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+      - name: Pack the result with its file mode
+        run: tar -czf ${{ matrix.target }}.tar.gz ${{ matrix.output }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.target }}
+          path: ${{ matrix.target }}.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
+  swift:
+    name: Swift package (macOS)
+    if: github.repository == 'burin-labs/burin'
+    needs: swift-rust
+    # The host core links the system SQLite, and its Rust binding calls
+    # sqlite3_set_clientdata, which macOS 15's libsqlite3 lacks at run time.
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - *select-xcode
+      - name: Install the pinned Harn runtime
+        run: ./scripts/fetch-harn.sh
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: packages
+        with:
+          path: &swift-package-paths |
+            .build/artifacts
+            .build/checkouts
+            .build/repositories
+            .build/workspace-state.json
+          # SwiftPM keeps the download of a package we dropped. Raise the number when
+          # one goes, or every later cache still carries it.
+          key: swift-packages-2-${{ hashFiles('Package.resolved') }}
+          restore-keys: swift-packages-2-
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: ${{ runner.temp }}/rust
+          merge-multiple: true
+      - name: Unpack the Rust library and binary
+        run: |
+          tar -xzf "$RUNNER_TEMP/rust/host-core.tar.gz"
+          tar -xzf "$RUNNER_TEMP/rust/tui-binary.tar.gz"
+      - name: Download the Swift packages
+        run: make swift-packages
+      - name: Check that the committed package versions resolve unchanged
+        run: git diff --exit-code Package.resolved
+      # Saved before the compile, so a compile error does not cost the next run
+      # the download again.
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.ref == 'refs/heads/main' && steps.packages.outputs.cache-hit != 'true'
+        with:
+          path: *swift-package-paths
+          key: ${{ steps.packages.outputs.cache-primary-key }}
+      - name: Build the package
+        run: make -o host-core -o tui-binary swift-build ARGS=--build-tests
+      - name: Run the classes
+        env:
+          BURIN_SKIP_KEYCHAIN: "1"
+        run: |
+          set -o pipefail
+          make -o host-core -o tui-binary swift-test ARGS='--skip-build --filter BurinAppTests.TranscriptViewSnapshotTests/ --filter BurinAppTests.TranscriptViewDensityTests/ --filter BurinAppTests.TranscriptReminderVisibilityTests/ --filter BurinAppTests.CrossSurfaceAcceptanceAppTests/ --filter BurinAppTests.ConversationStreamingTests/ --filter BurinAppTests.AssistantPaneLayoutTests/ --filter BurinAppTests.AssistantAccessTests/ --filter BurinAppTests.AgentToolCallGroupViewTests/ --filter BurinAppTests.AgentModeComposerSteeringTests/ --filter BurinAppTests.ChatTabPageTests/' 2>&1 | tee "$RUNNER_TEMP/classes.log"
+          mkdir -p "$RUNNER_TEMP/out"; cp "$RUNNER_TEMP/classes.log" "$RUNNER_TEMP/out/result"
+          for c in TranscriptViewSnapshotTests TranscriptViewDensityTests TranscriptReminderVisibilityTests CrossSurfaceAcceptanceAppTests ConversationStreamingTests AssistantPaneLayoutTests AssistantAccessTests AgentToolCallGroupViewTests AgentModeComposerSteeringTests ChatTabPageTests; do
+            echo "$c: $(grep -c "$c .*passed (" "$RUNNER_TEMP/classes.log") passed, $(grep -c "$c .*skipped (" "$RUNNER_TEMP/classes.log") skipped"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: end-classes
+          path: ${{ runner.temp }}/classes.log
+          retention-days: 1
