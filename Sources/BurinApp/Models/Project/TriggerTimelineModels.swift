@@ -23,11 +23,30 @@ enum TriggerTimelineNodeKind: String, Codable, CaseIterable, Equatable, Sendable
     case workerEnqueue = "worker_enqueue"
     case retry
     case dlq
+    case approval
     case unknown
 
     init(from decoder: Decoder) throws {
         let raw = try decoder.singleValueContainer().decode(String.self)
         self = TriggerTimelineNodeKind(rawValue: raw) ?? .unknown
+    }
+
+    var displayName: String {
+        switch self {
+        case .run: return String(localized: "Run")
+        case .trigger: return String(localized: "Trigger")
+        case .predicate, .triggerPredicate: return String(localized: "Predicate")
+        case .stage: return String(localized: "Stage")
+        case .worker: return String(localized: "Worker")
+        case .dispatch: return String(localized: "Dispatch")
+        case .a2aHop: return String(localized: "Remote agent")
+        case .handoff: return String(localized: "Handoff")
+        case .workerEnqueue: return String(localized: "Queued")
+        case .retry: return String(localized: "Retry")
+        case .dlq: return String(localized: "Needs attention")
+        case .approval: return String(localized: "Approval")
+        case .unknown: return String(localized: "Step")
+        }
     }
 }
 
@@ -72,6 +91,13 @@ struct TriggerTimelineNode: Identifiable, Equatable, Codable, Sendable {
         case id, label, kind, status, outcome, traceID, stageID, nodeID, workerID, runID, runPath,
             occurredAtMs, metadata
     }
+
+    var name: String? {
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    var title: String { name ?? kind.displayName }
 
     var isTerminal: Bool {
         kind == .dlq || ["succeeded", "success", "failed", "error", "completed"].contains(status.lowercased())

@@ -3966,3 +3966,6 @@
 "%@ was not opened" = "%1$@ は開かれませんでした";
 "It is in no open project. Open its folder first with File > Open Folder..." = "開いているプロジェクトに含まれていません。先に「ファイル」>「フォルダを開く...」でそのフォルダを開いてください。";
 "Choose another name or folder, or cancel and save that file first." = "別の名前またはフォルダを選ぶか、キャンセルして先にそのファイルを保存してください。";
+"Remote agent" = "リモートエージェント";
+"Queued" = "キューに追加済み";
+"Step" = "ステップ";

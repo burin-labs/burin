@@ -112,6 +112,26 @@ final class TriggerTimelineModelsTests: XCTestCase {
         XCTAssertEqual(snapshot.edges.first?.kind, .unknown)
     }
 
+    func testStepWithoutALabelIsNamedAfterItsKind() throws {
+        let snapshot = try decode("""
+        {
+          "trace_id": "t",
+          "nodes": [
+            { "id": "retry:b:e:1", "label": "", "kind": "retry", "status": "scheduled",
+              "outcome": "retry", "metadata": { "delay_ms": 500 } },
+            { "id": "approval:b:e", "label": "  ", "kind": "approval", "status": "waiting",
+              "outcome": "request_approval", "metadata": {} },
+            { "id": "dispatch:b:e:1", "label": "summarize_issue", "kind": "dispatch",
+              "status": "ok", "outcome": "ok", "metadata": {} }
+          ],
+          "edges": [],
+          "remote_pointers": []
+        }
+        """)
+
+        XCTAssertEqual(snapshot.nodes.map(\.title), ["Retry", "Approval", "summarize_issue"])
+    }
+
     func testHandoffNodeDecodesStructuredMetadata() throws {
         let payload = """
         {
