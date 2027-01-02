@@ -136,23 +136,6 @@
   },
   {
     "default": "off (tracked baseline)",
-    "evidence": "A mock-provider probe drives the real agent turn and checks the served edit contract. Compression changes only descriptions; trial outcomes remain unmeasured.",
-    "expiry": "2026-10-30",
-    "kind": "feature flag",
-    "layer": "runner",
-    "name": "agent.precise_edit_schema_compact",
-    "reachability": "yes",
-    "readers": [
-      {
-        "file": "Sources/BurinCore/Resources/pipelines/lib/host/precise-edit-tools.harn",
-        "reader": "treatment_enabled"
-      }
-    ],
-    "reason": "Measure shorter edit guidance while preserving the established callable contract.",
-    "verdict": "KEEP-with-expiry"
-  },
-  {
-    "default": "off (tracked baseline)",
     "evidence": "STATIC ONLY. Host injects resolved variants; actual call sites occur in the agent-loop import closure. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation.",
     "expiry": "2026-09-20",
     "kind": "feature flag",

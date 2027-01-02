@@ -32,7 +32,6 @@ const FLAGS: dict<string, FlagDefinition> = {
   "agent.peer_coordination": product(),
   "agent.post_edit_verify_loop": product("on"),
   "agent.precise_edit_proof": product(),
-  "agent.precise_edit_schema_compact": product(),
   "agent.precise_edit_tools": product("on"),
   "agent.reflection_write": product(),
   "agent.repair_early_quit_signal": eval(),

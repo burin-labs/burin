@@ -1,16 +1,12 @@
 /**
- * bc#8098 items 1 and 5 — the review receipt is an output contract, not a
- * caller precondition, and the tool that writes it is on the ordinary agent
- * surface.
- *
- * Before this, `emit_review` refused whenever the host had projected no
- * `receipt_path`, and it appeared only on the review-mode surface. Together
- * those made a review-shaped instruction to an ordinary session unable to
- * record anything: the skill can scope a surface DOWN but never add a tool, so
- * the agent could be taught the procedure and then have no way to finish it.
+ * The review receipt is an output contract, not a caller precondition, and
+ * only review mode is served the tools that read a patch and write it.
  */
 import { AGENT_TOOL_NAMES } from "../../pipelines/lib/runtime/agent-tool-vocabulary"
-import { REVIEW_STOP_AFTER_TOOLS } from "../../pipelines/lib/runtime/mode-tool-surface"
+import {
+  REVIEW_STOP_AFTER_TOOLS,
+  REVIEW_TOOL_NAMES,
+} from "../../pipelines/lib/runtime/mode-tool-surface"
 import { review_loop_policy } from "../../pipelines/lib/runtime/review-policy"
 import {
   REVIEW_PRIOR_FINDINGS_SCHEMA,
@@ -62,15 +58,14 @@ pipeline test_receipt_evidence_uses_the_complete_patch_not_the_prompt_cut(harnes
   }
 }
 
-pipeline test_emit_review_is_on_the_ordinary_agent_surface(harness: Harness) {
-  assert(
-    AGENT_TOOL_NAMES.contains("emit_review"),
-    "a review-shaped request in a read-write session must reach the same receipt "
-      + "tool as `--mode review`, and a skill cannot add a tool the mode withholds",
-  )
+pipeline test_review_tools_are_served_only_in_review_mode(harness: Harness) {
+  for name in ["emit_review", "read_review_diff"] {
+    assert(REVIEW_TOOL_NAMES.contains(name), "review mode must serve ${name}")
+    assert(!AGENT_TOOL_NAMES.contains(name), "an ordinary session must not pay for ${name}")
+  }
 }
 
-pipeline test_emit_review_does_not_end_an_ordinary_turn(harness: Harness) {
+pipeline test_only_the_receipt_ends_a_review(harness: Harness) {
   assert(
     REVIEW_STOP_AFTER_TOOLS.contains("emit_review"),
     "review mode still terminates on the receipt, which is that mode's deliverable",
@@ -82,10 +77,7 @@ pipeline test_emit_review_does_not_end_an_ordinary_turn(harness: Harness) {
 }
 
 pipeline test_a_run_with_no_projected_path_still_has_a_destination(harness: Harness) {
-  // No host projected a `review` block into this run, which is exactly the
-  // shape of an ordinary session that decided to review something. Before the
-  // default, `receipt_path` read empty here and `emit_review` answered "no
-  // review receipt path was configured for this run".
+  // No host projected a `review` block into this run.
   const context = unwrap(review_context(harness))
   assert(
     context.receipt_path != "",
