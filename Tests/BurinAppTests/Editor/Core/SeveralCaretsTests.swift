@@ -53,6 +53,7 @@ final class SeveralCaretsTests: XCTestCase {
         let start = "one\ntwo\nsix\n"
         for places in [[3], [3, 7, 11]] {
             try open(start, file: "a.swift")
+            document.undoManager.removeAllActions()
             textView.setBurinSelectedRanges(places.map { NSRange(location: $0, length: 0) })
             func text(_ added: String, oneLetterBack: String) -> String {
                 places.reversed().reduce(into: start) { text, place in
