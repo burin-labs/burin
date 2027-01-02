@@ -188,6 +188,28 @@ final class PlanModeTests: XCTestCase {
         XCTAssertEqual(manager.entries.last?.toolResult, "Redis")
     }
 
+    func testASkippedOrStoppedQuestionHasNoAnswer() async throws {
+        for stop in [false, true] {
+            let manager = ConversationManager()
+            let pendingAnswer = Task { @MainActor in
+                await manager.requestPlannerQuestion(AgentQuestionRequest(question: "Delete the folder?", type: "approval"))
+            }
+            await Task.yield()
+            let question = try XCTUnwrap(manager.pendingPlannerQuestion)
+
+            if stop {
+                manager.cancelCurrentOperation()
+            } else {
+                manager.submitPlannerAnswer(entryID: question.id, answer: nil)
+                XCTAssertEqual(manager.entries.last?.toolResult, "Skipped")
+            }
+
+            let answer = await pendingAnswer.value
+            XCTAssertNil(answer, "stop: \(stop)")
+            XCTAssertNil(manager.pendingPlannerQuestion)
+        }
+    }
+
     /// A question that says which options mean yes takes those options only:
     /// its card offers no other way to answer, and other text does not count.
     func testAQuestionThatNamesItsYesTakesOnlyItsOptions() async throws {
@@ -209,7 +231,12 @@ final class PlanModeTests: XCTestCase {
             AccessibilityProbe.enable()
             card.layoutSubtreeIfNeeded()
             XCTAssertFalse(AccessibilityProbe.elements("Not now", in: card).isEmpty)
-            XCTAssertEqual(AccessibilityProbe.elements("Skip / use default", in: card).isEmpty, !yes.isEmpty)
+            XCTAssertEqual(AccessibilityProbe.elements("Skip", in: card).isEmpty, !yes.isEmpty)
+
+            if !yes.isEmpty {
+                manager.submitPlannerAnswer(entryID: entry.id, answer: nil)
+                XCTAssertNotNil(manager.pendingPlannerQuestion)
+            }
 
             manager.submitPlannerAnswer(entryID: entry.id, answer: "yes please")
             XCTAssertEqual(manager.pendingPlannerQuestion == nil, yes.isEmpty)

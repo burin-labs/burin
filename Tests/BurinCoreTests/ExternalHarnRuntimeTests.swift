@@ -64,6 +64,22 @@ final class ExternalHarnRuntimeTests: XCTestCase {
         XCTAssertEqual(env["BURIN_HARN_RUNTIME_MODE"], "external_serve")
     }
 
+    /// A run takes the project's choice as it is now. A server lives longer than that.
+    func testPreparedAnswersTurnOffModelCallsForARunButNotForAServer() throws {
+        let root = makeTempRuntimeRoot()
+        let settings = root.appendingPathComponent(TestbenchRunSettings.file)
+        try FileManager.default.createDirectory(at: settings.deletingLastPathComponent(), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let key = HarnVMBridge.modelCallsDisabledKey
+        XCTAssertNil(HarnVMBridge.runtimeEnvironment(projectRoot: root.path)[key])
+
+        try #"{"mode":"mock","mockFixturePath":""}"#.write(to: settings, atomically: true, encoding: .utf8)
+        XCTAssertEqual(HarnVMBridge.runtimeEnvironment(projectRoot: root.path)[key], "1")
+        XCTAssertNil(ExternalHarnRuntime.harnLaunchEnvironment(for: makePlan(workspace: root.path))[key])
+        let chosen = makePlan(workspace: root.path, extraEnvironment: [key: "1"])
+        XCTAssertEqual(ExternalHarnRuntime.harnLaunchEnvironment(for: chosen)[key], "1")
+    }
+
     func testLaunchEnvironmentPreservesExplicitStateDirButOwnsProjectRoot() {
         let env = ExternalHarnRuntime.harnLaunchEnvironment(
             for: makePlan(

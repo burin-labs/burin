@@ -1,5 +1,4 @@
 import { with_capability_fixtures, with_temp_dir } from "std/testing"
-import { host_get_preread_files } from "../../pipelines/lib/host/context"
 import {
   EnrichmentDirectoryTarget,
   EnrichmentManifestTarget,
@@ -19,20 +18,14 @@ import {
 } from "../../pipelines/lib/host/workspace"
 
 /**
- * The only generic maps in this host-facts wave are path-keyed session caches
- * and enrichment's user-defined script map. This runs their actual producers
- * and proves that closed records surround every fixed-shape result.
+ * The only generic map in this host-facts wave is enrichment's user-defined
+ * script map. This runs its actual producer and proves that closed records
+ * surround every fixed-shape result.
  */
 pipeline test_host_fact_result_contracts_are_live_at_their_owners(harness: Harness) {
   with_capability_fixtures(
     harness.testing,
     [
-      {
-        capability: "session",
-        method: "preread_get",
-        unregistered_ok: true,
-        result: {"src/main.py": {content: "cached"}},
-      },
       {
         capability: "session",
         method: "changed_paths",
@@ -57,12 +50,6 @@ pipeline test_host_fact_result_contracts_are_live_at_their_owners(harness: Harne
       if persisted_scan {
         assert(type_of(persisted_scan.files) == "list", "persisted file facts are typed at load")
       }
-      const preread = host_get_preread_files()
-      assert_eq(
-        preread["src/main.py"]?.content,
-        "cached",
-        "preread stays an opaque path-keyed cache map",
-      )
       const changed: list<string> = host_changed_paths()
       assert(changed.contains("src/main.py"), "changed paths normalize to typed path strings")
       const validation: WorkspaceStructuredValidationResult = host_workspace_validate_structured(

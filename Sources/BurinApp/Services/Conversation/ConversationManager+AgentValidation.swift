@@ -110,8 +110,8 @@ extension ConversationManager {
         guard let convId = savedChatID,
               let firstUserMsg = entries.first(where: { $0.kind == .userMessage })?.text else { return }
         let settings = SessionTitleSettings.load()
-        // The chat stays without a name, so a later live turn can still name it.
-        guard settings.mode != .off, HarnPipelineInvocation.mayStartBesideTurn(in: projectRoot) else { return }
+        // With prepared answers the chat stays without a name, so a later live turn can still name it.
+        guard settings.mode != .off, TestbenchRunSettings.saved(in: projectRoot).mode == .live else { return }
         guard !titledConversationIDs.contains(convId) else { return }
         if let current = chatHistory.conversation(id: convId)?.title,
            !SessionTitleNaming.isPlaceholder(current) {

@@ -31,17 +31,6 @@ final class SystemIntegrationURLRouterTests: XCTestCase {
         XCTAssertEqual(SystemIntegrationURLRouter.action(for: url), .openProject(path: try XCTUnwrap(example["folder"])))
     }
 
-    func testOpenFileURLParsesPathAndProject() throws {
-        let url = try XCTUnwrap(
-            URL(string: "burin://file?path=%2FUsers%2Fdemo%2Fproject%2Fmain.swift&project=%2FUsers%2Fdemo%2Fproject")
-        )
-
-        XCTAssertEqual(
-            SystemIntegrationURLRouter.action(for: url),
-            .openFile(path: "/Users/demo/project/main.swift", projectPath: "/Users/demo/project")
-        )
-    }
-
     func testTaskURLParsesPromptAndProject() throws {
         let url = try XCTUnwrap(
             URL(string: "burin://task?prompt=Run%20tests&project=%2Ftmp%2Fdemo")

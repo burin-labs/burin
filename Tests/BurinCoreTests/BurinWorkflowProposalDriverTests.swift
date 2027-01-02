@@ -274,6 +274,7 @@ final class BurinWorkflowProposalDriverTests: XCTestCase {
         let proposalsRoot = root.appendingPathComponent(".burin/workflows/proposals", isDirectory: true)
         let proposalDir = proposalsRoot.appendingPathComponent("pr-monitor-verifier-001", isDirectory: true)
         try FileManager.default.createDirectory(at: proposalDir, withIntermediateDirectories: true)
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: root.path)
 
         let bundleFile = proposalDir.appendingPathComponent("pr-monitor.bundle.json")
         try Data("{\"id\":\"pr-monitor\"}".utf8).write(to: bundleFile)

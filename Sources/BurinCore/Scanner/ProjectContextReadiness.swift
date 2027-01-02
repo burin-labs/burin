@@ -459,11 +459,8 @@ public struct ProjectContextReadiness: Codable, Equatable, Sendable {
         )
     }
 
-    /// ACP payload returned by every host surface that exposes intake
-    /// state (workspace daemon `project.intake_status` RPC, Harn host
-    /// capability `handleProjectIntakeStatus`). Centralising the encoding
-    /// here guarantees IDE, TUI, and headless callers read the same
-    /// fields and ordering — the parity contract issue #800 asks for.
+    /// ACP payload of the `project.intake_status` host capability
+    /// (`handleProjectIntakeStatus`).
     public func intakeStatusACP(traceArtifactLimit: Int = 20) -> ACPValue {
         .object([
             "has_scan_result": .bool(intake.hasScanResult),

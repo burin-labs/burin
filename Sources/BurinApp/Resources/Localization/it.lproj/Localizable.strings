@@ -44,8 +44,9 @@
 "See what agents were allowed to do in this project." = "Scopri cosa hanno potuto fare gli agenti in questo progetto.";
 "Show in sidebar" = "Mostra nella barra laterale";
 "Show which files a rewind restores and ask first, or rewind straight away. A rewind that would keep a file or cannot undo something still asks." = "Mostra quali file ripristina il riavvolgimento e chiede prima, oppure riavvolge subito. Se il riavvolgimento manterrebbe un file o non può annullare qualcosa, chiede comunque.";
+"GitHub access used your gh login" = "L’accesso a GitHub ha usato il tuo accesso a gh";
 "Use your GitHub login for gh commands" = "Usa il tuo accesso a GitHub per i comandi gh";
-"Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats." = "I comandi gh di sola lettura, come elencare le issue, possono vedere i tuoi repository privati. Solo nelle cartelle attendibili. Se lo attivi, vale dal tuo prossimo messaggio. Se lo disattivi, termina subito, anche nelle chat aperte.";
+"Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats. With the sandbox off, gh uses its own login whatever you choose here." = "I comandi gh di sola lettura, come elencare le issue, possono vedere i tuoi repository privati. Solo nelle cartelle attendibili. Se lo attivi, vale dal tuo prossimo messaggio. Se lo disattivi, termina subito, anche nelle chat aperte. Con la sandbox disattivata, gh usa il proprio accesso, qualunque cosa tu scelga qui.";
 "When you rewind to a message" = "Quando riavvolgi fino a un messaggio";
 "\"Hello, \\(name)!\"" = "\"Ciao, \\(name)!\"";
 "#%lld" = "#%1$lld";
@@ -2007,6 +2008,7 @@
 "Not reported" = "Non segnalato";
 "Not selected" = "Non selezionato";
 "Not selected for restore" = "Non selezionato per il ripristino";
+"Not sent" = "Non inviato";
 "Not set" = "Non impostato";
 "Notebook cell" = "Cella del notebook";
 "Notes" = "Note";
@@ -2962,7 +2964,6 @@
 "Skill trust registry" = "Registro di attendibilità delle competenze";
 "Skills" = "Competenze";
 "Skip" = "Salta";
-"Skip / use default" = "Salta / usa predefinito";
 "Skip secret sync" = "Salta la sincronizzazione dei segreti";
 "Skip setup" = "Salta configurazione";
 "Skip the next match" = "Salta la corrispondenza successiva";
@@ -3208,6 +3209,7 @@
 "Third-party extension — review its requested permissions before enabling." = "Estensione di terze parti — esamina i permessi richiesti prima di abilitarla.";
 "This call's prompts have staged edits. The recording itself is unchanged." = "I prompt di questa chiamata hanno modifiche in staging. La registrazione stessa non è cambiata.";
 "This candidate was mined from repeated Code Mode composition runs." = "Questo candidato è stato estratto da ripetute esecuzioni di composizione in Code Mode.";
+"This chat was deleted in another window or app, so your message wasn't sent. Retry sends it in a new chat." = "Questa chat è stata eliminata in un’altra finestra o app, quindi il messaggio non è stato inviato. «Riprova» lo invia in una nuova chat.";
 "This clears all messages in the current conversation. This can't be undone." = "Questo cancella tutti i messaggi nella conversazione corrente. Non può essere annullato.";
 "This clears the whole transcript and any open artifacts. This can't be undone." = "Questo cancella l'intera trascrizione e tutti gli artefatti aperti. Non può essere annullato.";
 "This combination is unavailable" = "Questa combinazione non è disponibile";
@@ -4006,6 +4008,8 @@
 "The reply being written now will stop." = "La risposta in corso di scrittura verrà interrotta.";
 "Stop Reply" = "Interrompi risposta";
 "%@ is open with unsaved changes" = "%1$@ è aperto con modifiche non salvate";
+"%@ was not opened" = "%1$@ non è stato aperto";
+"It is in no open project. Open its folder first with File > Open Folder..." = "Non si trova in nessun progetto aperto. Apri prima la sua cartella con File > Apri cartella...";
 "Choose another name or folder, or cancel and save that file first." = "Scegli un altro nome o un’altra cartella, oppure annulla e salva prima quel file.";
 "%@ has changed since. It was left alone." = "%1$@ è cambiato nel frattempo. È stato lasciato così com'è.";
 "%@ is not text. It was left alone." = "%1$@ non è un file di testo. È stato lasciato così com'è.";

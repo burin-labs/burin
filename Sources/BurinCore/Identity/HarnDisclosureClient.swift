@@ -86,7 +86,8 @@ public enum HarnDisclosureClient {
             "identities": chain.identitiesObject,
             "author_mode": mode.rawValue,
             "message": message,
-            "project_root": projectRoot
+            // The folder's own disclosure settings count once it is trusted.
+            "project_root": WorkspaceTrustStore.shared.allowsProjectPrograms(in: projectRoot) ? projectRoot : ""
         ]
         let vmConfig = HarnVMConfig(
             timeoutSeconds: timeout,
