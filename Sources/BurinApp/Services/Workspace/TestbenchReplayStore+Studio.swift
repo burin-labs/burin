@@ -3,7 +3,7 @@
 //  burin
 //
 //  The run timeline's actions: staged prompt edits, Keep and Discard, and
-//  the overflow menu's reveal, copy, export and print.
+//  the overflow menu's reveal, copy and export.
 //
 
 import AppKit
@@ -152,11 +152,6 @@ extension TestbenchReplayStore {
         }
     }
 
-    func copySelectedRequestJSON() {
-        guard let call = selectedCall else { return }
-        copy(RunTimelineExport.requestJSON(call), status: "Copied model call \(call.summary.index)'s request.")
-    }
-
     func copyRequestID(_ call: RunModelCallSummary) {
         copy(call.requestID, status: nil)
     }
@@ -173,20 +168,6 @@ extension TestbenchReplayStore {
         } catch {
             sourceStatus = "Couldn't export: \(error.localizedDescription)"
         }
-    }
-
-    /// Print, or Save as PDF from the print panel, the run as text.
-    func printRun() {
-        guard let timeline else { return }
-        let info = NSPrintInfo.shared
-        let view = NSTextView(frame: NSRect(x: 0, y: 0, width: info.paperSize.width - 72, height: 100))
-        view.string = RunTimelineExport.markdown(runName: runName, timeline: timeline)
-        view.font = NSFont.monospacedSystemFont(ofSize: 9, weight: .regular)
-        view.sizeToFit()
-        let operation = NSPrintOperation(view: view, printInfo: info)
-        operation.jobTitle = "Run \(runName)"
-        guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { return }
-        operation.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
     }
 
     private func copy(_ text: String, status: String?) {

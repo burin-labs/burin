@@ -1,6 +1,6 @@
 use serde_json::Value;
 
-use crate::completion_verdict::completion_from_receipt;
+use crate::completion_verdict::{completion_from_receipt, Completion};
 
 use burin_tui_session_core::{terminal_decides_turn, TerminalStop};
 
@@ -63,8 +63,11 @@ pub(crate) fn turn_completed_naturally(
     terminal.is_some() && !terminal_decides(terminal, sealed_after_response, has_final_response)
 }
 
-/// The product's rejection of completion, shared by the turn, envelope and exit verdict.
-/// Only the gate's reported stop decision can reject a naturally ended turn.
+/// The run ended by itself over a check that is still red.
+pub(crate) const CHECK_FAILED: &str = "check_failed";
+
+/// Why a run that ended by itself is not done, shared by the turn, envelope and exit verdict.
+/// A stop the gate accepted over a red check stands, but a script must not read it as a success.
 pub(crate) fn completion_veto_reason(receipt: Option<&Value>) -> Option<&'static str> {
     let receipt = receipt?;
     let Some(verdict) = completion_from_receipt(receipt) else {
@@ -73,7 +76,10 @@ pub(crate) fn completion_veto_reason(receipt: Option<&Value>) -> Option<&'static
     if !verdict.stop_decision_reported {
         return Some("completion_decision_unreported");
     }
-    verdict.rejected.then_some("product_completion_gate_failed")
+    if verdict.rejected {
+        return Some("product_completion_gate_failed");
+    }
+    (verdict.completion == Completion::Incomplete).then_some(CHECK_FAILED)
 }
 
 pub(crate) fn envelope_completed(turn_completed: bool, receipt: Option<&Value>) -> bool {
@@ -504,9 +510,10 @@ mod tests {
             );
             if case["stop_reported"].as_bool() == Some(true) {
                 let rejected = case["rejected"].as_bool().expect("reported refusal");
+                let red = case["completion"].as_str() == Some("incomplete");
                 assert_eq!(
                     envelope_completed(true, Some(receipt)),
-                    !rejected,
+                    !rejected && !red,
                     "{}",
                     case["name"]
                 );

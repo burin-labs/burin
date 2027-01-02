@@ -7,6 +7,8 @@ public enum HarnVMError: LocalizedError {
     case rpcError(code: Int32, message: String, data: ACPValue?)
     case encodingFailed
     case cancelled
+    /// The project lost its trust while the run was going on. Burin ended it, so it did not fail.
+    case trustTakenAway
     case hostCapabilityUnavailable(String)
     /// The bundled Harn runtime was never installed into this build. Distinct
     /// from `runtimePackagePreparationFailed` so hosts can present the setup
@@ -34,6 +36,8 @@ public enum HarnVMError: LocalizedError {
             return "Failed to encode JSON-RPC message"
         case .cancelled:
             return "Harn VM bridge cancelled"
+        case .trustTakenAway:
+            return "Stopped because the folder is no longer trusted."
         case .hostCapabilityUnavailable(let name):
             return "Required host capability is unavailable: \(name)"
         case .bundledRuntimeMissing:

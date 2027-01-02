@@ -60,8 +60,9 @@ pub struct StudioRunFile {
 
 /// The headless agent flags that reach the run's pipeline input. A branch that
 /// changed one would diverge at its first model call, so it inherits them.
+///
+/// An unknown field is skipped: a recording may name a flag that is gone since.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub struct RunFlags {
     pub verify_command: Option<String>,
     #[serde(default)]
@@ -76,9 +77,6 @@ pub struct RunFlags {
     pub no_web: bool,
     pub thinking: bool,
     pub effort: Option<String>,
-    pub smart_model: Option<String>,
-    pub smart_provider: Option<String>,
-    pub smart_tool_format: Option<String>,
 }
 
 impl StudioRunFile {

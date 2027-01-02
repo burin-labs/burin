@@ -9,11 +9,12 @@ import os
 
 struct RunConfigurationObserverModifier: ViewModifier {
     @Binding var isEditorPresented: Bool
+    let hasProject: Bool
     let runSelectedConfiguration: () -> Void
 
     func body(content: Content) -> some View {
         content
-            .onWindowCommand(.runSelectedConfiguration) { _ in
+            .onWindowCommand(.runSelectedConfiguration, when: hasProject) { _ in
                 runSelectedConfiguration()
             }
             .onWindowCommand(.editRunConfigurations) { _ in

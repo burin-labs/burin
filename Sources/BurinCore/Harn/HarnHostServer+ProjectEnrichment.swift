@@ -71,8 +71,10 @@ extension HarnHostServer {
         let pipelineName = args.first?.stringValue ?? ""
         guard !pipelineName.isEmpty else { return .null }
 
+        let trustedProject = WorkspaceTrustStore.shared.trustedProject(containing: environment.projectRoot)
         guard let pipelinePath = HarnVMBridge.resolvePipeline(
-            named: pipelineName, projectRoot: environment.projectRoot
+            named: pipelineName, projectRoot: environment.projectRoot,
+            workspaceTrust: trustedProject == nil ? .untrusted : nil
         ) else {
             writeToStandardError("[builtin_call] run_pipeline: '\(pipelineName)' not found\n")
             return .null
@@ -86,7 +88,8 @@ extension HarnHostServer {
         let remainingBudget = max(5, Int(context.maxDurationSeconds - elapsed - 2))
         let vmConfig = HarnVMConfig(
             timeoutSeconds: TimeInterval(remainingBudget),
-            extraEnvironment: extraEnv
+            extraEnvironment: extraEnv,
+            folderIsTrusted: trustedProject == nil ? false : nil
         )
         guard let binaryPath = HarnVMBridge.findHarnBinary(config: vmConfig) else {
             writeToStandardError("[builtin_call] run_pipeline: harn binary not found\n")
@@ -100,6 +103,7 @@ extension HarnHostServer {
         )
         let turn = HarnAgentTurn(binaryPath: binaryPath, config: vmConfig)
         let vmBridge = turn.bridge
+        vmBridge.turnAdmission.belongs(to: HostRequest.isWanted)
         let resultSettlement = HarnAgentTurn.ResultSettlement()
         let childContext = AgentContext(
             projectRoot: context.projectRoot,
@@ -136,7 +140,7 @@ extension HarnHostServer {
                 task: context.task,
                 projectRoot: environment.projectRoot,
                 resultSettlement: resultSettlement
-            ))
+            ), whileTrusted: trustedProject)
             let completed = receipt.hostResult != nil
             if !receipt.completedNaturally && !completed {
                 let stderr = vmBridge.stderrOutput

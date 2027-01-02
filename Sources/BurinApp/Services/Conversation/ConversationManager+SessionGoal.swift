@@ -167,7 +167,16 @@ extension ConversationManager {
         guard !projectRoot.isEmpty else {
             return SessionGoalPipelineOutcome(text: "No active project or session.", goal: nil, goalStateResolved: true)
         }
+        // Most chats have no goal. The store says so without starting Harn.
+        if args == ["show"], await !Self.hasGoal(projectRoot: projectRoot, sessionID: sessionID) {
+            return SessionGoalPipelineOutcome(text: "", goal: nil, goalStateResolved: true)
+        }
         return SessionGoalPipelineOutcome.parse(await sessionGoalRun(projectRoot, args, sessionID))
+    }
+
+    /// A store that can't be read is left to Harn.
+    private nonisolated static func hasGoal(projectRoot: String, sessionID: String) async -> Bool {
+        (try? HarnCanonicalSessionStore(projectRoot: URL(fileURLWithPath: projectRoot)).hasGoal(sessionID: sessionID)) ?? true
     }
 
     static func runSessionGoal(projectRoot: String, args: [String], sessionID: String) async -> String? {

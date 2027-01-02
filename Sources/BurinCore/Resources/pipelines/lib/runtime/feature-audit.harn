@@ -1,22 +1,14 @@
 import {
   FEATURE_AUDIT_TRAIL_FLAG_KEY,
-  escalation_target_configured,
   resolved_overlay_flag_map,
-  stop_policy_resolved_variant,
   treatment_enabled,
-  treatment_variant,
 } from "../host/feature-flags"
 // lib/runtime/feature-audit.harn — the RUN FEATURE AUDIT TRAIL (RFAT).
 //
 // Records which feature flags resolved for a run and where each value came from,
-// so a later reader can tell "off" from "never asked for". It covers two things
-// that `resolved_overlay_flag_map` (lib/host/feature-flags.harn) leaves out:
-//
-//   1. Flags with a conditional default. `agent.stop_policy` depends on
-//      `escalation_target_configured()`, and a run that never pins it still gets a
-//      value. Those flags are resolved here explicitly.
-//   2. What the run expected. A caller may declare the features it expects, and the
-//      record carries that manifest.
+// so a later reader can tell "off" from "never asked for". It adds what the run
+// expected: a caller may declare the features it expects, and the record carries
+// that manifest.
 //
 // Deterministic, no model call. With `agent.feature_audit_trail` off (the
 // default), nothing is recorded.
@@ -38,37 +30,16 @@ pub fn feature_audit_schema() -> string {
   return "burin.feature_audit.v1"
 }
 
-/**
- * The provenance vocabulary a resolved flag's value carries — WHERE it came from.
- * A small, stable set so a downstream reader can filter on it. `conditional_default`
- * is the high-signal origin: a flag that resolved ON/active NOT because anyone
- * pinned it, but because a run-shape condition (an armed escalation target) flipped
- * its default. That origin is exactly what the ladder bug hid behind. Module-local
- * `let`s (used only within this file); not exported.
- */
+/** Where a resolved flag's value came from. Every audited flag is a pinned overlay key. */
 const SOURCE_OVERLAY: string = "overlay"
-
-const SOURCE_DEFAULT: string = "default"
-
-const SOURCE_CONDITIONAL_DEFAULT: string = "conditional_default"
 
 /**
  * Build one flag-evaluation record per AUDITED flag for this run. Each record is
  * `{flag, resolved_value, source, reached_agent_path, first_eval_turn}`.
  *
- * Two producers, unioned so the CONDITIONAL-default flags the plain overlay witness
- * misses are always present:
- *
- *   - EVERY key in the per-run frozen overlay, resolved through the same
- *     `resolved_overlay_flag_map` path every gate reads (source=overlay). This is
- *     the witness of what the run PINNED.
- *
- *   - The escalation-SHAPE flags whose default is CONDITIONAL on
- *     `escalation_target_configured()` (`agent.stop_policy`) are resolved here whether or not the
- *     overlay carried them, tagged `conditional_default` when they took the armed
- *     default rather than an explicit pin. THIS is the record the ladder bug never
- *     had: it makes "the ladder is armed by side-effect" and "the ladder is off
- *     because nobody armed the target" two DIFFERENT, visible facts.
+ * It covers every key in the per-run frozen overlay, resolved through the same
+ * `resolved_overlay_flag_map` path every gate reads. This is the witness of what
+ * the run pinned.
  *
  * `reached_agent_path` is `true` for every record because this function is invoked
  * from the live agent-loop entry (mode/auto.harn::run_auto_mode) — the same seam the
@@ -82,8 +53,6 @@ const SOURCE_CONDITIONAL_DEFAULT: string = "conditional_default"
  */
 pub fn feature_flag_eval_records(harness: Harness, first_eval_turn: int = 0) -> list<dict> {
   let records = []
-  let seen = {}
-  // Producer 1: the pinned overlay, resolved the canonical way.
   const overlay_map = resolved_overlay_flag_map(harness)
   for key in keys(overlay_map) {
     const flag = to_string(key)
@@ -97,59 +66,8 @@ pub fn feature_flag_eval_records(harness: Harness, first_eval_turn: int = 0) -> 
           first_eval_turn: first_eval_turn,
         },
       ]
-    seen = seen + {[flag]: true}
-  }
-  // Producer 2: the conditional-default escalation-shape flags. Resolve them
-  // explicitly and tag the origin, but never DOUBLE-record one already produced by
-  // the overlay (an explicit pin wins and is already `source=overlay`).
-  for record in _conditional_default_records(harness, first_eval_turn) {
-    if seen[record.flag] == nil {
-      records = records + [record]
-      seen = seen + {[record.flag]: true}
-    }
   }
   return records
-}
-
-/**
- * The conditional-default escalation-shape records — the flags whose default is a
- * SIDE-EFFECT of `escalation_target_configured()` rather than an explicit pin.
- * These are the records `resolved_overlay_flag_map` structurally cannot produce
- * (it only sees overlay keys), and they are the whole reason the ladder bug was
- * invisible. `source` is `conditional_default` when the value came from the armed
- * default, `default` when the target is un-armed and the flag took its solo floor.
- */
-fn _conditional_default_records(harness: Harness, first_eval_turn: int) -> list<dict> {
-  const armed = escalation_target_configured(harness.env)
-  const stop_explicit = treatment_variant(
-    pick(harness, ["env", "runtime"]),
-    "agent.stop_policy",
-    "",
-  )
-    .trim()
-  const stop_source = if stop_explicit != "" {
-    SOURCE_OVERLAY
-  } else if armed {
-    SOURCE_CONDITIONAL_DEFAULT
-  } else {
-    SOURCE_DEFAULT
-  }
-  return [
-    {
-      flag: "agent.stop_policy",
-      resolved_value: stop_policy_resolved_variant(harness),
-      source: stop_source,
-      reached_agent_path: true,
-      first_eval_turn: first_eval_turn,
-    },
-    {
-      flag: "escalation_target_configured",
-      resolved_value: armed ? "on" : "off",
-      source: SOURCE_CONDITIONAL_DEFAULT,
-      reached_agent_path: true,
-      first_eval_turn: first_eval_turn,
-    },
-  ]
 }
 
 /**
@@ -177,7 +95,7 @@ pub fn feature_audit_source(
  * Normalize a caller-supplied expected-active manifest into `{feature: bool}`. The
  * caller (a meter/eval preset) declares the features a run EXPECTS active, e.g.
  *
- *     { escalation_ladder: "armed" }
+ *     { baseline_verify: "on" }
  *
  * A value of `armed`/`on`/`true`/`enabled`/bool-true means "expect active"; anything
  * else means "not expected" (recorded, but never warned about). An EMPTY manifest is

@@ -342,15 +342,17 @@ pub mod exit {
     pub const CODES: &[ExitCode] = &[
         ExitCode {
             code: OK,
-            meaning:
-                "The command succeeded; for `agent`, it ended normally and its checks did not \
-                      refuse the work. This does not say the goal was met. The JSON `goal_outcome` \
-                      stays `unknown` unless a run declares requirements, which no Burin mode does. \
+            meaning: "The command succeeded; for `agent`, it ended normally and its checks did not refuse the work. \
+                      A run that a limit stopped also exits `0` if its checks had already passed. \
+                      A run that changed no files and only reports a failing check also exits `0`. \
+                      Exit `0` does not say the goal was met. \
+                      The JSON `goal_outcome` stays `unknown` unless a run declares requirements, which no Burin mode does. \
                       Read `completed`, and the check results in `completion_receipt`.",
         },
         ExitCode {
             code: ERROR,
             meaning: "The command failed, or the agent stopped before completing the task. \
+                      A run that changed files exits `1` while a check still fails. \
                       Read the JSON `terminal` record to tell a policy stop from a failure.",
         },
         ExitCode {

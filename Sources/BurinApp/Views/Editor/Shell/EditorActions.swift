@@ -28,22 +28,30 @@ extension EditorView {
             }
         }
         if let path = selectedFilePath, openDocuments[path] != nil {
-            Task { await saveDocument(at: path) }
+            saveDocument(at: path)
         }
     }
 
-    func saveDocument(at path: String, closeAfterSave: Bool = false) async {
+    func saveDocument(at path: String, closeAfterSave: Bool = false) {
         guard let doc = openDocuments[path] else { return }
-        if doc.isUntitledDraft {
-            requestFirstSaveName(for: path, closeAfterSave: closeAfterSave)
-            return
+        // Not in the task: nothing else on the main actor could run while the save panel is open.
+        guard !doc.isUntitledDraft || saveUntitled(doc) else { cancelTabClosures(); return }
+        let path = doc.filePath
+        Task {
+            await saveWithFormatting(doc: doc, path: path)
+            if closeAfterSave {
+                guard !doc.hasUnsavedChanges else { cancelTabClosures(); return }
+                removeClosedTab(path: path)
+                continueClosingTabs()
+            }
         }
-        await saveWithFormatting(doc: doc, path: path)
-        if closeAfterSave {
-            guard !doc.hasUnsavedChanges else { cancelTabClosures(); return }
-            removeClosedTab(path: path)
-            continueClosingTabs()
-        }
+    }
+
+    private func saveUntitled(_ draft: DocumentModel) -> Bool {
+        guard LeaveProjectQuestion.saveUntitled(draft) else { return false }
+        fileSystem.refreshDirectory(path: (draft.filePath as NSString).deletingLastPathComponent)
+        fileSystem.revealFile(path: draft.filePath)
+        return true
     }
 
     func saveWithFormatting(doc: DocumentModel, path: String) async {
@@ -290,76 +298,15 @@ extension EditorView {
 
     // MARK: - Save All
 
+    /// Asks for new files in the order of their tabs, until one is cancelled.
+    /// The other files are saved either way.
     func saveAllOpenFiles() {
-        let draftPaths = openDocuments.all.compactMap { path, doc in
-            doc.hasUnsavedChanges && doc.isUntitledDraft ? path : nil
+        let unsaved = openDocuments.all.values.filter(\.hasUnsavedChanges)
+        let drafts = openTabPaths.compactMap { openDocuments[$0] }.filter { $0.isUntitledDraft && $0.hasUnsavedChanges }
+        let named = unsaved.filter { !$0.isUntitledDraft } + drafts.prefix { saveUntitled($0) }
+        for doc in named {
+            Task { await saveWithFormatting(doc: doc, path: doc.filePath) }
         }
-        if let firstDraftPath = draftPaths.first {
-            requestFirstSaveName(for: firstDraftPath, closeAfterSave: false)
-            if draftPaths.count > 1 {
-                NotificationManager.shared.addNotification(
-                    .info("Name untitled drafts before Save All can finish")
-                )
-            }
-        }
-        for (path, doc) in openDocuments.all where doc.hasUnsavedChanges && !doc.isUntitledDraft {
-            Task { await saveWithFormatting(doc: doc, path: path) }
-        }
-    }
-
-    func requestFirstSaveName(for draftPath: String, closeAfterSave: Bool) {
-        firstSaveDraftPath = draftPath
-        firstSaveFileName = URL(fileURLWithPath: draftPath).lastPathComponent
-        firstSaveShouldCloseAfter = closeAfterSave
-        showFirstSavePrompt = true
-    }
-
-    func completeFirstSavePrompt() async {
-        guard let draftPath = firstSaveDraftPath,
-              let doc = openDocuments[draftPath] else {
-            showFirstSavePrompt = false
-            firstSaveDraftPath = nil
-            firstSaveShouldCloseAfter = false
-            return
-        }
-
-        let targetPath = UntitledFilePlanner.resolvedFirstSavePath(
-            draftPath: draftPath,
-            proposedFileName: firstSaveFileName
-        )
-        if targetPath != draftPath && FileManager.default.fileExists(atPath: targetPath) {
-            NotificationManager.shared.addNotification(
-                .error("Save failed", detail: "\(URL(fileURLWithPath: targetPath).lastPathComponent) already exists.")
-            )
-            return
-        }
-
-        let shouldCloseAfterSave = firstSaveShouldCloseAfter
-        remapDraftDocument(from: draftPath, to: targetPath)
-        showFirstSavePrompt = false
-        firstSaveDraftPath = nil
-        firstSaveShouldCloseAfter = false
-
-        await saveWithFormatting(doc: doc, path: targetPath)
-
-        let directory = (targetPath as NSString).deletingLastPathComponent
-        fileSystem.refreshDirectory(path: directory)
-        fileSystem.revealFile(path: targetPath)
-
-        if shouldCloseAfterSave {
-            guard !doc.hasUnsavedChanges else { cancelTabClosures(); return }
-            removeClosedTab(path: targetPath)
-            continueClosingTabs()
-        }
-    }
-
-    private func remapDraftDocument(from oldPath: String, to newPath: String) {
-        guard let doc = openDocuments[oldPath] else { return }
-        doc.prepareForFirstSave(at: newPath)
-        OpenDocuments.rename(oldPath, to: newPath)
-        editorActionsLogger.info(
-            "Promoted untitled draft from \(oldPath, privacy: .private(mask: .hash)) to \(newPath, privacy: .private(mask: .hash))"
-        )
     }
 
     /// A draft got its name, here or in the question asked before closing.

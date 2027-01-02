@@ -51,7 +51,6 @@ pub fn record_turn_evidence(
     declared_command: command,
     project_command: "",
     host_run_verification: true,
-    max_change_credit: 0,
   }
   const saved = saved_observations(harness, session_key, rules)
   const pending_read = read_pending_evidence(harness.runtime, session_key)

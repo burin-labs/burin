@@ -6,9 +6,8 @@ import XCTest
 /// reporting "No LLM providers configured", because the host handed the session
 /// an environment carrying no provider credential at all.
 ///
-/// bc#6646 narrowed credential staging to the selected provider unless the
-/// escalation ladder is armed. That is right when the selected provider is
-/// keyed. When it is not, the narrow set is *empty*, and since the ACP
+/// bc#6646 narrowed credential staging to the selected provider. That is right
+/// when the selected provider is keyed. When it is not, the narrow set is *empty*, and since the ACP
 /// environment grant is fixed at `session/new` the turn can never recover — a
 /// configuration that ran the day before stops running. Before bc#6646 the
 /// unconditional catalog fan-out incidentally supplied some other keyed
@@ -37,7 +36,6 @@ final class ProviderEnvironmentFallbackTests: XCTestCase {
         let env = await HarnLLMEnvironment.build(
             providerName: "anthropic",
             modelName: anthropicModel,
-            includeEscalationCandidates: false,
             credentialProjector: PassThroughCredentialProjector(),
             credentialResolver: resolver(keyedProvider: "openai", envKey: "OPENAI_API_KEY")
         )
@@ -55,7 +53,6 @@ final class ProviderEnvironmentFallbackTests: XCTestCase {
         let env = await HarnLLMEnvironment.build(
             providerName: "anthropic",
             modelName: anthropicModel,
-            includeEscalationCandidates: false,
             credentialProjector: PassThroughCredentialProjector(),
             credentialResolver: { provider, _, _ in
                 // Every provider is keyed, so a widened set would be obvious.
@@ -84,7 +81,6 @@ final class ProviderEnvironmentFallbackTests: XCTestCase {
         let env = await HarnLLMEnvironment.build(
             providerName: "ollama",
             modelName: "qwen3.6",
-            includeEscalationCandidates: false,
             credentialProjector: PassThroughCredentialProjector(),
             credentialResolver: resolver(keyedProvider: "openai", envKey: "OPENAI_API_KEY")
         )
@@ -93,22 +89,7 @@ final class ProviderEnvironmentFallbackTests: XCTestCase {
             env["OPENAI_API_KEY"],
             "A local provider is runnable without a key; widening for it restages the catalog for nothing."
         )
-    }
-
-    /// Arming already widens, so the fallback must not double-apply or change
-    /// what an armed run declares.
-    func testArmedRunIsUnaffected() async {
-        let env = await HarnLLMEnvironment.build(
-            providerName: "anthropic",
-            modelName: anthropicModel,
-            includeEscalationCandidates: true,
-            credentialProjector: PassThroughCredentialProjector(),
-            credentialResolver: resolver(keyedProvider: "openai", envKey: "OPENAI_API_KEY")
-        )
-
-        XCTAssertNotNil(env["OPENAI_API_KEY"])
-    }
-}
+    }}
 
 /// Projects credentials to references without staging anything, so these tests
 /// never touch a helper process or the system keychain.

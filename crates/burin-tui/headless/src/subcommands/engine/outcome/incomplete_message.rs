@@ -87,10 +87,23 @@ pub(in crate::subcommands::engine) fn incomplete_message(
     };
     burin_tui_util::localized_format!(
         "{message} (machine reason: {reason}; {host_requests})",
-        message = format!("{human}{remedy}{work}"),
+        message = format!("{human}{remedy}{work}{}", failed_check_sentence(turn)),
         reason = reason,
         host_requests = host_request_summary(&turn.host_requests),
     )
+}
+
+/// The check that was still red when the run ended, as a sentence to append. Empty when none was.
+pub(super) fn failed_check_sentence(turn: &AgentTurn) -> String {
+    turn.completion_receipt
+        .as_ref()
+        .and_then(|receipt| receipt.get("failed_check"))
+        .and_then(serde_json::Value::as_str)
+        .filter(|command| !command.is_empty())
+        .map(|command| {
+            burin_tui_util::localized_format!(" `{command}` still fails.", command = command)
+        })
+        .unwrap_or_default()
 }
 
 /// The tool-call tally plus whether the turn ever reached a model, which is the

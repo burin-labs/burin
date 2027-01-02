@@ -146,7 +146,7 @@ extension EditorView {
                 Text(L10n.Editor.deletedOnDisk)
                     .font(.burin(BurinFontSize.body))
                 Spacer()
-                Button(L10n.Common.save) { Task { await saveDocument(at: path) } }
+                Button(L10n.Common.save) { saveDocument(at: path) }
                     .font(.burin(BurinFontSize.body, weight: .medium))
             }
             .padding(.horizontal, 12)
@@ -168,7 +168,7 @@ extension EditorView {
                    resolvedPath == path {
                     doc.change(to: resolvedContent, basedOn: mergeConflictSession(for: path, content: doc.content).content)
                     mergeConflictSessions.removeValue(forKey: path)
-                    Task { await saveDocument(at: path) }
+                    saveDocument(at: path)
                 }
             }
         } else if isMarkdownFile(path) && showMarkdownPreview {
@@ -278,10 +278,7 @@ extension EditorView {
             Group {
                 switch bottomPanelTab {
                 case .terminal:
-                    TerminalPaneView(
-                        projectRoot: fileSystem.rootPath,
-                        tabManager: terminalTabManager
-                    )
+                    TerminalPaneView(tabManager: terminalTabManager)
                 case .problems:
                     ProblemPanelView(diagnosticsManager: diagnosticsManager, selectedFilePath: chosenFile())
                 case .output:

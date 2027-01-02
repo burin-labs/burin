@@ -443,6 +443,8 @@ public final class HarnProviderCredentialBroker: @unchecked Sendable,
         let exited = DispatchSemaphore(value: 0)
         process.terminationHandler = { _ in exited.signal() }
 
+        // It may stop reading before the last write.
+        ProcessSignalSupport.ignoreSIGPIPE()
         do {
             try ChildProcessLaunch.launch(process)
             try stdin.fileHandleForWriting.write(contentsOf: data)

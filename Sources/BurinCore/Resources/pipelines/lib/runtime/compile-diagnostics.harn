@@ -92,7 +92,3 @@ pub fn compiler_diagnostic_class(harness: Harness, line: string) -> CompilerDiag
 pub fn compiler_diagnostic_is_parse_structural(harness: Harness, line: string) -> bool {
   return compiler_diagnostic_class(harness, line) == "parse_structural"
 }
-
-pub fn compiler_diagnostic_count(harness: Harness, text: string) -> int {
-  return len(compiler_diagnostic_lines(harness, text))
-}

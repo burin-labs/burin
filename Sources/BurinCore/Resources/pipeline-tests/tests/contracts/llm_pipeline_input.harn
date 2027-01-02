@@ -6,7 +6,6 @@ import {
   sanitize_model_route_options,
   selected_model_override,
 } from "../../../pipelines/lib/runtime/model-selection"
-import { workflow_smart_model_override } from "../../../pipelines/lib/runtime/workflow/mod"
 import { parse_json_or_nil } from "../../../pipelines/lib/types/coerce"
 
 fn llm_pipeline_input_schema(fs: HarnessFs) -> dict {
@@ -55,10 +54,6 @@ pipeline test_llm_pipeline_input_schema_covers_harn_model_selection_keys(
     "selected_reasoning_policy",
     "selected_reasoning_scale",
     "selected_reasoning_task",
-    "smart_model",
-    "smart_provider",
-    "smart_tool_format",
-    "smart_reasoning_policy",
   ] {
     const property = properties[key] ?? {}
     assert(type_of(property) == "dict", "llm_pipeline_input schema missing '${key}'")
@@ -66,7 +61,6 @@ pipeline test_llm_pipeline_input_schema_covers_harn_model_selection_keys(
   }
   for key in [
     "selected_thinking",
-    "smart_thinking",
     "web_tools_enabled",
     "terminal_wrapup_enabled",
     "hermetic_context",
@@ -132,7 +126,7 @@ pipeline test_llm_pipeline_input_schema_covers_harn_model_selection_keys(
     feature_flag_variants?.additionalProperties?.type == "string",
     "llm_pipeline_input.feature_flag_variants values must be variant strings",
   )
-  for key in ["selected_reasoning_policy", "selected_reasoning_effort", "smart_reasoning_policy"] {
+  for key in ["selected_reasoning_policy", "selected_reasoning_effort"] {
     const values = properties[key]?.enum ?? []
     assert(values.contains("max"), "llm_pipeline_input.${key} must preserve max reasoning")
   }
@@ -159,11 +153,6 @@ pipeline test_llm_pipeline_input_fixture_drives_harn_model_selection(harness: Ha
         selected_timeout_ms: 450000,
         selected_idle_timeout_ms: 120000,
         selected_equivalent_failover: {max_routes: 2},
-        smart_model: "claude-opus-4.7",
-        smart_provider: "anthropic",
-        smart_tool_format: "native",
-        smart_thinking: true,
-        smart_reasoning_policy: "auto",
         timeout_seconds: 300.0,
         dry_run: false,
         enable_reflection: false,
@@ -221,53 +210,6 @@ pipeline test_llm_pipeline_input_fixture_drives_harn_model_selection(harness: Ha
       assert(
         applied?.equivalent_failover?.max_routes == 2,
         "apply_selected_model must apply selected equivalent_failover",
-      )
-      const smart = workflow_smart_model_override(harness)
-      assert(smart?.model == "claude-opus-4.7", "smart model must reach workflow override")
-      assert(smart?.provider == "anthropic", "smart provider must reach workflow override")
-      assert(smart?.tool_format == "native", "smart tool format must reach workflow override")
-      assert(smart?.thinking, "smart thinking must reach workflow override")
-      assert(
-        smart?.reasoning_policy == "auto",
-        "smart reasoning policy must reach workflow override",
-      )
-    },
-  )
-}
-
-pipeline test_workflow_smart_model_override_escalates_across_tool_formats(
-  harness: Harness,
-  task: any,
-) {
-  with_capability_fixtures(
-    harness.testing,
-    pipeline_input_fixtures(
-      {
-        selected_model: "qwen3.6-35b-a3b-ud-q4-k-xl",
-        selected_provider: "llamacpp",
-        selected_tool_format: "text",
-        smart_model: "claude-opus-4.7",
-        smart_provider: "anthropic",
-        smart_tool_format: "native",
-      },
-    ),
-    { _ ->
-      const smart = workflow_smart_model_override(harness)
-      assert(
-        len(keys(smart)) > 0,
-        "a cheap(text) -> smart(native) pairing must still produce an override, not a silent no-op",
-      )
-      assert(
-        smart?.model == "claude-opus-4.7",
-        "smart model must escalate despite a format mismatch",
-      )
-      assert(
-        smart?.provider == "anthropic",
-        "smart provider must escalate despite a format mismatch",
-      )
-      assert(
-        smart?.tool_format == "native",
-        "the escalated model must run with ITS OWN tool format",
       )
     },
   )

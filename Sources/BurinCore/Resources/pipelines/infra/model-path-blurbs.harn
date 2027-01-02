@@ -25,6 +25,7 @@ import {
   directory_blurb_evidence,
   folder_entries,
   ignore_rules_known,
+  ignored_paths,
   nested_repository,
   paths_to_send,
   refresh_repo_path_blurbs,
@@ -434,6 +435,8 @@ pub fn next_background_path_blurb_batch(
     cursor: "${last?.kind}:${last?.path}",
     more_work: stop < len(queue),
     phase: phase,
+    // Earlier pages of this walk, and their captions, went to another run.
+    resumed: start > 0 || phase != "discovery",
     queue: if phase == "discovery" {
       []
     } else {
@@ -479,6 +482,7 @@ fn prioritized_paths(
     scan_epoch: batch?.scan_epoch ?? "",
     phase: batch?.phase ?? "discovery",
     queue: batch?.queue ?? [],
+    resumed: batch?.resumed ?? false,
   }
 }
 
@@ -819,8 +823,20 @@ pub fn fill_model_path_blurbs_with_route(
   const inventory_snapshot = selection?.inventory_snapshot ?? []
   const scan_epoch = to_string(selection?.scan_epoch ?? "")
   const scan_phase = to_string(selection?.phase ?? "discovery")
+  const resumed = selection?.resumed ?? false
   const scan_queue = selection?.queue ?? []
-  const repo = refresh_repo_path_blurbs(harness, requested)
+  // Both steps below need to know what Git ignores. Ask once, for all names.
+  const ignore = if can_infer {
+    ignored_paths(
+      harness,
+      root,
+      mentioned_paths(harness, requested).filter({ path -> allowed_path(path) }).to_list(),
+      repository_above != false,
+    )
+  } else {
+    nil
+  }
+  const repo = refresh_repo_path_blurbs(harness, requested, ignore)
   if !(repo?.ok ?? false) {
     return {ok: false, reason: "repository_unavailable", attempted: 0, records: repo?.records ?? []}
   }
@@ -868,6 +884,7 @@ pub fn fill_model_path_blurbs_with_route(
         "visible"
       },
       more_work: background && more_work,
+      resumed: resumed,
       cursor: scan_cursor,
       records: repo?.records ?? [],
       usage: {
@@ -902,6 +919,7 @@ pub fn fill_model_path_blurbs_with_route(
           visible: len(visible),
           priority: "breadth_first",
           more_work: more_work,
+          resumed: resumed,
           cursor: scan_cursor,
           records: repo?.records ?? [],
           usage: {
@@ -929,6 +947,7 @@ pub fn fill_model_path_blurbs_with_route(
     root,
     mentioned_paths(harness, requested),
     repository_above != false,
+    ignore,
   )
   if !check.ok {
     return {ok: false, reason: "repository_unavailable", attempted: 0, records: repo?.records ?? []}
@@ -1152,6 +1171,7 @@ pub fn fill_model_path_blurbs_with_route(
     more_work: background && ((continuation?.more_work ?? false) || had_stale_result)
       && !had_model_failure,
     retry_pending: background && had_model_failure,
+    resumed: resumed,
     records: records,
     usage: {
       provider: route.provider ?? "selected",

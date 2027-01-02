@@ -10,24 +10,6 @@ import { remember_baseline_workspace_uncertainty } from "../../evidence/history"
 import { session_has_workspace_write } from "../session-write-state"
 import { configured_verification_command } from "../turn-inspection"
 
-pub fn agent_runtime(
-  harness: {agent: HarnessAgent, runtime: HarnessRuntime},
-) -> {agent: HarnessAgent, runtime: HarnessRuntime} {
-  return pick(harness, ["agent", "runtime"])
-}
-
-/**
- * Upper bound on how many times a forced stop may be converted into a
- * re-verify turn before the stop is finally honored. Keeps a genuinely stuck
- * run from looping forever while still giving a near-done run the chance to
- * re-confront its concrete failure and converge.
- */
-pub const VERIFY_GATE_MAX_REVERIFY_CONVERSIONS = 2
-
-pub fn verify_gate_reverify_key(session_id: string) -> string {
-  return "burin.workflow.verify_gate.${session_id}.reverify_conversions"
-}
-
 /** Deduplicated tool names cannot prove every potentially writing call has a result. */
 fn turn_has_unmeasured_baseline_write(info: dict) -> bool {
   if type_of(info?.tool_results) != "list" || type_of(info?.tool_names) != "list"
