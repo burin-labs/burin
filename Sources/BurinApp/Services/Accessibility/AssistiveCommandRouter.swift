@@ -7,7 +7,6 @@
 //
 
 import Foundation
-import BurinCore
 
 enum AssistiveCommandUserInfoKey {
     static let insertText = "insertText"
@@ -17,17 +16,11 @@ enum AssistiveCommandUserInfoKey {
     static let submitSynchronously = "submitSynchronously"
 }
 
+@MainActor
 enum AssistiveCommandRouter {
-    /// Override for the project-root resolver. Test surfaces can supply a
-    /// fixture root; production code uses the live recent-project store.
-    /// Lock-guarded so the global is concurrency-safe without `nonisolated(unsafe)`.
-    private static let projectRootProviderBox = MutexBox<@Sendable () -> String?>(
-        initialState: { AssistiveCommandRouter.currentProjectRoot() }
-    )
-    static var projectRootProvider: @Sendable () -> String? {
-        get { projectRootProviderBox.withLock { $0 } }
-        set { projectRootProviderBox.withLock { $0 = newValue } }
-    }
+    /// The folder a link may open files from, which is that of the project in
+    /// front. Tests supply their own.
+    static var projectRootProvider: @MainActor () -> String? = { ProjectWindows.shared.frontProjectRoot }
 
     @discardableResult
     static func route(_ url: URL, notificationCenter: NotificationCenter = .default) -> Bool {
@@ -153,36 +146,5 @@ enum AssistiveCommandRouter {
             return nil
         }
         return candidatePath
-    }
-
-    /// Live project-root resolver. Reads from RecentProjectsStore so the
-    /// scope tracks whatever the user most recently opened. Returns nil
-    /// when no project has been opened yet.
-    private static func currentProjectRoot() -> String? {
-        // RecentProjectsStore lives on @MainActor; this URL handler can be
-        // called from non-main contexts so we go through a synchronous
-        // bridge that reads from a thread-safe snapshot.
-        AssistiveCommandRouterProjectRoot.shared.path
-    }
-}
-
-/// Thread-safe cache of "current project root" that the @MainActor IDE
-/// code updates when a workspace opens. Reads happen from arbitrary
-/// threads (URL handler may dispatch off main during testing).
-final class AssistiveCommandRouterProjectRoot: @unchecked Sendable {
-    static let shared = AssistiveCommandRouterProjectRoot()
-    private let lock = NSLock()
-    private var _path: String?
-
-    var path: String? {
-        lock.lock()
-        defer { lock.unlock() }
-        return _path
-    }
-
-    func set(_ value: String?) {
-        lock.lock()
-        defer { lock.unlock() }
-        _path = value
     }
 }

@@ -29,7 +29,6 @@ mod deferred_command;
 mod errors;
 mod events;
 mod followups;
-mod goal_outcome;
 mod lane;
 mod lane_outbox;
 mod lifecycle;

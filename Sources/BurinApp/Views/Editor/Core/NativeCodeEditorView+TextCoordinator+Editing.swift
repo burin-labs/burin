@@ -24,11 +24,32 @@ extension NativeCodeEditorView.Coordinator {
         return replaceSelections(in: textView, replacements: [string])
     }
 
+    func insertNewline(in textView: NSTextView) -> Bool {
+        guard !textView.hasMarkedText(), let text = textView.textStorage?.mutableString else { return false }
+        let lines = textView.burinSelectedRanges.map { newLine(at: $0, in: text) }
+        return replaceSelections(in: textView, replacements: lines.map { $0.before + $0.after }, caretsBeforeEnd: lines.map(\.after.utf16.count))
+    }
+
+    /// A new line starts where its line does, or a step further after an opening
+    /// bracket. `after` puts the closing one on a line of its own.
+    private func newLine(at selection: NSRange, in text: NSString) -> (before: String, after: String) {
+        let start = text.lineRange(for: NSRange(location: selection.location, length: 0)).location
+        let line = text.substring(with: NSRange(location: start, length: selection.location - start))
+        let same = "\n" + line.prefix { $0 == " " || $0 == "\t" }
+        let language = filePath.map(ProjectStateManager.shared.effectiveLanguageId(forPath:)) ?? "plaintext"
+        guard !["plaintext", "markdown"].contains(language), let last = line.last(where: { !$0.isWhitespace }) else { return (same, "") }
+        if last == ":", language == "python" { return (same + effectiveIndent, "") }
+        guard let close = ["(": ")", "[": "]", "{": "}"][last] else { return (same, "") }
+        let end = NSMaxRange(selection)
+        let isBetween = end < text.length && text.substring(with: NSRange(location: end, length: 1)) == close
+        return (same + effectiveIndent, isBetween ? same : "")
+    }
+
     @discardableResult
-    func pasteAtSelections(in textView: NSTextView) -> Bool {
+    func pasteAtSelections(in textView: NSTextView, from pasteboard: NSPasteboard = .general) -> Bool {
         let selections = textView.burinSelectedRanges
         guard selections.count > 1,
-              let paste = NSPasteboard.general.string(forType: .string)
+              let paste = pasteboard.string(forType: .string)
         else { return false }
         let replacements = replacementsForPaste(paste, selectionCount: selections.count)
         return replaceSelections(in: textView, replacements: replacements)
@@ -83,13 +104,15 @@ extension NativeCodeEditorView.Coordinator {
     private func replaceSelections(
         in textView: NSTextView,
         selections: [NSRange]? = nil,
-        replacements: [String]
+        replacements: [String],
+        caretsBeforeEnd: [Int] = []
     ) -> Bool {
         let selectionRanges = selections ?? textView.burinSelectedRanges
         guard let plan = NativeEditorSelectionEngine.replacementPlan(
-            in: textView.string,
+            textLength: textView.textStorage?.length ?? 0,
             selections: selectionRanges,
-            replacements: replacements
+            replacements: replacements,
+            caretsBeforeEnd: caretsBeforeEnd
         ) else { return false }
 
         textView.undoManager?.beginUndoGrouping()
@@ -215,50 +238,25 @@ extension NativeCodeEditorView.Coordinator {
     }
 
     func moveLines(direction: EditorMoveDirection, in textView: NSTextView) {
-        let nsText = textView.string as NSString
-        let lineRange = nsText.lineRange(for: textView.selectedRange)
-        let lineText = nsText.substring(with: lineRange)
+        let text = textView.string as NSString
+        let selection = textView.selectedRange
+        let moved = text.lineRange(for: selection)
+        guard direction == .up ? moved.location > 0 : NSMaxRange(moved) < text.length else { return }
+        let passed = text.lineRange(for: NSRange(location: direction == .up ? moved.location - 1 : NSMaxRange(moved), length: 0))
+        let (upper, lower) = direction == .up ? (passed, moved) : (moved, passed)
 
-        switch direction {
-        case .up:
-            guard lineRange.location > 0 else { return }
-            let prevLineRange = nsText.lineRange(for: NSRange(location: lineRange.location - 1, length: 0))
-            let prevText = nsText.substring(with: prevLineRange)
-            let movedBlock = lineText.hasSuffix("\n") ? String(lineText.dropLast()) : lineText
-            let prevBlock = prevText.hasSuffix("\n") ? String(prevText.dropLast()) : prevText
-            let replacement = movedBlock + "\n" + prevBlock + (lineRange.location + lineRange.length >= nsText.length ? "" : "\n")
-            let combinedRange = NSRange(location: prevLineRange.location, length: lineRange.location + lineRange.length - prevLineRange.location)
-            let trimmedReplacement = replacement.hasSuffix("\n") && combinedRange.location + combinedRange.length >= nsText.length
-                ? String(replacement.dropLast()) : replacement
-
-            if textView.shouldChangeText(in: combinedRange, replacementString: trimmedReplacement) {
-                let cursorOffset = textView.selectedRange.location - lineRange.location
-                let selLength = textView.selectedRange.length
-                textView.replaceCharacters(in: combinedRange, with: trimmedReplacement)
-                textView.setSelectedRange(NSRange(location: prevLineRange.location + cursorOffset, length: selLength))
-                textView.didChangeText()
-            }
-        case .down:
-            let endOfLine = lineRange.location + lineRange.length
-            guard endOfLine < nsText.length else { return }
-            let nextLineRange = nsText.lineRange(for: NSRange(location: endOfLine, length: 0))
-            let nextText = nsText.substring(with: nextLineRange)
-            let movedBlock = lineText.hasSuffix("\n") ? String(lineText.dropLast()) : lineText
-            let nextBlock = nextText.hasSuffix("\n") ? String(nextText.dropLast()) : nextText
-            let replacement = nextBlock + "\n" + movedBlock + (nextLineRange.location + nextLineRange.length >= nsText.length ? "" : "\n")
-            let combinedRange = NSRange(location: lineRange.location, length: nextLineRange.location + nextLineRange.length - lineRange.location)
-            let trimmedReplacement = replacement.hasSuffix("\n") && combinedRange.location + combinedRange.length >= nsText.length
-                ? String(replacement.dropLast()) : replacement
-
-            if textView.shouldChangeText(in: combinedRange, replacementString: trimmedReplacement) {
-                let cursorOffset = textView.selectedRange.location - lineRange.location
-                let selLength = textView.selectedRange.length
-                let newBase = lineRange.location + (nextBlock as NSString).length + 1
-                textView.replaceCharacters(in: combinedRange, with: trimmedReplacement)
-                textView.setSelectedRange(NSRange(location: newBase + cursorOffset, length: selLength))
-                textView.didChangeText()
-            }
+        var first = text.substring(with: lower), second = text.substring(with: upper)
+        if first.last?.isNewline != true {
+            // The file's last line has no line break. The new last one gets none either.
+            first += second.suffix(1)
+            second.removeLast()
         }
+        let both = NSUnionRange(upper, lower)
+        guard textView.shouldChangeText(in: both, replacementString: first + second) else { return }
+        textView.replaceCharacters(in: both, with: first + second)
+        let start = upper.location + (direction == .up ? 0 : first.utf16.count) + selection.location - moved.location
+        textView.setSelectedRange(NSRange(location: start, length: min(selection.length, NSMaxRange(both) - start)))
+        textView.didChangeText()
     }
 
     func deleteLine(in textView: NSTextView) {
@@ -273,19 +271,16 @@ extension NativeCodeEditorView.Coordinator {
     }
 
     func duplicateLine(in textView: NSTextView) {
-        let nsText = textView.string as NSString
-        let lineRange = nsText.lineRange(for: textView.selectedRange)
-        let lineText = nsText.substring(with: lineRange)
-        let insertionPoint = lineRange.location + lineRange.length
-        let textToInsert = lineText.hasSuffix("\n") ? lineText : "\n" + lineText
-        let insertRange = NSRange(location: insertionPoint, length: 0)
-
-        if textView.shouldChangeText(in: insertRange, replacementString: textToInsert) {
-            textView.replaceCharacters(in: insertRange, with: textToInsert)
-            let cursorOffset = textView.selectedRange.location - lineRange.location
-            textView.setSelectedRange(NSRange(location: insertionPoint + cursorOffset, length: textView.selectedRange.length))
-            textView.didChangeText()
-        }
+        let text = textView.string as NSString
+        let selection = textView.selectedRange
+        let line = text.lineRange(for: selection)
+        let copy = text.substring(with: line)
+        let separator = copy.last?.isNewline == true ? "" : "\n"
+        let end = NSRange(location: NSMaxRange(line), length: 0)
+        guard textView.shouldChangeText(in: end, replacementString: separator + copy) else { return }
+        textView.replaceCharacters(in: end, with: separator + copy)
+        textView.setSelectedRange(NSRange(location: selection.location + line.length + separator.utf16.count, length: selection.length))
+        textView.didChangeText()
     }
 
     func insertLineAbove(in textView: NSTextView) {

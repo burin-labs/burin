@@ -17,7 +17,6 @@ import {
 } from "../../Sources/BurinCore/Resources/pipelines/lib/lang/catalog-authoritative-check"
 import {
   command_for,
-  fast_check_command_for_path,
   language_for_extension,
   language_profile_for_id,
   language_profile_for_path,
@@ -87,7 +86,6 @@ pipeline test_project_stack_profile_adds_unknown_language(harness: Harness) {
         extensions: ["wisp"],
         testCommands: {wisp: "wisp test --report=json"},
         dependencyResolve: {manifests: ["Wisp.toml"]},
-        fastCheck: "wisp check $FILE",
         placeholderDeclaration: "task $" + "{name} =>\n$" + "{body}\nend",
         testPlaceholderDeclaration: "spec {name} =>\n{body}\nend",
         authoritativeCheck: {argv: ["wisp", "parse", "$FILE"], outputFormat: "positional"},
@@ -125,10 +123,6 @@ pipeline test_project_stack_profile_adds_unknown_language(harness: Harness) {
   assert(
     command_for(harness, "test", "wisp") == "wisp test --report=json",
     "test command comes from project profile",
-  )
-  assert(
-    fast_check_command_for_path(harness, "src/example.wisp") == "wisp check 'src/example.wisp'",
-    "fast check command comes from project profile",
   )
   assert(
     placeholder_declaration(harness, "render_card", "wisp", "  ok", false)
@@ -179,23 +173,11 @@ pipeline test_project_stack_profile_overrides_static_language(harness: Harness) 
   clear_stack_profile(harness.project)
   set_stack_profiles(
     harness.project,
-    [
-      {
-        id: "python",
-        extensions: ["py"],
-        testCommands: {custom: "uv run pytest --profile local"},
-        fastCheck: "custom-python-check $FILE",
-      },
-    ],
+    [{id: "python", extensions: ["py"], testCommands: {custom: "uv run pytest --profile local"}}],
   )
   assert(
     command_for(harness, "test", "python") == "uv run pytest --profile local",
     "project test command wins",
-  )
-  assert(
-    fast_check_command_for_path(harness, "package/module.py")
-      == "custom-python-check 'package/module.py'",
-    "project fast check wins over static Python catalog",
   )
   clear_stack_profile(harness.project)
 }

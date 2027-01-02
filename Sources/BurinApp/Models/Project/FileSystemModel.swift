@@ -162,14 +162,14 @@ class FileSystemModel: ObservableObject {
     }
 
     @discardableResult
-    func openFolder(at path: String) -> Bool {
+    func openFolder(at path: String, keepsReply: Bool = false) -> Bool {
         let standardizedPath = (path as NSString).standardizingPath
         let bookmarkData = RecentProjectsManager.shared.bookmarkData(for: standardizedPath)
-        return openFolder(at: URL(fileURLWithPath: standardizedPath, isDirectory: true), bookmarkData: bookmarkData)
+        return openFolder(at: URL(fileURLWithPath: standardizedPath, isDirectory: true), bookmarkData: bookmarkData, keepsReply: keepsReply)
     }
 
     @discardableResult
-    func openFolder(at url: URL, bookmarkData: Data? = nil) -> Bool {
+    func openFolder(at url: URL, bookmarkData: Data? = nil, keepsReply: Bool = false) -> Bool {
         let grant = ProjectSecurityScopeManager.shared.prepareProjectURL(url, bookmarkData: bookmarkData)
         var opened = false
         defer {
@@ -189,7 +189,7 @@ class FileSystemModel: ObservableObject {
         let workspace = Workspace(primaryPath: grant.url.path)
         let root = workspace.primary.path
         guard let trustLevel = resolveWorkspaceTrust(for: root) else { return false }
-        if let rootPath, rootPath != root, !mayLeaveProject(false) {
+        if let rootPath, rootPath != root, !mayLeaveProject(keepsReply) {
             pendingFirstRunSetup = nil
             return false
         }
@@ -835,68 +835,15 @@ extension FileSystemModel {
         )
     }
 
+    /// Opens another folder in this one's place, such as another worktree of the
+    /// project. `keepsReply` says that the chat goes along.
     @discardableResult
     func reanchorWorkspace(to path: String, keepsReply: Bool) -> WorkspaceReanchorChange {
-        guard var workspace else { return .missingWorkspace }
-        let standardizedPath = (path as NSString).standardizingPath
-        guard !standardizedPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return .invalidPath
-        }
-        guard standardizedPath != workspace.primary.path else {
-            return .alreadyPrimary
-        }
-        var isDirectory: ObjCBool = false
-        guard fm.fileExists(atPath: standardizedPath, isDirectory: &isDirectory), isDirectory.boolValue else {
-            return .invalidPath
-        }
-
-        let bookmarkData = RecentProjectsManager.shared.bookmarkData(for: standardizedPath)
-        let grant = ProjectSecurityScopeManager.shared.prepareProjectURL(
-            URL(fileURLWithPath: standardizedPath, isDirectory: true),
-            bookmarkData: bookmarkData
-        )
-        var reanchored = false
-        defer {
-            if !reanchored && grant.startedAccess {
-                ProjectSecurityScopeManager.shared.stopAccessingProject(at: grant.url.path)
-            }
-        }
-        let root = grant.url.path
-        guard let trustLevel = resolveWorkspaceTrust(for: root) else { return .invalidPath }
-
-        let change = workspace.reanchorPrimary(path: root)
-        guard change.didChange else {
-            pendingFirstRunSetup = nil
-            return change
-        }
-        guard mayLeaveProject(keepsReply) else {
-            pendingFirstRunSetup = nil
-            return .cancelled
-        }
-
-        expandedDirectoryPaths = []
-        workspaceTrustLevel = trustLevel
-        rootPath = root
-        focusedRootPath = root
-        self.workspace = workspace
-        if root != standardizedPath {
-            RecentProjectsManager.shared.recordProject(
-                path: root,
-                name: workspace.primary.displayName,
-                bookmarkData: grant.bookmarkData,
-                replacingPath: standardizedPath
-            )
-        }
-        announceActiveProject(root)
-        projectName = workspace.primary.displayName
-        rootNodes = []
-        refreshVisibleTree()
-        Task {
-            await self.refreshWorkspaceWorktrees(root: root)
-        }
-        reanchored = true
-        askPendingFirstRunSetup()
-        return change
+        guard let workspace else { return .missingWorkspace }
+        let root = (path as NSString).standardizingPath
+        guard !root.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return .invalidPath }
+        guard root != workspace.primary.path else { return .alreadyPrimary }
+        return openFolder(at: root, keepsReply: keepsReply) ? .reanchored : .cancelled
     }
 
     func updateWorkspaceWorktrees(_ worktrees: [Worktree]) {

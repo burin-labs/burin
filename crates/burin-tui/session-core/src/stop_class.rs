@@ -656,7 +656,11 @@ pub fn incomplete_reason_summary(reason: &str, evidence: &StopEvidence) -> Strin
                 answer_state_sentence(evidence.answer_state),
             )
         }
-        "thrash_hard_stop" | "thrash" | "signature_recurred_hard" | "no_progress_hard_floor" => {
+        "policy_thrash"
+        | "thrash_hard_stop"
+        | "thrash"
+        | "signature_recurred_hard"
+        | "no_progress_hard_floor" => {
             format!(
                 "{}{}{}",
                 translate("The agent stopped after repeating the same non-progressing action too many times (a thrash loop)."),

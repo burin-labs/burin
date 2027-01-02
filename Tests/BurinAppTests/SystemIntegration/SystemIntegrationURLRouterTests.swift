@@ -21,6 +21,18 @@ final class SystemIntegrationURLRouterTests: XCTestCase {
         XCTAssertEqual(SystemIntegrationURLRouter.action(for: url), .openProject(path: "/tmp/demo"))
     }
 
+    /// The editor extension's test sends the same link for the same folder.
+    func testTheEditorExtensionsLinkOpensItsFolder() throws {
+        let file = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("editor-extension/test/open-native-link.json")
+        let example = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: file))
+        let url = try XCTUnwrap(example["link"].flatMap(URL.init(string:)))
+
+        XCTAssertEqual(SystemIntegrationURLRouter.action(for: url), .openProject(path: try XCTUnwrap(example["folder"])))
+    }
+
     func testOpenFileURLParsesPathAndProject() throws {
         let url = try XCTUnwrap(
             URL(string: "burin://file?path=%2FUsers%2Fdemo%2Fproject%2Fmain.swift&project=%2FUsers%2Fdemo%2Fproject")
@@ -39,7 +51,7 @@ final class SystemIntegrationURLRouterTests: XCTestCase {
 
         XCTAssertEqual(
             SystemIntegrationURLRouter.action(for: url),
-            .runAgentTask(prompt: "Run tests", projectPath: "/tmp/demo")
+            .fillMessageBox(text: "Run tests", projectPath: "/tmp/demo")
         )
     }
 

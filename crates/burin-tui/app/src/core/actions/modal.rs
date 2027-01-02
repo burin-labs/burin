@@ -2,8 +2,8 @@ use anyhow::Result;
 use burin_host_core::first_run::{first_run_answer, FirstRunAnswer};
 use burin_tui_engine::AcpClientTransport;
 use burin_tui_render::{
-    permission_response, ApprovalState, STOP_CARD_RAISE, STOP_CARD_REQUEST_ID, STOP_CARD_REVIEW,
-    STOP_CARD_STOP, WORKSPACE_TRUST_REQUEST_ID,
+    permission_response, ApprovalRequest, ApprovalState, STOP_CARD_RAISE, STOP_CARD_REQUEST_ID,
+    STOP_CARD_REVIEW, STOP_CARD_STOP, WORKSPACE_TRUST_REQUEST_ID,
 };
 use burin_tui_state::{AgentStatus, Overlay};
 use burin_tui_util::mcp_config;
@@ -169,7 +169,7 @@ pub(in crate::core) fn confirm_modal(
                 .selected_option(&pending.request)
                 .map(|o| o.id.clone())
                 .unwrap_or_else(|| STOP_CARD_STOP.to_string());
-            handle_stop_card_choice(app, transport, &option_id);
+            handle_stop_card_choice(app, transport, &pending.request, &option_id);
             return Ok(());
         }
         // The session-open workspace-trust card is likewise client-originated.
@@ -623,6 +623,20 @@ fn apply_model_picker_choice(
     Ok(())
 }
 
+/// Page the open list. A model family's small grid has no pages.
+pub(super) fn page_list(app: &mut App, down: bool) {
+    let list = match app.model_picker.as_mut() {
+        Some(models) if models.is_family_open() => None,
+        Some(models) => Some(models.landing_mut()),
+        None => app.picker.as_mut(),
+    };
+    match list {
+        Some(list) if down => list.page_down(),
+        Some(list) => list.page_up(),
+        None => {}
+    }
+}
+
 /// Dismiss the active modal/overlay (Esc). An approval dismissal sends the
 /// canonical `cancelled` permission outcome so the engine's blocked waiter
 /// unblocks (a dropped modal must never hang the turn); an overlay just closes.
@@ -653,12 +667,13 @@ pub(in crate::core) fn dismiss_modal(
         // turn is already hard-stopped by harn, so just finalize it locally —
         // there is no wire waitpoint to answer (burin#1480).
         if pending.request.request_id == STOP_CARD_REQUEST_ID {
+            let card = pending.request.clone();
             app.approval = None;
-            handle_stop_card_choice(app, transport, STOP_CARD_STOP);
+            handle_stop_card_choice(app, transport, &card, STOP_CARD_STOP);
             return Ok(());
         }
-        // The login question shares the trust card's sentinel. It says Esc denies
-        // and asks once, so Esc saves that answer rather than asking next session.
+        // The login question shares the trust card's sentinel. Esc is no answer:
+        // nothing is saved, and the next session may ask again.
         if pending
             .request
             .options
@@ -666,7 +681,6 @@ pub(in crate::core) fn dismiss_modal(
             .any(|option| option.id == burin_tui_render::GITHUB_LOGIN_ALLOW)
         {
             app.approval = None;
-            handle_github_login_choice(app, false);
             app.offer_model_suggestion();
             return Ok(());
         }
@@ -800,7 +814,12 @@ fn handle_workspace_trust_choice(app: &mut App, granted: bool, answered: bool) {
     app.follow_workspace_trust(was_trusted);
 }
 
-fn handle_stop_card_choice(app: &mut App, transport: &dyn AcpClientTransport, option_id: &str) {
+fn handle_stop_card_choice(
+    app: &mut App,
+    transport: &dyn AcpClientTransport,
+    card: &ApprovalRequest,
+    option_id: &str,
+) {
     match option_id {
         STOP_CARD_RAISE => {
             let raised = burin_tui_render::spend::raised_spend_limits(app.runtime.spend_limits());
@@ -826,15 +845,13 @@ fn handle_stop_card_choice(app: &mut App, transport: &dyn AcpClientTransport, op
             };
             app.set_ui_notice(Some(format!("Spend cap raised to {ceiling}. {tail}")));
         }
-        STOP_CARD_REVIEW => {
-            app.set_ui_notice_sticky(Some(
-                "Spend limit reached — review the session.".to_string(),
-            ));
-            app.open_overlay(Overlay::SessionOverview);
-        }
-        // STOP_CARD_STOP and any fallthrough.
+        // Stop and Review end the turn with the card's own closing line.
         _ => {
-            app.set_ui_notice_sticky(Some("Stopped at the spend limit.".to_string()));
+            let chosen = card.options.iter().find(|option| option.id == option_id);
+            app.set_ui_notice_sticky(chosen.and_then(|option| option.reason.clone()));
+            if option_id == STOP_CARD_REVIEW {
+                app.open_overlay(Overlay::SessionOverview);
+            }
         }
     }
     // Either way the budget-exhausted turn is terminal: finalize it. The user

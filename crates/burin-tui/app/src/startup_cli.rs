@@ -8,10 +8,11 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Context, Result};
 use burin_tui_engine::{StartupSessionRequest, WebSocketTransportConfig};
+use burin_tui_util::localization::{translate, Locale};
+use burin_tui_util::localized_format;
 use burin_tui_util::session_catalog::{
     conversations_dir, describe_project_session, load_project_sessions,
 };
-use burin_tui_util::{localization::translate, localized_format};
 
 const BURIN_TUI_ACP_URL_ENV: &str = "BURIN_TUI_ACP_URL";
 pub(crate) const BURIN_TUI_ACP_API_KEY_ENV: &str = "BURIN_TUI_ACP_API_KEY";
@@ -200,6 +201,9 @@ pub(crate) struct AcpServeRequest {
     pub(crate) mode: String,
     /// The version of the app that starts this program.
     pub(crate) app_version: Option<String>,
+    /// Set for a person's own chat: the language to ask them about their
+    /// GitHub login in. Without it, no chat gets that login.
+    pub(crate) github_login: Option<Locale>,
 }
 
 impl AcpServeRequest {
@@ -248,6 +252,12 @@ where
                     iter.next()
                         .ok_or_else(|| anyhow!("--app-version requires a value"))?,
                 );
+            }
+            "--github-login" => {
+                let language = iter
+                    .next()
+                    .ok_or_else(|| anyhow!("--github-login requires a value"))?;
+                request.github_login = Some(Locale::from_identifier(&language));
             }
             other if other.starts_with('-') => {
                 return Err(anyhow!(localized_format!(
@@ -725,6 +735,8 @@ mod tests {
             "acp-serve",
             "--mode",
             "review",
+            "--github-login",
+            "de",
             "/pipelines/mode/auto.harn",
         ]))
         .expect("parse")
@@ -734,6 +746,7 @@ mod tests {
             Some("/pipelines/mode/auto.harn")
         );
         assert_eq!(request.mode, "review");
+        assert_eq!(request.github_login, Some(Locale::De));
         assert_eq!(request.sandbox_profile, None);
     }
 

@@ -7,6 +7,7 @@ import {
   record_structural_file_view_for,
   reset_structural_working_set,
 } from "../../pipelines/lib/runtime/structural-compaction"
+import { agent_edit } from "../../pipelines/lib/tools/edit-dispatch"
 import {
   actionable_outline_symbols,
   append_batch_snapshot_to_result,
@@ -16,75 +17,13 @@ import {
   outline_symbol_kinds,
   render_edited_window,
   render_file_snapshot,
-  render_grounded_file_context,
   render_numbered_lines,
   render_outline_snapshot,
   render_symbol_line,
   symbol_source_lookup_hint,
 } from "../../pipelines/lib/tools/result-format"
+import { deterministic_edit_mocks, with_edit_workspace } from "./edit_test_fixtures"
 import { feature_flag_input_mocks, with_pipeline_test_temp_dir } from "./test_fixtures"
-
-/** Counts non-overlapping occurrences of `needle` in `haystack`. */
-fn count_occurrences(haystack: string, needle: string) -> int {
-  guard needle != "" else {
-    return 0
-  }
-  return len(haystack.split(needle)) - 1
-}
-
-/**
- * Build a short-but-wide file: few lines, but each line is wide enough to push
- * the total byte count over the 12000-byte inline ceiling. Generated data,
- * minified JS, and JSON fixtures look like this.
- */
-fn wide_file(line_count: int, line_width: int) -> string {
-  let lines: list = []
-  let i: int = 0
-  while i < line_count {
-    let line = "L${to_string(i + 1)}_"
-    while len(line) < line_width {
-      line = "${line}x"
-    }
-    lines = lines + [line]
-    i = i + 1
-  }
-  return join(lines, "\n")
-}
-
-/**
- * RANK 11 regression: a 30-line / ~13500-byte file used to fall through the
- * AND-gated inline branch into the head+tail preview, where tail_start =
- * line_count - 40 + 1 = -9 produced negative line numbers, a negative
- * "(-70 lines omitted)" banner, and duplicated head content. The clamp now
- * numbers the whole short file instead.
- */
-pipeline test_grounded_context_short_wide_file_has_no_negative_line_numbers(
-  harness: Harness,
-  task: any,
-) {
-  const content = wide_file(30, 450)
-  assert(len(content) > 12000, "fixture must exceed the 12000-byte inline ceiling")
-  const out = render_grounded_file_context(harness, "min.js", content)
-  assert(out != "", "must render a context block")
-  // Every numbered line begins at column 0, so a line number is preceded by a
-  // newline. A negative number renders as "\n-…"; a literal line 0 as "\n0\t"
-  // (distinct from "10\t"/"20\t"/"30\t", which are preceded by a digit).
-  assert(!out.contains("\n-"), "no negative line number; got:\n${out}")
-  assert(!out.contains("\n0\t"), "no zero line number; got:\n${out}")
-  assert(!out.contains("lines omitted"), "short file must not emit an omitted banner; got:\n${out}")
-  assert(
-    !out.contains("first 60 + last 40"),
-    "short file must not use the head+tail preview; got:\n${out}",
-  )
-  // The whole file is numbered 1..30 — line 1 appears exactly once (no
-  // duplicated tail), and the last real line number 30 is present.
-  assert(out.contains("1\tL1_"), "line 1 numbered once at the top")
-  assert(out.contains("30\tL30_"), "last line numbered 30")
-  assert(
-    count_occurrences(out, "L1_") == 1,
-    "line 1 content must not be duplicated by a tail window",
-  )
-}
 
 /** A tail-window caller that miscomputes a non-positive start must clamp to 1. */
 pipeline test_render_numbered_lines_clamps_non_positive_start(task: any) {
@@ -137,62 +76,28 @@ pipeline test_symbol_source_lookup_hint_without_outline_is_not_copy_pasteable(
   )
 }
 
-pipeline test_grounded_context_keeps_plain_file_content(harness: Harness, task: any) {
+pipeline test_no_compact_pin_flag_drives_result_format_marker(harness: Harness, task: any) {
   with_temp_dir(
     harness.fs,
     { dir ->
-      const path = path_join(dir, "hash.txt")
-      const content = "alpha\nbeta\n"
-      harness.fs.write_text(path, content)
-      const out = render_grounded_file_context(harness, path, content)
-      assert(out.contains(content), "the model must see the exact file text")
-      assert(!out.contains("Content hash:"), "the default snapshot has no hash requirement")
+      const path = path_join(dir, "example.py")
+      harness.fs.write_text(path, "answer = 42\n")
+      for variant in ["on", "off"] {
+        feature_flags_reset_freeze()
+        with_capability_fixtures(
+          harness.testing,
+          feature_flag_input_mocks({"harness.compaction.no_compact_pin": variant}),
+          { _ ->
+            const out = render_edited_window(harness, path, {line: 1, end_line: 1})
+            assert(out.contains("answer = 42"), "the real file renderer must execute")
+            assert_eq(out.contains("[no-compact]\n```"), variant == "on")
+            assert(!out.contains(" \n```"), "the heading has no trailing space; got:\n${out}")
+          },
+        )
+      }
+      feature_flags_reset_freeze()
     },
   )
-}
-
-pipeline test_grounded_context_omits_marker_when_flag_off(harness: Harness, task: any) {
-  // Small inline file => the live-file-view headings are emitted. Default (no
-  // overlay) => OFF => the headings render but carry no marker, and there is no
-  // dangling trailing space where the marker used to be spliced.
-  const out = render_grounded_file_context(harness, "src/foo.py", "def a():\n    return 1\n")
-  assert(
-    out.contains("## Exact current file text"),
-    "the exact-text heading still renders; got:\n${out}",
-  )
-  assert(
-    out.contains("## Current file with 1-based line numbers"),
-    "the numbered-lines heading still renders; got:\n${out}",
-  )
-  assert(
-    !out.contains("[no-compact]"),
-    "with the treatment OFF (default) no heading carries the marker",
-  )
-  assert(
-    !out.contains(" \n```"),
-    "no dangling space where the OFF marker was spliced; got:\n${out}",
-  )
-}
-
-pipeline test_no_compact_pin_flag_drives_result_format_marker(harness: Harness, task: any) {
-  for variant in ["on", "off"] {
-    feature_flags_reset_freeze()
-    with_capability_fixtures(
-      harness.testing,
-      feature_flag_input_mocks({"harness.compaction.no_compact_pin": variant}),
-      { _ ->
-        const out = render_grounded_file_context(harness, "src/example.py", "answer = 42\n")
-        assert(out.contains("answer = 42"), "the real file renderer must execute")
-        assert_eq(out.contains("## Exact current file text [no-compact]"), variant == "on")
-        assert_eq(
-          out.contains("## Current file with 1-based line numbers [no-compact]"),
-          variant == "on",
-        )
-        assert_eq(out.contains("[no-compact]"), variant == "on")
-      },
-    )
-  }
-  feature_flags_reset_freeze()
 }
 
 /**
@@ -558,6 +463,46 @@ pipeline test_render_symbol_line_golden_formats(task: any) {
     render_symbol_line(nosig, "compact_kind") == "  var count",
     "compact_kind (no sig) must fall back to the name; got: ${render_symbol_line(nosig, "compact_kind")}",
   )
+}
+
+/**
+ * A file of 61 to 100 lines over 12,000 bytes: the view after a whole-file
+ * write left out every line after the 60th and still said it showed the last 40.
+ */
+pipeline test_short_wide_file_keeps_every_line_after_a_whole_file_write(harness: Harness) {
+  const active = agent_session_init(
+    harness.agent,
+    "write a short wide file",
+    nil,
+    {session_id: "result-format-short-wide-file"},
+  )
+  const session = active.session_id ?? ""
+  reset_structural_working_set(harness.runtime, session)
+  with_edit_workspace(
+    pick(harness, ["fs", "testing"]),
+    deterministic_edit_mocks(),
+    { dir ->
+      const path = path_join(dir, "notes.txt")
+      let lines: list<string> = []
+      for number in 1..=79 {
+        lines = lines + ["note ${number}"]
+      }
+      const content = join(lines + ["x".repeat(12500)], "\n")
+      const result = to_string(
+        agent_edit(harness, {action: "create", path: path, content: content}),
+      )
+      assert(result.contains("80 lines"), "the edit tool wrote the file; got: ${result}")
+      const view = json_stringify(
+        evaluate_structural_working_set_reminders(harness, {session: {id: session}}),
+      )
+      assert(view.contains("note 60"), "the view reaches line 60; got: ${view}")
+      assert(view.contains("note 61"), "the view goes on after line 60; got: ${view}")
+      assert(view.contains("note 79"), "the view reaches the short lines at the end")
+      assert(view.contains("truncated at 9000 bytes"), "what the size limit cuts is marked as cut")
+    },
+  )
+  agent_session_finalize(harness.agent, session, "done")
+  reset_structural_working_set(harness.runtime, session)
 }
 
 pipeline test_whole_file_snapshot_refreshes_structural_file_view(harness: Harness, task: any) {

@@ -146,11 +146,8 @@ final class CrashCopiesTests: XCTestCase {
         draft.markAsUnsavedDraft()
         copies.update([draft])
         copies.finish()
-        func left() async throws -> RecoverableFile {
-            let left = await nextRun().left(in: one)
-            return try XCTUnwrap(left.first)
-        }
-        let file = try await left()
+        let left = await nextRun().left(in: one)
+        let file = try XCTUnwrap(left.first)
         XCTAssertEqual(file.destination(openDocuments: [:]), draft.filePath)
         XCTAssertNil(file.warning(openDocuments: [:]))
 
@@ -160,15 +157,14 @@ final class CrashCopiesTests: XCTestCase {
         XCTAssertNotNil(file.warning(openDocuments: [draft.filePath: other]))
 
         try "a real file".write(toFile: draft.filePath, atomically: true, encoding: .utf8)
-        let later = try await left()
-        XCTAssertEqual(later.destination(openDocuments: [:]), one + "/Untitled-1.py")
+        XCTAssertEqual(file.destination(openDocuments: [:]), one + "/Untitled-1.py", "the file came after the copy was read")
     }
 
     func testTheRowSaysWhenRestoringReplacesNewerText() async throws {
         let edited = document("a.txt", in: one, typed: "typed")
         copies.update([edited])
         copies.finish()
-        var left = await nextRun().left(in: one)
+        let left = await nextRun().left(in: one)
         XCTAssertEqual(left.map(\.changedOnDisk), [false])
         XCTAssertNil(left[0].warning(openDocuments: [:]))
         XCTAssertNil(left[0].warning(openDocuments: [edited.filePath: edited]), "the same text is no loss")
@@ -176,8 +172,7 @@ final class CrashCopiesTests: XCTestCase {
         XCTAssertNotNil(left[0].warning(openDocuments: [edited.filePath: other]))
 
         try "changed since\n".write(toFile: one + "/a.txt", atomically: true, encoding: .utf8)
-        left = await nextRun().left(in: one)
-        XCTAssertEqual(left.map(\.changedOnDisk), [true])
+        XCTAssertEqual(left.map(\.changedOnDisk), [true], "the file changed after the copy was read")
         XCTAssertNotNil(left[0].warning(openDocuments: [:]))
     }
 

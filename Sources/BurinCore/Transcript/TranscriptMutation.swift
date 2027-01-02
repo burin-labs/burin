@@ -33,7 +33,7 @@ public struct ToolCallPatch: Sendable, Equatable {
     /// Audit metadata from `std/llm/tool_middleware`. Merged with any
     /// existing audit on the entry — `summary` and `kind` overwrite,
     /// `layers` are appended (deduped) so multi-arrival audit events
-    /// (e.g. `with_required_reason` then `with_summary`) compose
+    /// (e.g. `with_summary` then `with_consent`) compose
     /// rather than clobber.
     public var audit: ToolCallAudit?
     public var endedAt: Date?

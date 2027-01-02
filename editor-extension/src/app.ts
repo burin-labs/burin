@@ -95,7 +95,7 @@ export function activateBurinExtension(host: BurinExtensionHost): Disposable {
   register("burin.shareSession", (state) => shareSession(host, state))
   register("burin.exportSession", (state) => exportSession(host, state))
   register("burin.showWorkflowTriggerRuns", () => showWorkflowTriggerRuns(host))
-  register("burin.openNative", (state) => openNative(host, state))
+  register("burin.openNative", () => openNative(host))
   register("burin.refreshStatus", (state) => refreshStatus(host, state, status))
 
   status.show()
@@ -338,18 +338,14 @@ async function showWorkflowTriggerRuns(host: BurinExtensionHost): Promise<void> 
   )
 }
 
-async function openNative(host: BurinExtensionHost, state: ExtensionState): Promise<void> {
+async function openNative(host: BurinExtensionHost): Promise<void> {
   const config = readConfig(host)
-  const sessionId = state.activeSessionId
-  const context = collectEditorContext(host, config)
-  const url = new URL(`${config.nativeUriScheme}://open`)
-  if (context.workspaceRoot) {
-    url.searchParams.set("workspace", context.workspaceRoot)
-  }
-  if (sessionId) {
-    url.searchParams.set("session", sessionId)
-  }
-  const opened = await host.env.openExternal(host.Uri.parse(url.toString()))
+  const { workspaceRoot } = collectEditorContext(host, config)
+  // The app does not read "+" as a space, which URLSearchParams would write.
+  const query = workspaceRoot ? `?path=${encodeURIComponent(workspaceRoot)}` : ""
+  const opened = await host.env.openExternal(
+    host.Uri.parse(`${config.nativeUriScheme}://open${query}`),
+  )
   if (!opened) {
     await host.window.showWarningMessage(host.l10n.t("Could not open the Burin Code native app."))
   }

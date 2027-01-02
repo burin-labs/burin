@@ -32,7 +32,7 @@
     },
     "selected_mode": {
       "type": "string",
-      "enum": ["agent", "research", "plan", "ask"]
+      "enum": ["agent", "plan", "ask"]
     },
     "selected_tool_format": {
       "type": "string"

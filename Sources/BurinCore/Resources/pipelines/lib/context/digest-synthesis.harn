@@ -34,20 +34,6 @@ fn limited_lines(values: list, limit: int, prefix: string, code: bool) -> string
   return out
 }
 
-fn first_test_command(profile: dict) -> string {
-  const commands = profile?.testCommands ?? profile?.test_commands ?? {}
-  guard type_of(commands) == "dict" else {
-    return ""
-  }
-  for key in keys(commands).sorted() {
-    const command = to_string(commands[key] ?? "").trim()
-    if command {
-      return command
-    }
-  }
-  return ""
-}
-
 pub fn sanitize_context_digest_import_block(raw: string) -> string {
   const trimmed = to_string(raw ?? "").trim()
   guard trimmed else {
@@ -102,19 +88,13 @@ fn scanner_language(directory: string, files: list) -> string {
   return selected
 }
 
-fn verification_facts_section(metadata: dict, profile: dict, test_command: string) -> string {
+/** Names no test command: `lib/project/checks.harn` owns which one this project uses. */
+fn verification_facts_section(metadata: dict) -> string {
   const build_command = text_field(metadata, "codebase", "buildCommand")
   const lint_command = text_field(metadata, "classification", "lintCommand")
-  const fast_check = to_string(profile?.fastCheck ?? profile?.fast_check ?? "").trim()
   let facts = []
   if build_command {
     facts = facts + ["- Build: `${build_command}`"]
-  }
-  if fast_check {
-    facts = facts + ["- Fast check: `${fast_check}`"]
-  }
-  if test_command {
-    facts = facts + ["- Test: `${test_command}`"]
   }
   if lint_command {
     facts = facts + ["- Lint: `${lint_command}`"]
@@ -146,8 +126,6 @@ fn test_digest(harness: Harness, entry: dict, files: list, behavior_notes: dict)
   }
   const profile = language_catalog_profile(harness, language)
   const language_name = to_string(profile?.name ?? profile?.language ?? language)
-  const metadata_command = text_field(metadata, "test", "command")
-  const test_command = metadata_command ? metadata_command : first_test_command(profile)
   let body = "# Create test file in ${directory ? directory : "."}/\n\n"
     + "## Language: ${language_name}\n"
   const framework = text_field(metadata, "test", "framework")
@@ -214,7 +192,7 @@ fn test_digest(harness: Harness, entry: dict, files: list, behavior_notes: dict)
   if namespace_warning {
     body = body + "## Namespace rules\n${namespace_warning}\n\n"
   }
-  body = body + verification_facts_section(metadata, profile, test_command)
+  body = body + verification_facts_section(metadata)
   const notes = relevant_behavior_notes(metadata, behavior_notes)
   if len(notes) > 0 {
     body = body + "## Known gotchas\n" + limited_lines(notes, len(notes), "- ", false) + "\n"
@@ -244,7 +222,6 @@ fn test_digest(harness: Harness, entry: dict, files: list, behavior_notes: dict)
     task_type: "tests",
     directory: directory ? directory : nil,
     body: body,
-    test_command: test_command ? test_command : nil,
   }
 }
 
@@ -288,9 +265,7 @@ fn source_digest(harness: Harness, entry: dict, files: list) {
   if file_pattern {
     body = body + "## File creation pattern\n${file_pattern}\n\n"
   }
-  const metadata_command = text_field(metadata, "test", "command")
-  const test_command = metadata_command ? metadata_command : first_test_command(profile)
-  body = body + verification_facts_section(metadata, profile, test_command)
+  body = body + verification_facts_section(metadata)
   return {
     id: "source-${safe_directory_slug(directory)}",
     name: "Working in ${directory ? directory : "."}",
@@ -298,7 +273,6 @@ fn source_digest(harness: Harness, entry: dict, files: list) {
     task_type: "feature",
     directory: directory ? directory : nil,
     body: body,
-    test_command: nil,
   }
 }
 
@@ -397,7 +371,6 @@ fn deduplicate_digests(digests: list) -> list {
             directory: parent ? parent : nil,
             source_directories: directories,
             body: promoted_body(to_string(first?.body ?? ""), parent),
-            test_command: first?.test_command,
           },
         ]
     }

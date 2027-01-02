@@ -16,13 +16,14 @@ enum AccessibilityProbe {
             NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: enabled, with: "AXEnhancedUserInterface")
     }
 
-    static func elements(_ label: String, in root: NSView) -> [NSAccessibilityProtocol] {
+    /// Plain SwiftUI text gives its words as its value, not as its label.
+    static func elements(_ words: String, asValue: Bool = false, in root: NSView) -> [NSAccessibilityProtocol] {
+        let read = asValue ? #selector(NSView.accessibilityValue) : #selector(NSView.accessibilityLabel)
         func search(_ node: Any) -> [NSAccessibilityProtocol] {
             guard let node = node as? NSObject, node.responds(to: #selector(NSView.accessibilityChildren)) else { return [] }
             let children = node.perform(#selector(NSView.accessibilityChildren))?.takeUnretainedValue() as? [Any] ?? []
-            let name = node.responds(to: #selector(NSView.accessibilityLabel))
-                ? node.perform(#selector(NSView.accessibilityLabel))?.takeUnretainedValue() as? String : nil
-            let own = name == label ? [unsafeBitCast(node, to: NSAccessibilityProtocol.self)] : []
+            let found = node.responds(to: read) ? node.perform(read)?.takeUnretainedValue() as? String : nil
+            let own = found == words ? [unsafeBitCast(node, to: NSAccessibilityProtocol.self)] : []
             return own + children.flatMap(search)
         }
         return search(root)

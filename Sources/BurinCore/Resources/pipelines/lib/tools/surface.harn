@@ -1,7 +1,6 @@
 import { runtime_introspection_tools } from "std/agent/introspection"
 import { ToolRegistry } from "std/tools"
 import { agent_computer, computer_tool_envelope } from "../host/computer"
-import { precise_edit_schema_compact_enabled } from "../host/precise-edit-tools"
 import { host_pipeline_input, host_workspace } from "../host/runtime"
 import { bundle_handler } from "../index/bundle"
 import { code_bundle_handler } from "../index/code_bundle"
@@ -21,7 +20,7 @@ import {
   edit_dependency_key_params,
   edit_dependency_range_params,
 } from "./dependency-keys"
-import { edit_schema_is_compact, profile_edit_actions } from "./edit-action-contract"
+import { profile_edit_actions } from "./edit-action-contract"
 pub import { edit_tool_parameters } from "./edit-tool-parameters"
 import { define_folder_tools } from "./folders"
 import { GIT_TOOL_INPUT_SCHEMA } from "./git"
@@ -125,16 +124,18 @@ pub fn define_edit_tool(harness: Harness, tools: ToolRegistry, options: dict = {
   const style_guidance =
     "Preserve surrounding style (indentation width/tabs, quote/string style, punctuation, blank-line density, nearby helper/import patterns) unless the task asks to reformat."
   const slim_actions = profile_edit_actions(options)
-  const edit_description = if precise_edit_schema_compact_enabled(harness)
-    && !edit_schema_is_compact(options) {
-    harness.fs.render_prompt(
-      "@partials/edit-schema-compact.harn.prompt",
-      {multiline_guidance: multiline_guidance},
-    )
-  } else if len(slim_actions) > 0 {
+  const edit_description = if len(slim_actions) > 0 {
     slim_edit_description(harness, options, style_guidance, multiline_guidance)
   } else {
-    "Precise workspace edit. Measure twice, cut once: ground the exact current target (snapshot, `look`, `search`, or outline) before changing existing code, then pick the NARROWEST action whose preconditions hold. **Every action requires `path` — on every call, including retries.** **Every call also requires an explicit `action`, except the `ops` batch below; `anchor` + `content` is ambiguous between `insert_before`, `insert_after`, and `replace_range`, so name the one you mean.** ${edit_wrong_action_guard()} ${style_guidance} ${multiline_guidance}\n\nActions (required fields in parens):\n- `create`(content) — new file; add `overwrite: true` to replace an existing one, and use it with full intended content for files you broke with earlier edits instead of stacking line-range repairs. To remove a file use `delete({ path: \"...\" })`, never an empty overwrite.\n- `append`(content) — plain EOF add; prefer a grounded `insert_after`/`exact_patch` in syntax-sensitive code.\n- `replace_body`(function_name, new_body) — one confirmed function/method body, signature and braces preserved. NOT for classes/structs/enums/modules/test macros/whole files.\n- `replace_symbol`(symbol_name, new_text) — exactly one isolatable declaration.\n- `insert_function`(name, signature, body) — new top-level function; optional `position` end/start/after:Sym/before:Sym. `insert_method`(class, name, signature, body) — new member inside a type. `add_import`(import_statement). `remove_symbol`(function_name).\n- `replace_range`/`insert_after`/`insert_before`/`delete_range`(range_start or `anchor`, plus content) — macro/test blocks, localized whole type/class rewrites, localized insertions, or uncertain symbol kind. `anchor` (exact current line or unique substring) is safer than a guessed line number.\n- `exact_patch`(old_string, new_string) — one unique current span; copy `old_string` verbatim with enough surrounding context.\n- `ops` batch: omit top-level `action` and pass `ops: [...]` for several coordinated edits on the SAME `path`."
+    harness.fs.render_prompt(
+      "prompts/surface/edit.harn.prompt",
+      {
+        wrong_action_guard: edit_wrong_action_guard(),
+        style_guidance: style_guidance,
+        multiline_guidance: multiline_guidance,
+      },
+    )
+      .trim()
   }
   return tool_define(
     tools,
@@ -240,7 +241,7 @@ pub fn tool_contracts(
   tools = tool_define(
     tools,
     "search",
-    "Search project text. Default grep-like (exact symbol, literal substring, or regex-like pattern); use `intent: \"identifier\"` for an O(1) inverted-index lookup of exhaustive exact-identifier hits.",
+    "Search project text, grep-like by default. `intent: \"identifier\"` lists every exact hit of one identifier.",
     {
       compact: true,
       namespace: "read",
@@ -249,39 +250,27 @@ pub fn tool_contracts(
       parameters: {
         query: {
           type: "string",
-          description:
-            "Exact identifier, literal substring, or regex-like text pattern to find. `pattern` and `word` are accepted as aliases.",
+          description: "Identifier, literal substring, or regex-like pattern to find.",
           required: false,
         },
         pattern: {type: "string", description: "Alias for `query`.", required: false},
-        word: {
-          type: "string",
-          description: "Alias for `query`, especially with intent=identifier.",
-          required: false,
-        },
+        word: {type: "string", description: "Alias for `query`.", required: false},
         file_glob: {
           type: "string",
-          description: "Optional glob to narrow the search; `!glob` excludes instead",
+          description: "Glob to narrow the search; `!glob` excludes.",
           required: false,
         },
         rank_query: {
           type: "string",
-          description:
-            "Optional semantic phrase for reranking broad literal searches; the literal `query`/`pattern` is still the only text matched.",
+          description: "Phrase for reranking broad results; only `query` is matched.",
           required: false,
         },
         path: {
           type: "string",
-          description:
-            "Optional directory (workspace-relative) to scope the search to; defaults to the whole project. `folder` is accepted as an alias.",
+          description: "Workspace-relative directory to search; defaults to the whole project.",
           required: false,
         },
-        intent: {
-          type: "string",
-          description:
-            "Optional dispatch: text (default — project grep) or identifier (O(1) inverted-index hits)",
-          required: false,
-        },
+        intent: {type: "string", description: "text (default) or identifier.", required: false},
         max_results: {
           type: "number",
           description: "Maximum hits for intent=identifier (default 80)",
@@ -290,7 +279,7 @@ pub fn tool_contracts(
         literal: {
           type: "boolean",
           description:
-            "Match `query` as a literal fixed string instead of a regex; set this when searching for a line of code with `(`, `)`, `.`, `[`, `*`, etc. (`fixed_strings` is an alias).",
+            "Match `query` as fixed text, not a regex; set it for code containing `(`, `.`, `[`, `*`, etc.",
           required: false,
         },
         fixed_strings: {
@@ -301,7 +290,7 @@ pub fn tool_contracts(
         regex: {
           type: "boolean",
           description:
-            "Force strict regex matching of `query` (overrides a literal default). Invalid regex patterns return structured `invalid_regex` feedback instead of falling back to literal.",
+            "Force strict regex matching; an invalid pattern returns `invalid_regex` instead of a literal search.",
           required: false,
         },
       },
@@ -311,19 +300,13 @@ pub fn tool_contracts(
   tools = tool_define(
     tools,
     "delete",
-    "Delete one workspace file. Use this for whole-file removals, stale test cleanup, and the delete half of a rename/move. Pass the project-relative `path` of the file to remove; for partial line deletion use `edit` with `action: \"delete_range\"` instead.",
+    "Delete one workspace file, including the delete half of a move. To delete lines use `edit` with `action: \"delete_range\"`.",
     {
       compact: true,
       namespace: "write",
       executor: "harn",
       handler: { args -> delete_handler(harness, args) },
-      parameters: {
-        path: {
-          type: "string",
-          description: "Project-relative path of the file to delete.",
-          required: true,
-        },
-      },
+      parameters: {path: {type: "string", description: "Workspace-relative file.", required: true}},
       returns: {type: "string"},
     },
   )
@@ -332,7 +315,7 @@ pub fn tool_contracts(
   tools = tool_define(
     tools,
     "scan_workspace",
-    "Structural AST/code scan returning matches plus data tables. Use only for syntactic code patterns with `pattern` + `language` (e.g. `console.log($ARG)`). Not for bare identifiers, quoted strings, regex, or text lookup; for known files use `look`, and when Selected tools includes `search`, use `search({ query: \"...\" })` for literal text or identifiers.",
+    "Structural AST scan. Use only for syntactic code patterns with `pattern` + `language` (e.g. `console.log($ARG)`). Not for bare identifiers, quoted strings, regex, or text lookup; for known files use `look`, and when Selected tools includes `search`, use it for literal text or identifiers.",
     {
       compact: true,
       namespace: "read",
@@ -342,35 +325,25 @@ pub fn tool_contracts(
         pattern: {
           type: "string",
           description:
-            "Inline structural AST/code pattern such as `console.log($ARG)`. Requires `language`. Do not pass bare identifiers (`Tokenize`), quoted strings, regex (`\\.ok\\(`), or literal text.",
+            "Inline structural AST/code pattern; requires `language`. Do not pass bare identifiers, quoted strings, regex, or literal text.",
           required: false,
         },
         language: {
           type: "string",
-          description:
-            "Rule language for inline `pattern`, e.g. javascript, typescript, swift, harn, rust.",
+          description: "Language of `pattern`, e.g. typescript, swift, rust.",
           required: false,
         },
         paths: {
           type: "array",
           items: {type: "string"},
-          description: "Workspace files or directories to scan. Defaults to the workspace root.",
+          description: "Files or directories to scan; defaults to the workspace root.",
           required: false,
         },
-        path: {
-          type: "string",
-          description: "Single-file or directory alias for `paths`.",
-          required: false,
-        },
-        max_files: {
-          type: "integer",
-          description: "Maximum files to scan (default 2000, max 10000).",
-          required: false,
-        },
+        path: {type: "string", description: "Single-path alias for `paths`.", required: false},
+        max_files: {type: "integer", description: "Default 2000, max 10000.", required: false},
         max_matches: {
           type: "integer",
-          description:
-            "Maximum match rows returned inline (default 200, max 1000). Data tables still carry totals.",
+          description: "Match rows returned (default 200, max 1000).",
           required: false,
         },
       },
@@ -381,7 +354,7 @@ pub fn tool_contracts(
   tools = tool_define(
     tools,
     "glob",
-    "Find workspace files by a glob-like path pattern (e.g. `Tests/**/Providers/*.swift`, `**/providers.toml`); use `search` for text inside files and `look` for a known file.",
+    "Find workspace files by path pattern; use `search` for text inside files and `look` for a known file.",
     {
       compact: true,
       namespace: "read",
@@ -390,24 +363,18 @@ pub fn tool_contracts(
       parameters: {
         pattern: {
           type: "string",
-          description:
-            "Workspace-relative glob-like file path pattern, for example `Tests/**/Providers/*.swift` or `**/package.json`.",
+          description: "Workspace-relative glob, e.g. `Tests/**/*.swift` or `**/package.json`.",
           required: true,
         },
         folder: {
           type: "string",
-          description: "Optional workspace-relative folder to search from.",
+          description: "Workspace-relative folder to start from.",
           required: false,
         },
-        limit: {
-          type: "number",
-          description: "Maximum matching files to return (default 80, max 500).",
-          required: false,
-        },
+        limit: {type: "number", description: "Default 80, max 500.", required: false},
         max_depth: {
           type: "number",
-          description:
-            "Maximum directory levels below `folder` to descend; 0 searches only the folder itself.",
+          description: "Directory levels below `folder`; 0 is the folder itself.",
           required: false,
         },
         max_results: {type: "number", description: "Alias for `limit`.", required: false},
@@ -422,7 +389,7 @@ pub fn tool_contracts(
   tools = tool_define(
     tools,
     "run_codemod",
-    "Preview or apply a Harn rule-engine codemod. Dry-run is the default and returns per-file unified diffs, safety buckets, and a `preview_id`. To write, rerun with `dry_run: false` and the current `preview_id`; the handler recomputes the preview and refuses stale previews or changes above behavior-preserving safety.",
+    "Preview or apply one structural rewrite across files. The default dry run returns diffs and a `preview_id`. To write, review the diffs, then rerun with `dry_run: false` and the current `preview_id`; stale previews and changes above behavior-preserving safety are refused.",
     {
       compact: true,
       namespace: "write",
@@ -431,71 +398,59 @@ pub fn tool_contracts(
       parameters: {
         pattern: {
           type: "string",
-          description:
-            "Inline structural pattern for a one-off codemod. Requires `language` and `fix`.",
+          description: "Inline structural pattern; requires `language`, `fix`, and `safety`.",
           required: false,
         },
         language: {
           type: "string",
-          description:
-            "Rule language for inline `pattern`, e.g. javascript, typescript, swift, harn, rust.",
+          description: "Language of `pattern`, e.g. typescript, swift, rust.",
           required: false,
         },
-        fix: {type: "string", description: "Inline fix template for `pattern`.", required: false},
+        fix: {type: "string", description: "Replacement template for `pattern`.", required: false},
         safety: {
           type: "string",
           description:
-            "Safety class for inline codemods, and REQUIRED whenever you pass `pattern` + `fix`. Only `format-only` and `behavior-preserving` can be applied; omitting this defaults the rule to `scope-local`, which is above that ceiling, so the rewrite would be computed and then refused. Use `behavior-preserving` for a mechanical rewrite that preserves semantics, `format-only` for whitespace.",
+            "REQUIRED with `pattern` + `fix`: `behavior-preserving` for a mechanical rewrite that preserves semantics, `format-only` for whitespace. Only these two can be applied.",
           required: false,
         },
         rule_toml: {
           type: "string",
-          description: "Full TOML codemod rule source with a top-level `fix`.",
+          description: "TOML rule source with a top-level `fix`.",
           required: false,
         },
         rule_path: {
           type: "string",
-          description: "Workspace path to one TOML codemod rule.",
+          description: "Workspace path to one TOML rule.",
           required: false,
         },
         rule_pack: {
           type: "string",
-          description:
-            "Workspace path to a directory of TOML rules; non-codemod rules are skipped.",
+          description: "Workspace directory of TOML rules.",
           required: false,
         },
         rule_id: {
           type: "string",
-          description: "Rule id to resolve from .harn/rules, .burin/rules, rules, or rules/std.",
+          description: "Rule id from .harn/rules, .burin/rules, rules, or rules/std.",
           required: false,
         },
         paths: {
           type: "array",
           items: {type: "string"},
-          description: "Workspace files or directories to codemod. Defaults to the workspace root.",
+          description: "Files or directories to change; defaults to the workspace root.",
           required: false,
         },
-        path: {
-          type: "string",
-          description: "Single-file or directory alias for `paths`.",
-          required: false,
-        },
+        path: {type: "string", description: "Single-path alias for `paths`.", required: false},
         dry_run: {
           type: "boolean",
-          description:
-            "Default true. Set false only after reviewing the returned diffs and passing `preview_id`.",
+          description: "Default true. Set false only after reviewing the diffs.",
           required: false,
         },
         preview_id: {
           type: "string",
-          description: "Preview id returned by a dry run. Required when `dry_run: false`.",
+          description: "From the dry run; required with `dry_run: false`.",
           required: false,
         },
-        max_files: {
-          type: "integer",
-          description: "Maximum files to scan (default 2000, max 10000).",
-          required: false,
-        },
+        max_files: {type: "integer", description: "Default 2000, max 10000.", required: false},
       },
       policy: {
         path_params: ["path", "paths"],
@@ -510,34 +465,27 @@ pub fn tool_contracts(
   tools = tool_define(
     tools,
     "find_references",
-    "Find every place a code symbol (function, type/class, or module-level name) is REFERENCED across the whole repository, in ONE read-only call. Strongly prefer this over a series of `search` calls when you are about to change, move, or delete a symbol and need to find each use first: when you know the exact symbol position, pass `path` + 1-based `line`/`col` to prefer live LSP semantic references; otherwise it falls back to the typed code graph — call sites come back as exact `path:line` locations and cross-file references as the set of files that use the name — so you can drive a precise, grounded multi-site edit. It also reports where the symbol is DEFINED in fallback mode, so an unknown name is reported as not-found rather than silently empty. This tool only READS — it never edits; follow it with `edit` (or `rename_symbol` for a pure rename) to make the changes.",
+    "Find every use of a function, type/class, or module-level name across the repository, read-only. Strongly prefer this over a series of `search` calls before you change, move, or delete a symbol. If you know its position, pass `path` + `line` + `col` for more exact results.",
     {
       compact: true,
       namespace: "read",
       executor: "harn",
       handler: { args -> typed_find_references_handler(harness, args, harness.tools) },
       parameters: {
-        symbol: {
-          type: "string",
-          description: "The function, type, or module-level name to find references for.",
-          required: true,
-        },
+        symbol: {type: "string", description: "Name to look up.", required: true},
         path: {
           type: "string",
-          description:
-            "Optional workspace-relative file containing the symbol. Provide with `line` and `col` to prefer LSP semantic references.",
+          description: "Workspace-relative file containing the symbol.",
           required: false,
         },
         line: {
           type: "integer",
-          description:
-            "Optional 1-based line of the symbol location. Requires `path` and `col` for the LSP path.",
+          description: "1-based; requires `path` and `col`.",
           required: false,
         },
         col: {
           type: "integer",
-          description:
-            "Optional 1-based column/character of the symbol location. Requires `path` and `line` for the LSP path.",
+          description: "1-based; requires `path` and `line`.",
           required: false,
         },
       },
@@ -575,13 +523,7 @@ pub fn tool_contracts(
       executor: "harn",
       handler: { args -> handler_verify(harness, args, options?.verifier_authority) },
       prepare: { args -> prepare_verify(harness, args, dispatch) },
-      parameters: {
-        reason: {
-          type: "string",
-          description: "Optional short reason for command-policy audit context.",
-          required: false,
-        },
-      },
+      parameters: {},
       policy: run_runtime_policy(),
       returns: RUN_TOOL_OUTPUT_SCHEMA,
     },
@@ -590,7 +532,7 @@ pub fn tool_contracts(
   tools = tool_define(
     tools,
     "poll_command",
-    "Check a background command handle returned by `run({ background: true })` without blocking. If the command is still running, returns the handle status plus a bounded live-output preview when output exists; if it completed, returns the same formatted command result and output artifact path as `run`.",
+    "Check a background command without blocking. Returns its status and recent output, or the full result once it has finished.",
     {
       compact: true,
       namespace: "execute",
@@ -599,7 +541,7 @@ pub fn tool_contracts(
       parameters: {
         handle_id: {
           type: "string",
-          description: "Handle returned by `run({ background: true })`.",
+          description: "From `run({ background: true })`.",
           required: true,
         },
       },
@@ -610,7 +552,7 @@ pub fn tool_contracts(
   tools = tool_define(
     tools,
     "wait_command",
-    "Wait for a background command handle returned by `run({ background: true })`. Use this once you need the build/test result; it returns the same formatted command result and output artifact path as `run`.",
+    "Wait for a background command once you need its result; returns the same result as `run`.",
     {
       namespace: "execute",
       executor: "harn",
@@ -618,14 +560,10 @@ pub fn tool_contracts(
       parameters: {
         handle_id: {
           type: "string",
-          description: "Handle returned by `run({ background: true })`.",
+          description: "From `run({ background: true })`.",
           required: true,
         },
-        timeout_ms: {
-          type: "number",
-          description: "Maximum time to wait in milliseconds. Defaults to 60000.",
-          required: false,
-        },
+        timeout_ms: {type: "number", description: "Default 60000.", required: false},
       },
       policy: background_handle_runtime_policy(),
       returns: RUN_TOOL_OUTPUT_SCHEMA,
@@ -634,7 +572,7 @@ pub fn tool_contracts(
   tools = tool_define(
     tools,
     "kill_command",
-    "Cancel a background command handle returned by `run({ background: true })` when it is no longer useful.",
+    "Cancel a background command that is no longer useful.",
     {
       namespace: "execute",
       executor: "harn",
@@ -642,13 +580,12 @@ pub fn tool_contracts(
       parameters: {
         handle_id: {
           type: "string",
-          description: "Handle returned by `run({ background: true })`.",
+          description: "From `run({ background: true })`.",
           required: true,
         },
         wait_result_ms: {
           type: "number",
-          description:
-            "Optional milliseconds to wait for a final killed-result payload. Defaults to 1000.",
+          description: "Time to wait for the final result. Default 1000.",
           required: false,
         },
       },
@@ -678,19 +615,15 @@ pub fn tool_contracts(
   tools = tool_define(
     tools,
     "look",
-    "Read/inspect workspace by path. `file` alone returns full numbered content for small files (≤${to_string(look_small_file_lines)} lines) or a symbol outline for larger ones; add `intent: \"read\"` + `offset`/`limit` for a raw line range, or `folder` for a directory listing. `query` searches the symbol index (scope with `file`/`folder`); prefer `search({ query })` when `search` is in Selected tools. Other `intent`s: `full_text` (one symbol's source; requires file+query), `search` (text matches; requires query), `diagnostics` (LSP errors for a file), `changes` (turn version log), `hot` (recently-edited files), `callers` (reverse-dependency edges — the impact-analysis query before a non-trivial refactor).",
+    "Read/inspect workspace by path. `file` alone returns numbered content for small files (≤${to_string(look_small_file_lines)} lines) or a symbol outline for larger ones; add `intent: \"read\"` + `offset`/`limit` for a raw line range, or pass `folder` for a directory listing. `query` searches the symbol index; prefer `search` when it is in Selected tools. Other `intent`s: `full_text` (one symbol's source; requires file+query), `search` (text matches; requires query), `diagnostics` (errors in a file), `changes` (edits this turn), `hot` (recently edited files), `callers` (files that depend on this one; check before a non-trivial refactor).",
     {
       compact: true,
       namespace: "read",
       executor: "harn",
       handler: { args -> typed_look_handler(harness, args, options) },
       parameters: {
-        query: {
-          type: "string",
-          description: "Symbol name or partial name to search for",
-          required: false,
-        },
-        file: {type: "string", description: "File path; `path` alias accepted.", required: false},
+        query: {type: "string", description: "Full or partial symbol name.", required: false},
+        file: {type: "string", description: "File path.", required: false},
         folder: {
           type: "string",
           description: "Directory to list or scope lookup.",
@@ -699,7 +632,7 @@ pub fn tool_contracts(
         intent: {
           type: "string",
           description:
-            "outline (default), search (text matches; query), read (raw lines), full_text (one symbol; file+query), diagnostics, changes, hot, callers.",
+            "outline (default), search, read (raw lines), full_text (one symbol; file+query), diagnostics, changes, hot, callers.",
           required: false,
         },
         offset: {
@@ -709,14 +642,13 @@ pub fn tool_contracts(
         },
         limit: {
           type: "number",
-          description: "Line count for intent=read, or record cap for intent=changes/hot/callers",
+          description: "Lines for intent=read; records for changes/hot/callers.",
           required: false,
         },
         since: {type: "number", description: "Sequence number for intent=changes", required: false},
         direction: {
           type: "string",
-          description:
-            "For intent=callers: \"importers\" (default — reverse edges) or \"imports\" (forward)",
+          description: "For intent=callers: \"importers\" (default) or \"imports\".",
           required: false,
         },
       },
@@ -727,7 +659,7 @@ pub fn tool_contracts(
   tools = tool_define(
     tools,
     "scaffold",
-    "Deterministic template-driven file creation — prefer over edit create for a new file. Default/`create` writes the best matching template and returns a content snapshot + outline for follow-up grounded edits; `list` enumerates templates (optional `language`/`category`); `get` previews the best match for a `path`. If it fails 'File already exists', edit the file instead; if 'No matching template', use edit create. In same-package test files, do not redeclare helpers that already live in sibling test files.",
+    "Create a new file from the best matching template; prefer over edit create for a new file. Returns the content for follow-up edits. If it fails 'File already exists', edit the file instead; if 'No matching template', use edit create. In same-package test files, do not redeclare helpers that already live in sibling test files.",
     {
       compact: true,
       namespace: "write",
@@ -737,28 +669,23 @@ pub fn tool_contracts(
         intent: {
           type: "string",
           description:
-            "Optional dispatch: create (default — create a file), list (enumerate templates), get (inspect best matching template)",
+            "create (default), list (show templates; filter by `language`/`category`), or get (preview the best match for `path`).",
           required: false,
         },
         path: {
           type: "string",
-          description:
-            "Relative path to the file to create, or target path to resolve a template against for intent=get",
+          description: "Workspace-relative file to create or preview.",
           required: false,
         },
         source_path: {
           type: "string",
-          description: "Related source file path when creating a test or resolving a template",
+          description: "Source file a new test covers.",
           required: false,
         },
-        language: {
-          type: "string",
-          description: "Optional language override or filter",
-          required: false,
-        },
+        language: {type: "string", description: "Language override or filter.", required: false},
         category: {
           type: "string",
-          description: "Optional category override or filter such as unit-test",
+          description: "Category override or filter, such as unit-test.",
           required: false,
         },
         id: {type: "string", description: "Exact template id for intent=get", required: false},
@@ -791,7 +718,7 @@ pub fn tool_contracts(
   tools = tool_define(
     tools,
     "bundle",
-    "Batch up to 20 read-only look/search/glob calls into one turn, collapsing multi-file exploration from many turns into one. `ops`: [{call_id, tool, args}]; returns a dict keyed by call_id.",
+    "Batch up to 20 read-only look/search/glob calls into one turn; returns a dict keyed by call_id.",
     {
       compact: true,
       namespace: "read",
@@ -819,7 +746,7 @@ pub fn tool_contracts(
   tools = tool_define(
     tools,
     "code_bundle",
-    "Run a short read-only Harn snippet (NOT JS/Python) that composes look/search/glob through loops, conditionals, and data joins. `snippet` is the Harn body only (no entrypoint wrapper): bind with `let`, `return` a value, call bindings as `look({path})`/`search({query})`/`glob({pattern})`. Limits: 20 child calls, 30s, 64 KiB output; no imports, subprocesses, network, or writes. Prefer `bundle` for a fixed call list and a direct read tool for a single fact.",
+    "Run a short read-only Harn snippet (NOT JS/Python) that combines look/search/glob with loops, conditions, and joins. Limits: 20 child calls, 30s, 64 KiB output; no imports, subprocesses, network, or writes. Prefer `bundle` for a fixed call list and a direct read tool for a single fact.",
     {
       compact: true,
       defer_loading: true,
@@ -830,7 +757,7 @@ pub fn tool_contracts(
         snippet: {
           type: "string",
           description:
-            "Harn snippet body to execute. Bindings: `look({path, offset, limit, intent})`, `search({query, intent, file_glob})`, `glob({pattern, folder, limit})`. Use `let`, `for`, `if`, dict/list literals, and the pure helpers (`len`, `keys`, `values`, `json_parse`, `json_stringify`, `split`, `join`, …). No imports, subprocesses, network, or workspace writes.",
+            "Harn body only, no entrypoint wrapper; `return` a value. Bindings: `look({path, offset, limit, intent})`, `search({query, intent, file_glob})`, `glob({pattern, folder, limit})`. Use `let`, `for`, `if`, dict/list literals, and pure helpers (`len`, `keys`, `values`, `json_parse`, `json_stringify`, `split`, `join`, …).",
           required: true,
         },
         max_operations: {
@@ -840,8 +767,7 @@ pub fn tool_contracts(
         },
         max_output_bytes: {
           type: "integer",
-          description:
-            "Optional cap on combined stdout + return-value size in bytes (default 65536).",
+          description: "Output cap in bytes (default 65536).",
           required: false,
         },
         timeout_ms: {
@@ -1277,7 +1203,7 @@ pub fn tool_contracts(
   tools = tool_define(
     tools,
     "subagent",
-    "Delegate one focused READ-ONLY research/planning subtask to a nested agent (surface: look/search/scan_workspace; no writes, runs, or nested subagents). Returns one concise summary. Use only to split a major task into a clearly-scoped investigation (e.g. how a subsystem works before editing, or planning a multi-file refactor); not for small inspections you can do in a call or two, and not as a substitute for writing code yourself.",
+    "Delegate one focused READ-ONLY research or planning subtask to a nested agent (look/search/scan_workspace; no writes, runs, or nested subagents). Returns one summary. Use only for a clearly scoped investigation within a major task; not for inspections you can do in a call or two, and not as a substitute for writing code yourself.",
     {
       compact: true,
       defer_loading: true,
@@ -1288,19 +1214,19 @@ pub fn tool_contracts(
         category: {
           type: "string",
           description:
-            "One of: `research` (investigate unknown code or behavior), `plan` (design an approach for a complex change), `explore` (survey an unfamiliar area of the repo). Defaults to `research`.",
+            "`research` (default), `plan` (design a complex change), or `explore` (survey an unfamiliar area).",
           required: false,
         },
         task: {
           type: "string",
           description:
-            "Clear, focused task description for the subagent. Be specific about what you need answered or planned. Include concrete file paths, symbol names, or open questions. Avoid vague prompts like 'look around'.",
+            "What you need answered or planned, with concrete file paths, symbol names, or open questions.",
           required: true,
         },
         expected_output: {
           type: "string",
           description:
-            "Optional: describe the shape of the answer you want back (e.g. 'a bulleted list of error types returned by Parse, with the exact line numbers where each is returned'). Weaker models return more useful answers when the shape is specified.",
+            "Shape of the answer, e.g. 'a list of error types returned by Parse, with line numbers'.",
           required: false,
         },
       },
@@ -1317,7 +1243,7 @@ pub fn tool_contracts(
   tools = tool_define(
     tools,
     "dispatch",
-    "Hand INDEPENDENT units of work to PARALLEL write-capable subagents (surface: look/edit/delete/scaffold/run_codemod), then join and return a combined report. Describe the change ONCE in `shared_context`; give each child a short `task` plus the `targets` globs it owns — a child READs anywhere but WRITEs only its targets, so siblings never collide. Children do NOT build/test — after dispatch returns, YOU verify the batch and handle any reported blocker. Use for a bulk change that splits into ~3+ independent units and is not a single mechanical codemod; not for one file, sequentially-dependent work, or small changes. One layer only — children cannot call dispatch or subagent.",
+    "Hand INDEPENDENT units of work to PARALLEL write-capable subagents (look/edit/delete/scaffold/run_codemod) and return a combined report. Children do NOT build/test: afterwards YOU verify the batch and handle any reported blocker. Use for a bulk change that splits into ~3+ independent units and is not a single mechanical codemod; not for one file, sequentially-dependent work, or small changes. Children cannot call dispatch or subagent.",
     {
       compact: true,
       defer_loading: !assistant,
@@ -1329,19 +1255,19 @@ pub fn tool_contracts(
           type: "array",
           items: {type: "object"},
           description:
-            "The units of work, one per child subagent. Each entry is { task: string (what this child must do), targets?: string[] (GLOB patterns for the file path(s) this child may write — scopes its edits and prevents collisions with siblings. The child can READ anywhere; it can only WRITE matching paths. For a rename/move, include a glob that covers BOTH the old and new path, e.g. \"src/users.*\" so the child can create the new file and delete the old one. Omit only when the child legitimately needs repo-wide write), name?: string (short label for progress/reporting), expected_output?: string (the shape of the report you want back) }. Keep entries INDEPENDENT — anything order-dependent must not be split across children.",
+            "One entry per child: { task: string, targets?: string[], name?: string (short label), expected_output?: string (shape of the report) }. `targets` are the GLOB patterns the child may WRITE; it can READ anywhere. For a move, cover BOTH the old and new path, e.g. \"src/users.*\". Omit `targets` only when the child needs repo-wide write. Anything order-dependent must not be split across children.",
           required: true,
         },
         shared_context: {
           type: "string",
           description:
-            "Context that applies to EVERY unit — describe the common migration/pattern, the reference file to imitate, and any conventions ONCE here instead of repeating them in every task. Name any reference/exemplar file by its CONCRETE repo-relative path: children read with `look` only and cannot search or glob, so a reference described only by symbol or convention is unreachable to them. Describe the PATTERN, not the file list: do NOT enumerate all the files here, or each child may try to do the whole batch. Each file's own specifics belong in that unit's `task`. Prepended to each child's prompt.",
+            "Context for EVERY unit: the common pattern, conventions, and any reference file by its CONCRETE repo-relative path, because children cannot search or glob. Do NOT enumerate all the files here, or each child may try to do the whole batch; each file's specifics belong in its `task`.",
           required: false,
         },
         max_parallel: {
           type: "integer",
           description:
-            "Maximum children to run at once (default 8, clamped to 1..16). Children beyond this run in subsequent waves. Lower it if the provider rate-limits; raise it for many small independent units.",
+            "Children running at once (default 8, 1..16); the rest follow in waves. Lower it if the provider rate-limits.",
           required: false,
         },
       },

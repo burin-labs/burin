@@ -222,6 +222,7 @@ class DocumentModel: ObservableObject {
             history.record(from: oldValue, to: content, by: editor)
             textSource = editor
             contentChangedAt = Date()
+            AutoSaveService.shared.documentsChanged()
             didChange.send()
         }
     }
@@ -235,6 +236,9 @@ class DocumentModel: ObservableObject {
     let didChange = PassthroughSubject<Void, Never>()
     /// Where the caret was when this file's editor last left the screen.
     var lastSelection: NSRange?
+
+    /// The syntax colors of `content`, shared by everything that shows it.
+    let syntax = DocumentSyntax()
 
     /// Every change to `content`, as steps to take back.
     var undoManager: UndoManager { history.undoManager }
@@ -292,7 +296,10 @@ class DocumentModel: ObservableObject {
     @Published var isDeletedOnDisk: Bool = false
 
     @Published private(set) var savedContent: String = "" {
-        didSet { differsFromDisk = !content.isSameText(as: savedContent) }
+        didSet {
+            differsFromDisk = !content.isSameText(as: savedContent)
+            AutoSaveService.shared.documentsChanged()
+        }
     }
     private var fileWatcher: DispatchSourceFileSystemObject?
     private var fileDescriptor: Int32 = -1

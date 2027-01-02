@@ -1,0 +1,1 @@
+- Replaying a recorded run with an edited prompt no longer stops at the first Git command in a trusted project. The run's copy of the project now has the same trust as the project itself, checked each time a run starts. These copies are also kept in the Burin home you set with `BURIN_HOME`.

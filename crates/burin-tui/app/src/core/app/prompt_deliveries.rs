@@ -386,6 +386,14 @@ impl App {
     }
 }
 
+impl PendingSteeringMessage {
+    /// Whether the running turn, if there is one, never gets this message.
+    pub fn waits_for_next_turn(&self) -> bool {
+        self.status == PendingSteeringStatus::Queued
+            && (self.delivery == burin_tui_protocol::PromptDelivery::Queue || self.turn_ended)
+    }
+}
+
 /// `/pending`: Harn's list of messages it has not inserted yet.
 pub(super) fn render_pending_prompts(result: &Value) -> String {
     let prompts = result
