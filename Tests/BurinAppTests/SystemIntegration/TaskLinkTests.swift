@@ -99,7 +99,9 @@ final class TaskLinkTests: XCTestCase {
     func testAHandoffDuringAReplyLeavesTheReplyAlone() throws {
         try openProject()
         let conversation = window.services.conversation
-        let chats = conversation.chatHistory.conversations.map(\.id)
+        // As a message does. The saved chats may still be on their way.
+        conversation.ensureSavedConversation()
+        let chat = try XCTUnwrap(conversation.savedChatID)
         conversation.runtimeState.isProcessing = true
         defer { conversation.runtimeState.isProcessing = false }
 
@@ -108,7 +110,11 @@ final class TaskLinkTests: XCTestCase {
         assertBoxShows(try handoffText(link))
         window.settle(1)
         XCTAssertTrue(conversation.isProcessing, "the reply was stopped")
-        XCTAssertEqual(conversation.chatHistory.conversations.map(\.id), chats, "a new chat took the reply's place")
+        XCTAssertEqual(conversation.savedChatID, chat, "the pane shows another chat than the reply's")
+        XCTAssertEqual(
+            conversation.chatHistory.conversations.map { "\($0.id) \($0.title)" }.filter { !$0.hasPrefix(chat.uuidString) }, [],
+            "chats besides the reply's, \(chat)"
+        )
         XCTAssertFalse(conversation.entries.contains { $0.kind == .userMessage }, "a link sent its text")
     }
 
