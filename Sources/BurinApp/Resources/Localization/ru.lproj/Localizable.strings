@@ -3150,6 +3150,7 @@
 "The response's stored file is missing from the recording." = "Сохранённый файл ответа отсутствует в записи.";
 "The reviewer did not approve this." = "Рецензент не одобрил это.";
 "The reviewer did not approve this: %@" = "Рецензент не одобрил это: %1$@";
+"%@ mode asks before every call to a connected server." = "Режим %@ спрашивает перед каждым обращением к подключённому серверу.";
 "The rewind preview is out of date. Preview rewind again." = "Предпросмотр отката устарел. Создайте предпросмотр отката снова.";
 "The screenshot that will be attached" = "Скриншот, который будет прикреплён";
 "The selected model" = "Выбранная модель";

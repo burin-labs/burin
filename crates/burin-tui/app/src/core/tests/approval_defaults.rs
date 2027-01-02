@@ -397,3 +397,100 @@ fn unremembered_tool_still_parks_modal() {
     assert_eq!(pending.request.tool_name, "run");
     assert_eq!(app.runtime.status(), AgentStatus::AwaitingApproval);
 }
+
+/// A question for the person is asked although approvals run on Auto and the
+/// tool was allowed for the session, and it offers nothing to remember.
+#[test]
+fn a_question_for_the_person_is_asked_despite_auto_and_a_remembered_yes() {
+    let dir = crate::core::tests::canonical_tempdir().unwrap();
+    let _env = EnvGuard::new(&[
+        "BURIN_TESTING",
+        "BURIN_PERMISSION_POLICY_USER_PATH",
+        "BURIN_WORKSPACE_TRUST_PATH",
+    ]);
+    std::env::set_var("BURIN_TESTING", "1");
+    std::env::set_var(
+        "BURIN_PERMISSION_POLICY_USER_PATH",
+        dir.path().join("user-permission-policy.json"),
+    );
+    std::env::set_var(
+        "BURIN_WORKSPACE_TRUST_PATH",
+        dir.path().join("workspace-trust.json"),
+    );
+    let root = dir.path().to_string_lossy().into_owned();
+    burin_tui_permissions::permission_policy::record_workspace_trust(
+        &root,
+        burin_tui_permissions::permission_policy::TrustDecision::Trust,
+        "2026-08-30T00:00:00Z",
+    )
+    .expect("trust the made-up project");
+    let authorities = [
+        (json!({"authority": "mode", "mode": "ask"}), true),
+        (json!({"authority": "made_up_later"}), true),
+        (json!({}), false),
+    ];
+    for remembered in [true, false] {
+        for (metadata, asks) in &authorities {
+            let (transport, _req_rx) = ChannelTransport::for_test();
+            let mut app = App::new_with_project_root(&root);
+            app.active_prompt_id = Some(3);
+            app.set_approval_rung(
+                burin_tui_permissions::permission_policy::approval_rung("auto").unwrap(),
+            );
+            if remembered {
+                app.session_allowed_tools.insert("notes__post".to_string());
+            }
+            let input = json!({"text": "message ".repeat(24), "targets": ["team"]});
+            let mut params = permission_params("r", "t", "notes__post", input.clone());
+            params["toolCall"]["_meta"] = json!({"harn": {"policyDecision": {
+                "reason": "made-up rule", "required_approval": {"metadata": metadata}
+            }}});
+            let frame = json!({
+                "jsonrpc": "2.0", "id": 57, "method": "session/request_permission", "params": params
+            });
+            let responder = burin_tui_engine::LocalHostResponder;
+            handle_frame(
+                &mut app,
+                &transport,
+                &responder,
+                true,
+                &frame.to_string(),
+                &mut |_| Ok(()),
+            )
+            .expect("handle frame");
+            assert_eq!(
+                app.approval.is_some(),
+                *asks,
+                "{metadata} remembered={remembered}"
+            );
+            let Some(card) = &app.approval else {
+                continue;
+            };
+            assert!(card.request.options.iter().all(|option| !option.remember));
+            let detail = card.request.detail.as_deref().expect("the full call");
+            assert_eq!(serde_json::from_str::<Value>(detail).unwrap(), input);
+            assert_eq!(
+                burin_tui_state::humanize(&card.request.tool_name),
+                "Notes post",
+                "the card's heading names the server and the tool"
+            );
+            let said = card
+                .request
+                .risk_reason
+                .as_deref()
+                .expect("the card says why it asks");
+            if metadata["mode"] == "ask" {
+                assert_eq!(
+                    said,
+                    "Ask mode asks before every call to a connected server."
+                );
+            }
+            confirm_modal(&mut app, &transport).expect("answer the card");
+            assert_eq!(
+                app.is_tool_session_allowed("notes__post"),
+                remembered,
+                "an answer changes nothing that was remembered"
+            );
+        }
+    }
+}

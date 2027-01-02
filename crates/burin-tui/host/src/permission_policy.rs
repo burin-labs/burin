@@ -24,6 +24,8 @@ pub struct ForwardedAsk {
     /// The ACP tool-call id, when the ask came from one.
     pub tool_call_id: Option<String>,
     pub raw_input: Option<Value>,
+    /// Why only the person may answer, for a controller that could answer by itself.
+    pub person_only: Option<String>,
 }
 
 /// A controller's answer, or the fail-closed answer given in its place.
@@ -91,31 +93,37 @@ impl PermissionPolicy {
     /// Built-in grants/denials use the canonical nested outcome; a `Custom`
     /// policy returns its caller-supplied result verbatim.
     pub(crate) fn decide(&self, request: &burin_tui_protocol::DecodedPermissionRequest) -> Value {
-        request.resolve_or_cancel(|fields| match self {
-            PermissionPolicy::AutoApprove => fields
+        let refuse = |fields: &burin_tui_protocol::PermissionRequestFields, reason: &str| {
+            fields
+                .preferred_reject_option_id()
+                .map(|id| burin_tui_protocol::permission_refused_outcome(id, reason))
+        };
+        request.resolve_or_cancel(|fields| match (self, &fields.person_only) {
+            (PermissionPolicy::AutoApprove | PermissionPolicy::DenyAll(_), Some(rule)) => refuse(
+                fields,
+                format!("{rule} Nobody is here to answer, so the call was refused.").trim(),
+            ),
+            (PermissionPolicy::AutoApprove, None) => fields
                 .preferred_allow_option_id()
                 .map(burin_tui_protocol::permission_selected_outcome),
             // A refusal is a decision, not an abandoned request. Fall back to
             // `cancelled` only when the request offered no rejection option.
-            PermissionPolicy::DenyAll(_) => fields
-                .preferred_reject_option_id()
-                .map(burin_tui_protocol::permission_selected_outcome),
-            PermissionPolicy::NeedsUi(sentinel) => Some(sentinel.clone()),
-            PermissionPolicy::Custom(f) => {
+            (PermissionPolicy::DenyAll(reason), None) => refuse(fields, reason),
+            (PermissionPolicy::NeedsUi(sentinel), _) => Some(sentinel.clone()),
+            (PermissionPolicy::Custom(f), _) => {
                 Some(f(fields.tool_name.as_deref(), fields.raw_input.as_ref()))
             }
-            PermissionPolicy::Forward(forwarder) => match forwarder.forward(ForwardedAsk {
+            (PermissionPolicy::Forward(forwarder), _) => match forwarder.forward(ForwardedAsk {
                 kind: "tool",
                 tool: fields.tool_name.clone(),
                 tool_call_id: Some(fields.tool_call_id.clone()),
                 raw_input: fields.raw_input.clone(),
+                person_only: fields.person_only.clone(),
             }) {
                 ForwardedDecision::AllowOnce => fields
                     .preferred_allow_option_id()
                     .map(burin_tui_protocol::permission_selected_outcome),
-                ForwardedDecision::Deny(_) => fields
-                    .preferred_reject_option_id()
-                    .map(burin_tui_protocol::permission_selected_outcome),
+                ForwardedDecision::Deny(reason) => refuse(fields, &reason),
             },
         })
     }

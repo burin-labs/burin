@@ -168,7 +168,7 @@ public actor ApprovalQueue {
         pending.removeAll { idSet.contains($0.id) }
         broadcast()
         for item in resolved {
-            apply(scope: scope, request: item.request, decision: decision)
+            apply(scope: item.request.needsThePerson ? .oneShot : scope, request: item.request, decision: decision)
             // Only a tool call's own card: the command gate carries no call id.
             if decision.approved, let toolCallId = item.request.toolCallId,
                let command = item.request.rawArguments["command"]?.stringValue {

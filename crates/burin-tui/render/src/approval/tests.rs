@@ -868,6 +868,7 @@ fn decision_response_deny_uses_custom_reason() {
         tool_description: None,
         tool_schema_changed: false,
         risk_reason: None,
+        person_only: false,
     };
     let value = decision_response(&request, "deny").unwrap();
     assert_eq!(

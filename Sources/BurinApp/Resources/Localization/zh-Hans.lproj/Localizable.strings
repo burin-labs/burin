@@ -3150,6 +3150,7 @@
 "The response's stored file is missing from the recording." = "响应的存储文件在记录中缺失。";
 "The reviewer did not approve this." = "审阅者未批准此内容。";
 "The reviewer did not approve this: %@" = "审阅者未批准此内容：%1$@";
+"%@ mode asks before every call to a connected server." = "%@ 模式在每次调用已连接的服务器前都会询问。";
 "The rewind preview is out of date. Preview rewind again." = "回退预览已过期。请重新预览回退。";
 "The screenshot that will be attached" = "将附加的截图";
 "The selected model" = "所选模型";

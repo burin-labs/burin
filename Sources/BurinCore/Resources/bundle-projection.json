@@ -2138,6 +2138,11 @@
     {
       "kind": "resource",
       "minBytes": 1,
+      "path": "pipelines/lib/runtime/prompts/change-consent/connected-call.harn.prompt"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
       "path": "pipelines/lib/runtime/prompts/change-consent/question.harn.prompt"
     },
     {

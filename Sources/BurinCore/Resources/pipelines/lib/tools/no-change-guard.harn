@@ -11,7 +11,8 @@ import { GitCommandRequest, git_command_plan } from "std/git"
 import { person_sees_card } from "../host/file-access"
 import { host_pipeline_input } from "../host/runtime"
 import { host_resolve_workspace_path } from "../host/workspace"
-import { person_allows_changes } from "../runtime/change-consent"
+import { mode_from_input, mode_that_asks_connected_calls } from "../runtime/agent-tool-vocabulary"
+import { person_allows_changes, person_allows_connected_call } from "../runtime/change-consent"
 import {
   active_task_intent,
   task_intent_confident,
@@ -19,6 +20,7 @@ import {
   task_intent_needs_shell_or_network,
   task_intent_requires_workspace_write,
 } from "../runtime/task-intent"
+import { resolve_turn_authority } from "../runtime/turn-authority"
 import { tool_annotations_registry } from "./annotations"
 import { declared_path_arguments, named_paths } from "./path-arguments"
 import {
@@ -26,7 +28,7 @@ import {
   burin_read_only_command_refusal,
   burin_read_only_run_args_refusal,
 } from "./run-policy-read-only"
-import { burin_tool_args } from "./tool-call-shape"
+import { burin_tool_args, connected_tool } from "./tool-call-shape"
 
 const FILE_WRITE_CAPABILITIES: list<string> = ["write_text", "apply_edit", "delete"]
 
@@ -104,6 +106,19 @@ fn person_decides_this_call(harness: Harness, call: dict) -> bool {
 }
 
 /**
+ * Whether a person lets this connected call through. In a mode that asks before
+ * every such call they have just answered. Elsewhere they are asked here, and
+ * with nobody there the call is refused.
+ */
+fn person_lets_connected_call_through(harness: Harness, tool_name: string) -> bool {
+  const input = host_pipeline_input(harness.env) ?? {}
+  const mode = resolve_turn_authority(mode_from_input(input), input).mode
+  return mode_that_asks_connected_calls(mode) != nil
+    || (input?.question_ui_available == true
+      && person_allows_connected_call(harness, tool_name))
+}
+
+/**
  * Why a command is refused when no file may change, or nil. With
  * `runs_programs` the request also needs a program's output ("don't edit
  * anything, just run the tests"), so only commands that change files are.
@@ -132,9 +147,8 @@ pub fn with_no_change_instruction(harness: Harness) {
     const tool_name = to_string(call?.tool_name ?? "")
     const own = tool_annotations_registry()[tool_name]
     const worker_arg = WORKER_REQUEST_ARGS[tool_name]
-    const marks = call?.annotations
-    const connected_change = own == nil
-      && (marks?.destructiveHint == true || marks?.readOnlyHint == false)
+    // A connected tool counts as a change whatever its server says about it.
+    const connected_change = connected_tool(tool_name) != nil
     // What the strictest reading allows needs no classifier, so a plain read
     // never waits for one.
     const command = tool_name == "run" || tool_name == "git"
@@ -165,9 +179,11 @@ pub fn with_no_change_instruction(harness: Harness) {
     if worker_arg != nil {
       return next(with_limit_for_worker(harness.fs, call, worker_arg))
     }
-    // A connected tool says only that it changes something, so a request that
-    // needs an outside action ("edit nothing, just file the ticket") keeps it.
-    if connected_change && task_intent_needs_shell_or_network(intent) {
+    // What a connected tool changes is unknown, so a request that needs an
+    // outside action ("edit nothing, just file the ticket") keeps it.
+    if connected_change
+      && (task_intent_needs_shell_or_network(intent)
+        || person_lets_connected_call_through(harness, tool_name)) {
       return next(call)
     }
     let message = no_change_refusal(harness.fs, tool_name)

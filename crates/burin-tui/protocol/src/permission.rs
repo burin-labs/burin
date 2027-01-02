@@ -19,7 +19,11 @@ pub struct PermissionOptionFields {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PermissionHoldReason {
     Policy(String),
-    ReviewerDeclined { rationale: Option<String> },
+    ReviewerDeclined {
+        rationale: Option<String>,
+    },
+    /// This mode asks before every call to a connected server.
+    Mode(String),
 }
 
 /// Request-side fields shared by the interactive modal and fallback responder.
@@ -40,6 +44,9 @@ pub struct PermissionRequestFields {
     /// Why this call is held for a person: a lethal-trifecta confirmation, or
     /// the reason the reviewer model declined it.
     pub risk_reason: Option<PermissionHoldReason>,
+    /// The policy's own sentence when only the person may answer this, each
+    /// time: no remembered, automatic or default yes counts.
+    pub person_only: Option<String>,
     /// Malformed or unknown option kinds are excluded so callers fail closed.
     pub options: Vec<PermissionOptionFields>,
 }
@@ -188,6 +195,7 @@ pub fn decode_permission_request(params: &Value) -> DecodedPermissionRequest {
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let policy_decision = harn_meta.and_then(|harn| harn.get("policyDecision"));
+    let person_only = policy_decision.and_then(person_only_reason);
     let has_trifecta = policy_decision
         .and_then(|policy| policy.get("risk_labels"))
         .and_then(Value::as_array)
@@ -201,6 +209,11 @@ pub fn decode_permission_request(params: &Value) -> DecodedPermissionRequest {
             .and_then(|policy| policy.get("reason"))
             .and_then(Value::as_str)
             .map(|reason| PermissionHoldReason::Policy(reason.to_string()))
+    } else if let Some(reason) = &person_only {
+        Some(match approval_metadata(policy_decision, "mode") {
+            Some(mode) => PermissionHoldReason::Mode(mode.to_string()),
+            None => PermissionHoldReason::Policy(reason.clone()),
+        })
     } else {
         policy_decision.and_then(reviewer_decline_reason)
     };
@@ -224,8 +237,35 @@ pub fn decode_permission_request(params: &Value) -> DecodedPermissionRequest {
         tool_description,
         tool_schema_changed,
         risk_reason,
+        person_only,
         options,
     }))
+}
+
+fn approval_metadata<'a>(policy_decision: Option<&'a Value>, key: &str) -> Option<&'a str> {
+    policy_decision?
+        .pointer("/required_approval/metadata")?
+        .get(key)?
+        .as_str()
+}
+
+/// The one place that decides whether a question is the person's alone.
+///
+/// Every authority a rule names counts, also one this app does not know, so a
+/// newer pipeline never gets a yes the person did not give. The folder question
+/// by itself is the exception: once the folder is trusted, the ordinary rules
+/// answer the call.
+fn person_only_reason(policy_decision: &Value) -> Option<String> {
+    let authority = policy_decision.pointer("/required_approval/metadata/authority")?;
+    let folder_only = authority.as_str() == Some("workspace_trust")
+        && approval_metadata(Some(policy_decision), "mode").is_none();
+    (!authority.is_null() && !folder_only).then(|| {
+        policy_decision
+            .get("reason")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    })
 }
 
 /// Why the reviewer model sent this call on to a person, when it did.
@@ -280,6 +320,13 @@ pub fn permission_selected_outcome(option_id: &str) -> Value {
             option_id.to_string(),
         )),
     ))
+}
+
+/// Refuse and tell the agent why. Harn reads `reason` beside the outcome.
+pub fn permission_refused_outcome(option_id: &str, reason: &str) -> Value {
+    let mut response = permission_selected_outcome(option_id);
+    response["reason"] = Value::String(reason.to_string());
+    response
 }
 
 pub fn permission_cancelled_outcome() -> Value {

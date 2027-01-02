@@ -12,6 +12,7 @@
   "The review covers changes made since this chat was opened.": "Проверка охватывает изменения, сделанные с момента открытия этого чата.",
   "The review may not show every change.": "Проверка может показывать не все изменения.",
   "The running answer was stopped: your message runs in {mode} mode.": "Текущий ответ остановлен: ваше сообщение выполняется в режиме {mode}.",
+  "{mode} mode asks before every call to a connected server.": "Режим {mode} спрашивает перед каждым обращением к подключённому серверу.",
   "{name} needs an API key. Press k to add one.": "{name}: нужен ключ API. Нажмите k, чтобы добавить его.",
   "Type a task and press Enter to start.": "Введите задачу и нажмите Enter.",
   " of the ${cap:.4} cap": " из лимита ${cap:.4}",

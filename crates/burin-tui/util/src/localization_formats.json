@@ -2,6 +2,7 @@
   "Could not write reviewed file {path}: {error}",
   "Other files changed too: {path}",
   "Taken back: {paths}",
+  "{mode} mode asks before every call to a connected server.",
   "{name} needs an API key. Press k to add one.",
   " of the ${cap:.4} cap",
   "at least ${cost_usd:.4} (some calls unpriced)",
