@@ -76,6 +76,10 @@ final class EditorServices: ObservableObject {
     func focusMessageBox(start: String = "") {
         waitingForMessageBox = (waitingForMessageBox?.texts ?? [], start)
         updateMessageBox()
+        // A box that comes much later must not take the keyboard. Texts stay.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+            if self?.waitingForMessageBox?.texts.isEmpty == true { self?.waitingForMessageBox = nil }
+        }
     }
 
     private func updateMessageBox() {

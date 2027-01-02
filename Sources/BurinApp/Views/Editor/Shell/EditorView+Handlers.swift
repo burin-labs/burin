@@ -260,11 +260,11 @@ extension EditorView {
             handleAddHookSelection()
         }
         .onWindowCommand(.focusAIChat) { _ in
-            showLLMPanel = true
+            openChat()
             services.focusMessageBox()
         }
         .onWindowCommand(.startPlanMode) { _ in
-            showLLMPanel = true
+            openChat()
             services.focusMessageBox(start: "/plan ")
         }
         .onWindowCommand(.sendSelectionToAI, when: selectedFilePath != nil) { _ in
