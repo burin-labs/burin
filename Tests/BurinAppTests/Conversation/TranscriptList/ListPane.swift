@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import XCTest
 import AcceptanceSupport
@@ -21,7 +22,7 @@ struct ListSetup: CustomStringConvertible {
 @MainActor
 final class ListPane {
     let chat: ListChat
-    let window: NSWindow
+    let window: FrontWindow
     private let host: NSHostingView<AnyView>
     private var size: CGSize
     private let fixedScroller: Bool
@@ -33,7 +34,7 @@ final class ListPane {
         size = CGSize(width: setup.width, height: 600)
         host = NSHostingView(rootView: AnyView(EmptyView()))
         host.frame = CGRect(origin: .zero, size: size)
-        window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window = FrontWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
         host.rootView = AnyView(ListChatView(chat: chat))
@@ -104,6 +105,34 @@ final class ListPane {
             context: nil, eventNumber: 0, clickCount: 1, pressure: 1
         ) else { return }
         view?.mouseDown(with: event)
+    }
+
+    /// A press and its end through the window, at a point in the scroll view.
+    /// Returns where the list was after each, then every place it went to meanwhile.
+    func press(at point: NSPoint) throws -> [CGFloat] {
+        window.takePresses()
+        let clip = scrollView.contentView
+        let place = clip.convert(NSPoint(x: point.x, y: point.y + clip.bounds.minY), to: nil)
+        func event(_ type: NSEvent.EventType) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: place, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            ))
+        }
+        var moves: [CGFloat] = []
+        let watch = NotificationCenter.default.publisher(for: NSView.boundsDidChangeNotification, object: clip).sink { _ in
+            MainActor.assumeIsolated { moves.append(clip.bounds.minY) }
+        }
+        defer { watch.cancel() }
+        // A field follows the mouse until it is let go, so that has to be on its way.
+        NSApplication.shared.postEvent(try event(.leftMouseUp), atStart: false)
+        window.sendEvent(try event(.leftMouseDown))
+        let down = offset
+        if let up = NSApplication.shared.nextEvent(matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true) {
+            window.sendEvent(up)
+        }
+        settle()
+        return [down, offset] + moves
     }
 
     func field() -> NSTextField? { views(NSTextField.self, in: host).first { $0.isEditable } }

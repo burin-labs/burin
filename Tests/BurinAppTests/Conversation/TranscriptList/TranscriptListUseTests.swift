@@ -128,21 +128,21 @@ final class TranscriptListUseTests: XCTestCase {
         pane.close()
     }
 
-    func testClickingIntoARowHalfInViewMovesNothing() {
+    func testClickingIntoAFieldHalfInViewMovesNothing() throws {
         let chat = ListChat(count: 120)
         chat.fieldRows = [chat.entries[60].id]
         let pane = ListPane(chat)
         pane.jump(to: pane.id(60))
         pane.wait()
         pane.focusField(in: pane.id(60))
-        pane.move(by: (pane.focusedRow()?.field.maxY ?? 0) - 4)
+        pane.move(by: (pane.focusedRow()?.field.maxY ?? 0) - 6)
         pane.window.makeFirstResponder(nil)
         pane.wait()
-        let before = pane.scrollView.contentView.bounds.minY
-        pane.focusField(in: pane.id(60))
-        pane.wait()
+        let before = pane.offset
+        let places = try pane.press(at: NSPoint(x: 60, y: 3))
+        XCTAssertEqual(pane.focusedRow()?.id, pane.id(60), "the press must reach the field")
         XCTAssertLessThan(pane.focusedRow()?.field.minY ?? 0, 0, "the field must be partly out of view")
-        XCTAssertEqual(pane.scrollView.contentView.bounds.minY, before, accuracy: 0.5)
+        XCTAssertEqual(places.filter { abs($0 - before) > 0.5 }, [], "after the press, after its end, then in between; it was at \(before)")
         pane.close()
     }
 
