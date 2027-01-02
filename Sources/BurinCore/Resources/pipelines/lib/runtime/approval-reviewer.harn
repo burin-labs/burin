@@ -6,6 +6,7 @@ import {
 } from "../host/run-trust"
 import { session_verify_root } from "../host/verify-root"
 import { host_project_root } from "../host/workspace"
+import { mode_that_asks_connected_calls } from "./agent-tool-vocabulary"
 import { selected_model_override_from_input } from "./model-selection"
 import { with_approval_policy } from "./unpoliced-loop"
 
@@ -192,9 +193,6 @@ pub fn burin_approval_reviewer_for(
  */
 const WORKSPACE_TRUST_AUTHORITY = "workspace_trust"
 
-/** The modes that only look, by the name the question gives them. */
-const LOOKING_MODES: dict<string, string> = {ask: "Ask", plan: "Plan", architect: "Architect"}
-
 /**
  * Ask the person before every call to a connected server in a mode that only looks.
  *
@@ -205,7 +203,7 @@ const LOOKING_MODES: dict<string, string> = {ask: "Ask", plan: "Plan", architect
  * this one.
  */
 fn with_connected_calls_asked(model_policy: dict, mode: string) -> dict {
-  const name = LOOKING_MODES[mode]
+  const name = mode_that_asks_connected_calls(mode)
   const policy = model_policy?.approval_policy
   if name == nil || type_of(policy) != "dict" {
     return model_policy

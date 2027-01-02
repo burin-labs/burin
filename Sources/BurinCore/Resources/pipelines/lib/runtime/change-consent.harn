@@ -192,3 +192,32 @@ pub fn person_allows_changes(harness: Harness, session_id: string) -> bool {
   harness.runtime.store_set(request_key(session_id), allowed ? "yes" : "no")
   return allowed
 }
+
+const THIS_TIME: string = "Just this time"
+
+/**
+ * Whether the person lets one call to a connected server through although they
+ * said to change nothing. Asked each time, and nothing is remembered.
+ */
+pub fn person_allows_connected_call(harness: Harness, tool_name: string) -> bool {
+  const parts = tool_name.split("__")
+  const server = parts[0] ?? ""
+  const named = len(parts) > 1 && server != ""
+  return harness.interaction.ask(
+    {
+      question: harness.fs.render_prompt(
+        "prompts/change-consent/connected-call.harn.prompt",
+        {
+          server: named ? server : "",
+          tool: named ? tool_name.substring(len(server) + 2) : tool_name,
+        },
+      )
+        .trim(),
+      type: "approval",
+      options: [THIS_TIME, "No"],
+      yes_options: [THIS_TIME],
+      multiple: false,
+    },
+  )
+    == THIS_TIME
+}

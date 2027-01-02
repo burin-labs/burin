@@ -462,15 +462,32 @@ fn a_question_for_the_person_is_asked_despite_auto_and_a_remembered_yes() {
                 *asks,
                 "{metadata} remembered={remembered}"
             );
-            let Some(card) = app.approval else { continue };
+            let Some(card) = &app.approval else {
+                continue;
+            };
             assert!(card.request.options.iter().all(|option| !option.remember));
-            let said = card.request.risk_reason.expect("the card says why it asks");
+            assert_eq!(
+                burin_tui_state::humanize(&card.request.tool_name),
+                "Notes post",
+                "the card's heading names the server and the tool"
+            );
+            let said = card
+                .request
+                .risk_reason
+                .as_deref()
+                .expect("the card says why it asks");
             if metadata["mode"] == "ask" {
                 assert_eq!(
                     said,
                     "Ask mode asks before every call to a connected server."
                 );
             }
+            confirm_modal(&mut app, &transport).expect("answer the card");
+            assert_eq!(
+                app.is_tool_session_allowed("notes__post"),
+                remembered,
+                "an answer changes nothing that was remembered"
+            );
         }
     }
 }

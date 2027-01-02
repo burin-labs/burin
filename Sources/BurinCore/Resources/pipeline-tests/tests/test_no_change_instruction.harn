@@ -281,16 +281,31 @@ pipeline test_yes_to_the_agents_offer_is_not_asked_about_again(harness: Harness)
   )
 }
 
-/** What one call does under `intent`: `arguments` as it is run, or nil when refused. */
-fn dispatched(harness: Harness, intent: dict, call: dict) -> dict? {
+/**
+ * What one call does under `intent`: `arguments` as it is run, or nil when
+ * refused. `answer` is what a person there says to a question.
+ */
+fn dispatched(
+  harness: Harness,
+  intent: dict,
+  call: dict,
+  answer: string? = nil,
+  mode: string = "agent",
+) -> dict? {
   return with_capability_fixtures(
     harness.testing,
     [
       {
         capability: "runtime",
         method: "pipeline_input",
-        result: {task: "fixture", task_intent: intent},
+        result: {
+          task: "fixture",
+          task_intent: intent,
+          chat_mode: mode,
+          question_ui_available: answer != nil,
+        },
       },
+      {capability: "interaction", method: "ask", result: answer, unregistered_ok: true},
     ],
     { _ ->
       const caller = burin_tool_caller(harness, {audit_sink: nil, telemetry_sink: nil})
@@ -303,6 +318,14 @@ fn dispatched(harness: Harness, intent: dict, call: dict) -> dict? {
           return {ok: true, status: "ok", tool_name: call.tool_name, result: "ok"}
         },
       )
+      for asked in harness.testing.calls().filter({ made -> made?.capability == "interaction" }) {
+        for part in call.tool_name.split("__") {
+          assert(
+            json_stringify(asked).contains(part),
+            "a question names the server and the tool: ${json_stringify(asked)}",
+          )
+        }
+      }
       return ran
     },
   )
@@ -332,6 +355,22 @@ pipeline test_the_instruction_reaches_workers_and_connected_tools(harness: Harne
     dispatched(harness, forbids + {needs_shell_or_network: true}, connected) != nil,
     "edit nothing, just file the ticket: the ticket was asked for",
   )
+}
+
+pipeline test_a_person_can_let_one_connected_call_through(harness: Harness) {
+  const forbids = read_only_task_intent_fixture()
+  const look = {tool_name: "tracker__look_up", tool_args: {id: "1"}}
+  assert(dispatched(harness, forbids, look, "Just this time") != nil)
+  for answer in ["No", ""] {
+    assert_eq(dispatched(harness, forbids, look, answer), nil, "only the yes lets it through")
+  }
+  assert_eq(dispatched(harness, forbids, look), nil, "nobody is there to ask")
+  for mode in ["ask", "plan", "architect"] {
+    assert(
+      dispatched(harness, forbids, look, nil, mode) != nil,
+      "${mode} has asked about this call already",
+    )
+  }
 }
 
 pipeline test_a_command_is_held_to_the_instruction(harness: Harness) {

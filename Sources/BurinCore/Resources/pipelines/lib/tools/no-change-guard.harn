@@ -8,7 +8,8 @@
 import { shell_command_from_argv } from "std/command"
 import { GitCommandRequest, git_command_plan } from "std/git"
 import { host_pipeline_input } from "../host/runtime"
-import { person_allows_changes } from "../runtime/change-consent"
+import { mode_from_input, mode_that_asks_connected_calls } from "../runtime/agent-tool-vocabulary"
+import { person_allows_changes, person_allows_connected_call } from "../runtime/change-consent"
 import {
   active_task_intent,
   task_intent_confident,
@@ -16,6 +17,7 @@ import {
   task_intent_needs_shell_or_network,
   task_intent_requires_workspace_write,
 } from "../runtime/task-intent"
+import { resolve_turn_authority } from "../runtime/turn-authority"
 import { tool_annotations_registry } from "./annotations"
 import {
   burin_read_only_command_error,
@@ -89,6 +91,19 @@ fn must_ask(harness: Harness, intent: dict, call: dict) -> bool {
 }
 
 /**
+ * Whether a person lets this connected call through. In a mode that asks before
+ * every such call they have just answered. Elsewhere they are asked here, and
+ * with nobody there the call is refused.
+ */
+fn person_lets_connected_call_through(harness: Harness, tool_name: string) -> bool {
+  const input = host_pipeline_input(harness.env) ?? {}
+  const mode = resolve_turn_authority(mode_from_input(input), input).mode
+  return mode_that_asks_connected_calls(mode) != nil
+    || (input?.question_ui_available == true
+      && person_allows_connected_call(harness, tool_name))
+}
+
+/**
  * Why a command is refused when no file may change, or nil. With
  * `runs_programs` the request also needs a program's output ("don't edit
  * anything, just run the tests"), so only commands that change files are.
@@ -147,7 +162,9 @@ pub fn with_no_change_instruction(harness: Harness) {
     }
     // What a connected tool changes is unknown, so a request that needs an
     // outside action ("edit nothing, just file the ticket") keeps it.
-    if connected_change && task_intent_needs_shell_or_network(intent) {
+    if connected_change
+      && (task_intent_needs_shell_or_network(intent)
+        || person_lets_connected_call_through(harness, tool_name)) {
       return next(call)
     }
     let message = no_change_refusal(harness.fs, tool_name)

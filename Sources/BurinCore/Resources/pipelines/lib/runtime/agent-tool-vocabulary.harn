@@ -90,6 +90,14 @@ pub fn mode_from_input(input: dict) -> string {
   return normalize_mode(input?.selected_mode ?? input?.chat_mode ?? "")
 }
 
+/** The modes that only look, by the name a question gives them. */
+const LOOKING_MODES: dict<string, string> = {ask: "Ask", plan: "Plan", architect: "Architect"}
+
+/** The name of a mode that asks before every call to a connected server, or nil. */
+pub fn mode_that_asks_connected_calls(mode: string) -> string? {
+  return LOOKING_MODES[mode]
+}
+
 /** Return progress-tool metadata when agent progress narration is enabled. */
 pub fn progress_tool_config_for_mode(harness: Harness, mode: string, input: dict) -> dict? {
   const progress_narration_enabled = input?.progress_narration_enabled ?? true

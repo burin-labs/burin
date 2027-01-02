@@ -161,6 +161,10 @@ fn a_connected_call_needs_the_person_in_ask_and_plan() {
             arrived, expected,
             "{mode} {annotations} {rules:?}: {stdout}"
         );
+        assert!(
+            stdout.contains("notes__post_note"),
+            "{mode}: the turn never asked for the tool: {stdout}"
+        );
         if mode != "agent" {
             assert!(
                 stdout.contains("mode asks before every call to a connected server."),

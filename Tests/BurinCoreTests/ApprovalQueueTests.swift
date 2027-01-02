@@ -225,6 +225,8 @@ final class ApprovalQueueTests: XCTestCase {
                 XCTAssertEqual(waiting, [id], "\(metadata)")
                 await queue.resolve(id: id, decision: yes, scope: .session)
             }
+            let back = await queue.sessionCachedAction(for: request([:]))
+            XCTAssertEqual(back, .allow, "an ordinary call still uses what was remembered")
         }
     }
 
