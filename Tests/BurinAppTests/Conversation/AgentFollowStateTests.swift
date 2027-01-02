@@ -95,6 +95,7 @@ final class AgentFollowStateTests: XCTestCase {
         let openExpectation = expectation(forNotification: .openFileInEditor, object: nil) { note in
             (note.userInfo?["filePath"] as? String) == "/repo/Sources/App.swift"
                 && (note.userInfo?["source"] as? String) == "agent_follow"
+                && (note.userInfo?["line"] as? Int) == 42
         }
         let awarenessExpectation = expectation(forNotification: .agentCursorPresence, object: nil) { note in
             (note.userInfo?["filePath"] as? String) == "/repo/Sources/App.swift"

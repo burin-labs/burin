@@ -162,14 +162,31 @@ extension NativeCodeEditorView.Coordinator {
     }
 
     /// Not now: SwiftUI may still be putting the editor on screen.
-    func takeKeyboardSoon() {
-        DispatchQueue.main.async { [weak self] in
-            guard let self, let textView, let window = textView.window,
-                  let request = selection?.takeKeyboardRequest(for: filePath) else { return }
-            if !request.isFromClosingField, let field = window.firstResponder as? NSTextView,
-               !(field is NativeEditorTextView), field.isEditable, !field.string.isEmpty { return }
-            textView.takeKeyboard()
+    func takeRequestsSoon() {
+        DispatchQueue.main.async { [weak self] in self?.takeRequests() }
+    }
+
+    /// An existing editor can answer now. The old pane can still be listening
+    /// until SwiftUI updates it, even when both panes show this same file.
+    func takeRequests() {
+        guard let textView, let window = textView.window, let selection, pane?.id == selection.splitState.focusedPane
+        else { return }
+        if let request = selection.takeKeyboardRequest(for: filePath) {
+            let field = window.firstResponder as? NSTextView
+            let keepsKeyboard = field?.isEditable == true && field?.string.isEmpty == false && !(field is NativeEditorTextView)
+            if request.isFromClosingField || !keepsKeyboard { textView.takeKeyboard() }
         }
+        guard let jump = selection.takeJump(in: filePath, pane: pane?.id) else { return }
+        scrollToLine(jump.line, in: textView)
+        if jump.isMarked { flashLine(jump.line, in: textView) }
+        if !jump.selections.isEmpty { select(jump.selections, in: textView) }
+    }
+
+    private func select(_ ranges: [NSRange], in textView: NativeEditorTextView) {
+        let selections = NativeEditorSelectionEngine.normalizedRanges(ranges, textLength: (textView.string as NSString).length)
+        textView.setBurinSelectedRanges(selections)
+        if let primary = selections.first { textView.scrollRangeToVisible(primary) }
+        updateEditorStateProvider(from: textView, selections: selections)
     }
 
     /// An editor that has just come on screen has a caret too, or the status
@@ -239,7 +256,7 @@ extension NativeCodeEditorView.Coordinator {
     /// Whether a command meant for the editor in use is not for this one.
     private var isBehindAnotherProject: Bool { textView?.window?.isBehindAnotherProject == true }
 
-    // swiftlint:disable:next function_body_length cyclomatic_complexity
+    // swiftlint:disable:next function_body_length
     func installNotificationObservers() {
         notificationObservers.forEach(NotificationCenter.default.removeObserver(_:))
         notificationObservers.removeAll()
@@ -261,44 +278,6 @@ extension NativeCodeEditorView.Coordinator {
                 MainActor.assumeIsolated {
                     guard self?.isBehindAnotherProject == false else { return }
                     self?.requestCompletions()
-                }
-            }
-        )
-
-        notificationObservers.append(
-            NotificationCenter.default.addObserver(
-                forName: .editorScrollToLine,
-                object: nil,
-                queue: .main
-            ) { [weak self] notification in
-                let line = notification.userInfo?["line"] as? Int
-                let targetPath = notification.userInfo?["filePath"] as? String
-                MainActor.assumeIsolated {
-                    guard let self,
-                          let textView = self.textView,
-                          let line
-                    else { return }
-                    if let targetPath, targetPath != self.filePath { return }
-                    self.scrollToLine(line, in: textView)
-                }
-            }
-        )
-
-        notificationObservers.append(
-            NotificationCenter.default.addObserver(
-                forName: .editorFlashLine,
-                object: nil,
-                queue: .main
-            ) { [weak self] notification in
-                let line = notification.userInfo?["line"] as? Int
-                let targetPath = notification.userInfo?["filePath"] as? String
-                MainActor.assumeIsolated {
-                    guard let self,
-                          let textView = self.textView,
-                          let line
-                    else { return }
-                    if let targetPath, targetPath != self.filePath { return }
-                    self.flashLine(line, in: textView)
                 }
             }
         )
@@ -354,15 +333,7 @@ extension NativeCodeEditorView.Coordinator {
                           let ranges
                     else { return }
                     if let targetPath, targetPath != self.filePath { return }
-                    let selections = NativeEditorSelectionEngine.normalizedRanges(
-                        ranges,
-                        textLength: (textView.string as NSString).length
-                    )
-                    textView.setBurinSelectedRanges(selections)
-                    if let primary = selections.first {
-                        textView.scrollRangeToVisible(primary)
-                    }
-                    self.updateEditorStateProvider(from: textView, selections: selections)
+                    self.select(ranges, in: textView)
                 }
             }
         )

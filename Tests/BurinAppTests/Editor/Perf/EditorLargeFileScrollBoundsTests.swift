@@ -49,7 +49,7 @@ final class EditorLargeFileScrollBoundsTests: XCTestCase {
         XCTAssertEqual(lsp.line, line - 1)
         XCTAssertEqual(lsp.character, 8)
 
-        NotificationCenter.default.post(name: .editorScrollToLine, object: nil, userInfo: ["line": 60_000])
+        harness.coordinator.scrollToLine(60_000, in: harness.textView)
         XCTAssertEqual(harness.textView.selectedRange().location, starts[60_000 - 1], "Go to Line lands on the line's first character")
     }
 
