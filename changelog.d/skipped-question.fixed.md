@@ -1,0 +1,1 @@
+- On the Mac, Skip on a question from Burin now says that you gave no answer. Before, it answered "whatever you think", which Burin could take as a yes.

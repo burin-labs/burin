@@ -113,6 +113,18 @@ final class UnsavedWorkTests: XCTestCase {
         XCTAssertEqual(asked.count, 2)
     }
 
+    func testAWindowThatStartedInAgentModeAsksToo() throws {
+        UserDefaults.standard.set(true, forKey: SettingsRegistry.agentModeEnabled.key)
+        let window = try open("one")
+        let document = try window.services.documents.open(path("one/notes.txt"))
+        document.change(to: "edited", basedOn: document.content)
+
+        XCTAssertFalse(window.files.openFolder(at: path("two")))
+        XCTAssertEqual(asked.map(\.files), [["notes.txt"]])
+        XCTAssertEqual(window.services.conversation.projectRoot, path("one"))
+        XCTAssertEqual(unsaved(window), ["edited"])
+    }
+
     func testSwitchingProjectsInAgentModeAsksToo() throws {
         let window = try open("one")
         try edit(window, "one/notes.txt")

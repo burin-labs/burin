@@ -1086,7 +1086,12 @@ pipeline test_a_folder_beside_the_project_is_not_taken_for_burins_own(harness: H
 }
 
 pipeline test_a_project_in_burins_folder_opens_only_itself(harness: Harness) {
-  for project in ["own/workers/app/one", "own/demo-projects/a", "own/assistant-workspace"] {
+  for project in [
+    "own/workers/app/one",
+    "own/demo-projects/a",
+    "own/assistant-workspace",
+    "own/studio/seeds/one/workspace",
+  ] {
     with_own_folder(
       harness,
       project,
@@ -1102,7 +1107,13 @@ pipeline test_a_project_in_burins_folder_opens_only_itself(harness: Harness) {
       },
     )
   }
-  for project in ["own", "own/workers/app", "own/workers/app/.runs", "own/studio"] {
+  for project in [
+    "own",
+    "own/workers/app",
+    "own/workers/app/.runs",
+    "own/studio",
+    "own/studio/seeds/one",
+  ] {
     with_own_folder(
       harness,
       project,

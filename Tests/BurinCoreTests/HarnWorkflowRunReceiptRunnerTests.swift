@@ -11,6 +11,7 @@ final class HarnWorkflowRunReceiptRunnerTests: XCTestCase {
         threading.Event().wait()
         """)
         defer { fixture.remove() }
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: fixture.directory.path)
         XCTAssertThrowsError(try HarnWorkflowRunReceiptRunner().runBundle(
             at: fixture.directory.path,
             projectRoot: fixture.directory.path,
@@ -22,6 +23,63 @@ final class HarnWorkflowRunReceiptRunnerTests: XCTestCase {
             }
             XCTAssertTrue(detail.contains("workflow run"))
             XCTAssertTrue(detail.contains("partial-workflow-diagnostic"))
+        }
+    }
+
+    func testWorkflowsWaitUntilTheFolderIsTrusted() throws {
+        let scratch = try ScratchSpace()
+        defer { scratch.cleanup() }
+        let root = scratch.root.path
+        let config = HarnVMConfig(binaryPath: scratch.writeExecutable(named: "harn").path, searchPATH: false)
+        let launched = MutexBox(initialState: 0)
+        let launcher: HarnWorkflowPreviewRunner.Launcher = { _ in
+            launched.withLock { $0 += 1 }
+            return .init(exitCode: 1, stdout: "", stderr: "ran")
+        }
+        scratch.write(named: "bundle.json", bytes: "{}")
+        let attempts: [() throws -> Void] = [
+            { _ = try HarnWorkflowPreviewRunner(launcher: launcher)
+                .previewBundle(at: "bundle.json", projectRoot: root, config: config) },
+            { _ = try HarnWorkflowPatchRunner(launcher: launcher)
+                .validate(bundlePath: "bundle.json", patchPath: "bundle.json", projectRoot: root, config: config) },
+            { _ = try HarnWorkflowRunReceiptRunner().runBundle(at: "missing", projectRoot: root, config: config) }
+        ]
+
+        WorkspaceTrustStore.shared.setTrustLevel(.untrusted, forProjectRoot: root)
+        for attempt in attempts {
+            XCTAssertThrowsError(try attempt()) { XCTAssertTrue($0 is FolderNotTrusted, "\($0)") }
+        }
+        XCTAssertEqual(launched.withLock { $0 }, 0)
+
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: root)
+        for attempt in attempts {
+            XCTAssertThrowsError(try attempt()) { XCTAssertFalse($0 is FolderNotTrusted, "\($0)") }
+        }
+        XCTAssertEqual(launched.withLock { $0 }, 2)
+    }
+
+    /// The assistant names the folder a workflow runs for, so the session's own
+    /// folder must be trusted as well.
+    func testWorkflowsAskAboutTheSessionsFolderToo() async throws {
+        let scratch = try ScratchSpace()
+        let sessionRoot = scratch.root.path + "-session"
+        addTeardownBlock { scratch.cleanup() }
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: scratch.root.path)
+        WorkspaceTrustStore.shared.setTrustLevel(.untrusted, forProjectRoot: sessionRoot)
+        let delegate = MinimalAgentDelegate()
+        let context = AgentContext(projectRoot: sessionRoot, task: "test")
+        context.hostCallbacks = HostCallbackRegistry()
+        let server = HarnHostServer(
+            context: context, environment: MinimalAgentEnvironment(projectRoot: sessionRoot), delegate: delegate,
+            pipelineBridge: HarnPipelineBridge(agentDelegate: delegate, startTime: Date())
+        )
+        let handlers = server.workflowHostHandlers()
+        for method in ["inspect_bundle", "inspect_proposal", "run_bundle", "shadow", "patch"] {
+            let handler = try XCTUnwrap(handlers[method], method)
+            let answer = try await handler(.object(["project_root": .string(scratch.root.path)]))
+            XCTAssertEqual(
+                answer.objectValue?["error"]?.stringValue, FolderNotTrusted().errorDescription, method
+            )
         }
     }
 
@@ -74,6 +132,7 @@ final class HarnWorkflowRunReceiptRunnerTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: root.path)
         let receipt = HarnWorkflowRunReceipt(
             schemaVersion: 1, receiptType: "harn.workflow_bundle.run",
             bundleId: "drain-probe", bundleVersion: "1", workflowId: "probe",

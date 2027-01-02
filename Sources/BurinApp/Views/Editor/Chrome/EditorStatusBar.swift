@@ -235,22 +235,22 @@ struct NotificationsStatusButton: View {
         let requests = requestStore.hitlRequests.count
         let badge = manager.unreadCount + requests
         Button(action: { isPresented.toggle() }, label: {
-            Image(systemName: manager.hasErrors ? "bell.badge.fill" : "bell.fill")
-                .font(.burin(BurinFontSize.body))
-                .foregroundColor(manager.hasErrors ? BurinColors.danger : BurinColors.textMuted)
-                .overlay(alignment: .topTrailing) {
-                    if badge > 0 {
-                        Text(L10n.PendingRequests.badge(badge))
-                            .font(.burin(BurinFontSize.micro, weight: .bold))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 3)
-                            .padding(.vertical, 1)
-                            .background(BurinColors.accent)
-                            .continuousCornerRadius(BurinCornerRadius.md)
-                            .fixedSize()
-                            .offset(x: 6, y: -4)
-                    }
+            HStack(spacing: BurinSpacing.xs) {
+                Image(systemName: manager.hasErrors ? "bell.badge.fill" : "bell.fill")
+                    .font(.burin(BurinFontSize.body))
+                    .foregroundColor(manager.hasErrors ? BurinColors.danger : BurinColors.textMuted)
+                // Beside the bell: a count drawn over it hides it in a bar this low.
+                if badge > 0 {
+                    Text(L10n.PendingRequests.badge(badge))
+                        .font(.burin(BurinFontSize.micro, weight: .bold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 3)
+                        .padding(.vertical, 1)
+                        .background(BurinColors.accent)
+                        .continuousCornerRadius(BurinCornerRadius.md)
+                        .fixedSize()
                 }
+            }
         })
         .buttonStyle(PlainButtonStyle())
         .plainButtonHover()

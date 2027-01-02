@@ -18,7 +18,7 @@ class ConversationManager: ObservableObject {
     let userDefaults: UserDefaults
     let workspaceTrustResolver: (String) -> WorkspaceTrustLevel
 
-    /// Tree-based conversation model supporting branching (retry creates siblings)
+    /// The entries of this chat.
     let tree = ConversationTree()
     /// Session-lived notice deduplication shared by every turn delegate.
     let guidanceNoticeTracker = GuidanceNoticeTracker()
@@ -202,10 +202,11 @@ class ConversationManager: ObservableObject {
         let trimmed = answer?.trimmingCharacters(in: .whitespacesAndNewlines)
         guard request.accepts(trimmed ?? "") else { return }
         pendingPlannerQuestion = nil
+        let given = trimmed?.isEmpty == false ? trimmed : nil
         tree.updateEntry(id: entryID) { entry in
-            entry.toolResult = trimmed?.isEmpty == false ? trimmed : "Skipped: whatever you think"
+            entry.toolResult = given ?? String(localized: "Skipped")
         }
-        plannerQuestionContinuation?.resume(returning: trimmed?.isEmpty == false ? trimmed : "whatever you think")
+        plannerQuestionContinuation?.resume(returning: given)
         plannerQuestionContinuation = nil
     }
 
@@ -395,9 +396,6 @@ class ConversationManager: ObservableObject {
     var pipelineDidSetResult: Bool = false
     /// Final result text published through `host.runtime.set_result`.
     var pipelineResultText: String?
-
-    /// When retrying, new nodes are appended as children of this parent (creating a sibling branch)
-    var currentRetryParentId: UUID?
 
     /// Internal for testability (accessed via @testable import in tests)
     var messageHistory: [[String: Any]] = []

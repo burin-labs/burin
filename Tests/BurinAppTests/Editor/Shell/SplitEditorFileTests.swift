@@ -77,7 +77,7 @@ final class SplitEditorFileTests: XCTestCase {
 
     /// With the button above that half, the left one being 0. The right one is in use.
     private func closeHalf(_ index: Int, leaving left: String, closing closed: String) throws {
-        AccessibilityProbe.enable()
+        AccessibilityProbe.enable(for: self)
         try openBoth()
         try focus(window.textViews.last)
         let text = window.textViews[1 - index].string

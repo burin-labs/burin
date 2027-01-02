@@ -730,9 +730,9 @@ extension EditorView {
             return
         }
 
+        guard terminalTabManager.launch(request) else { return }
         showTerminal = true
         bottomPanelTab = .terminal
-        terminalTabManager.launch(request)
         runConfigurations?.selectConfiguration(id: config.id)
     }
 

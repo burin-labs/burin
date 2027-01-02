@@ -22,12 +22,7 @@ import { host_codeindex_id_to_path, host_codeindex_word_get } from "../host/code
 pub fn index_word_tokens(text: string) -> list<string> {
   let tokens: list = []
   let current = ""
-  // Some Harn versions bracket the characters of `split("")` with empty
-  // strings. An empty piece matches no class and would end a run, so drop any.
-  const characters = to_string(text ?? "").split("").filter(
-    fn(piece: string) -> bool { return piece != "" },
-  )
-  for character in characters {
+  for character in to_string(text ?? "").split("") {
     const lower = character.lower()
     const alpha = lower >= "a" && lower <= "z"
     const digit = character >= "0" && character <= "9"

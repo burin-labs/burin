@@ -54,10 +54,8 @@ extension EditorView {
         .onReceive(NotificationCenter.default.publisher(for: .modelChanged)) { _ in
             configureConversation()
         }
-        .onWindowCommand(.applyCodeCreateNewFile) { notification in
-            guard let code = notification.userInfo?["code"] as? String else { return }
-            let language = notification.userInfo?["language"] as? String ?? ""
-            createNewFileWithContent(code, language: language)
+        .onReceive(services.codeDestination.newFiles) { file in
+            createNewFileWithContent(file.code, language: file.language)
         }
         .onWindowCommand(.restartCurrentLSP, when: selectedFilePath != nil) { _ in
             handleRestartCurrentLSP()
@@ -261,21 +259,17 @@ extension EditorView {
             NotificationCenter.default.post(name: .focusAIChatInput, object: services)
         }
         .onWindowCommand(.sendSelectionToAI, when: selectedFilePath != nil) { _ in
-            NotificationCenter.default.post(name: .getEditorSelection, object: nil)
+            guard let selection = services.codeDestination.selection() else { return }
+            let filePath = selection.filePath ?? ""
+            showLLMPanel = true
+            conversation.sendMessage(
+                aiExplanationMessage(selection: selection.text, filePath: filePath),
+                displayText: "Explain, \(URL(fileURLWithPath: filePath).lastPathComponent)"
+            )
         }
         .onWindowCommand(.runLastBuildCommand, when: fileSystem.rootPath != nil) { _ in
             if fileSystem.rootPath != nil, canLaunchProjectCommand() {
                 conversation.sendMessage(EditorServices.buildRequest)
-            }
-        }
-        .onWindowCommand(.editorSelectionResult) { notification in
-            if let selection = notification.userInfo?["selection"] as? String,
-               let filePath = notification.userInfo?["filePath"] as? String {
-                showLLMPanel = true
-                conversation.sendMessage(
-                    aiExplanationMessage(selection: selection, filePath: filePath),
-                    displayText: "Explain, \(URL(fileURLWithPath: filePath).lastPathComponent)"
-                )
             }
         }
     }
@@ -347,22 +341,8 @@ extension EditorView {
         .onWindowCommand(.openFileInEditor, perform: handleAgentModeOpenFile)
     }
 
-    private var agentModePresentationContent: some View {
-        agentModeNavigationContent
-        .preferredColorScheme(themeManager.activeScheme.swiftUIColorScheme)
-        .onWindowCommand(.openFolder) { _ in
-            fileSystem.openFolderDialog()
-        }
-        .onWindowCommand(.openRecentProject) { notification in
-            if let path = notification.userInfo?["path"] as? String { fileSystem.openFolder(at: path) }
-        }
-        .onWindowCommand(.newProject) { _ in
-            showNewProjectWizard = true
-        }
-    }
-
     private var agentModeLifecycleContent: some View {
-        agentModePresentationContent
+        agentModeNavigationContent
         .onReceive(fileSystem.$workspace) { workspace in
             observeProjectBinding(workspace)
             submitAutomationPromptOnProjectOpen(workspace)
@@ -382,7 +362,7 @@ extension EditorView {
         isAgentMode = SettingsRegistry.bool(for: SettingsRegistry.agentModeEnabled)
     }
 
-    private func disableAgentMode() {
+    func disableAgentMode() {
         UserDefaults.standard.set(false, forKey: SettingsRegistry.agentModeEnabled.key)
         isAgentMode = false
     }

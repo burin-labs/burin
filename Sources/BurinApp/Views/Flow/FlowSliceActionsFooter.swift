@@ -13,7 +13,8 @@ import CollaborationEngine
 struct FlowSliceActionsFooter: View {
     let proposal: FlowSliceProposal
     @ObservedObject var service: FlowSliceService
-    let canAccept: Bool
+    /// Why Accept is off, or nil when nothing stands in its way.
+    let acceptBlocker: String?
 
     @State private var showRequestChanges = false
 
@@ -27,7 +28,13 @@ struct FlowSliceActionsFooter: View {
             if showRequestChanges {
                 requestChangesEditor
             }
-            HStack(spacing: BurinSpacing.xsm) {
+            if let acceptBlocker {
+                Text(acceptBlocker)
+                    .font(.burin(BurinFontSize.caption))
+                    .foregroundColor(BurinColors.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            FlowLayout(spacing: BurinSpacing.xsm) {
                 Button(action: {
                     if showRequestChanges {
                         service.submitRequestChanges()
@@ -46,8 +53,6 @@ struct FlowSliceActionsFooter: View {
                 })
                 .buttonStyle(.burinStandard)
                 .disabled(service.pendingDecisionSliceID == proposal.id)
-
-                Spacer()
 
                 Button(role: .destructive, action: { service.submitDismiss() }, label: {
                     Label(L10n.FlowSliceReview.dismissButton, systemImage: "xmark.circle")
@@ -68,7 +73,10 @@ struct FlowSliceActionsFooter: View {
                 })
                 .buttonStyle(.burinPrimary)
                 .keyboardShortcut(.defaultAction)
-                .disabled(!canAccept)
+                .disabled(acceptBlocker != nil || service.pendingDecisionSliceID == proposal.id)
+                .help(acceptBlocker ?? "")
+                .accessibilityHint(acceptBlocker ?? "")
+                .accessibilityIdentifier("flow.accept")
             }
         }
         .padding(BurinSpacing.md)

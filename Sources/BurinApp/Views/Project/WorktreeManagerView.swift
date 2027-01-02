@@ -31,6 +31,7 @@ struct WorktreeManagerView: View {
     @State var syncManifestDoctor: WorktreeSyncManifestDoctorReport?
     @State var syncManifestUsesDefaultFallback = false
     @State var lifecyclePlan = WorktreeLifecyclePlan()
+    @State var loadedSetupCommands: [WorktreeLifecycleCommand] = []
     @State var testCommandsText = ""
     @State var serviceCommandsText = ""
     @State var lifecycleRunInProgress: WorktreeLifecyclePhase?
@@ -56,17 +57,19 @@ struct WorktreeManagerView: View {
         VStack(spacing: 0) {
             header
             Divider()
-            worktreeList
+            worktreeList.frame(maxHeight: showCreateForm ? 140 : .infinity)
             if showCreateForm {
                 Divider()
                 createForm
             }
-            if let error = errorMessage {
+            if let error = errorMessage, !showCreateForm {
                 Divider()
                 errorBanner(error)
             }
         }
-        .frame(width: 680, height: showCreateForm ? 720 : 360)
+        // One height: an open sheet keeps its size when the form appears, and would cut it off.
+        // It fits the smallest MacBook screen; the list and the form scroll.
+        .frame(width: 680, height: 520)
         .onAppear {
             loadWorktrees()
             loadWorktreeEnvironment()
@@ -293,6 +296,8 @@ struct WorktreeManagerView: View {
                     .controlSize(.small)
                     .disabled(newBranchName.trimmingCharacters(in: .whitespaces).isEmpty || isCreating)
                 }
+
+                if let error = errorMessage { errorBanner(error) }
 
                 worktreeLifecycleEditor
             }

@@ -26,7 +26,7 @@ use super::{
         prompt_history_search_results, transcript_search_results,
         PROMPT_HISTORY_SEARCH_RESULT_LIMIT, TRANSCRIPT_SEARCH_RESULT_LIMIT,
     },
-    review_apply::apply_review_decisions,
+    review_apply::apply_open_review,
 };
 
 // Helpers this dispatcher wires but that no other module reaches.
@@ -1271,12 +1271,7 @@ pub fn apply_action(
                 if on { "on" } else { "off" }
             )));
         }
-        Action::ReviewApply => {
-            let mode = app.fs_apply_mode;
-            let notice =
-                apply_review_decisions(app, transport, mode).map_err(anyhow::Error::msg)?;
-            app.set_ui_notice(Some(notice));
-        }
+        Action::ReviewApply => apply_open_review(app, transport),
         // ---- Settings overlay -----------------------------------------------
         Action::SettingsMove(delta) => app.overlay_data.settings.move_cursor(delta),
         Action::SettingsAdjust(delta) => apply_settings_adjust(app, delta),

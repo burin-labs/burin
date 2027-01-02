@@ -743,7 +743,8 @@ final class ChatHistoryService: ObservableObject {
                 noticeLevel: entry.notice?.level.rawValue,
                 noticeCode: entry.notice?.code,
                 userTurnContent: entry.userTurnContent,
-                displayText: entry.displayText
+                displayText: entry.displayText,
+                isUnsent: entry.isUnsent
             )
         }
         conversations[idx].updatedAt = Date()
@@ -803,6 +804,7 @@ final class ChatHistoryService: ObservableObject {
             entry.callerMessageId = msg.callerMessageId
             entry.userTurnContent = msg.userTurnContent
             entry.displayText = msg.displayText
+            entry.isUnsent = msg.isUnsent
             entry.stream = ChatEntryStream(rawValue: msg.stream ?? "") ?? defaultStream(for: kind)
             entry.isRestoredFromHistory = true
             entry.timestamp = msg.timestamp

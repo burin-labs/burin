@@ -174,10 +174,13 @@ final class ChatHistoryReloadTests: XCTestCase {
         try await send("Side question", in: side)
         let sideSession = try XCTUnwrap(side.representedSessionID)
         XCTAssertNotEqual(sideSession, main)
-        try await waitUntil("a helper session") {
-            ((try? self.allSessions()) ?? []).contains { $0 != main && $0 != sideSession }
-        }
         await ProjectSessionServer.shared.stopAll()
+        // Earlier versions left sessions without any message behind, newer than the chats.
+        try changeStore("""
+            CREATE TEMP TABLE one AS SELECT * FROM sessions WHERE id = '\(main)';
+            UPDATE one SET id = 'empty', title = NULL, event_count = 0, last_event_id = NULL, updated_at_ms = updated_at_ms + 60000;
+            INSERT INTO sessions SELECT * FROM one;
+            """)
 
         let relaunched = ChatHistoryService(projectRoot: project.path)
         await relaunched.loadConversations()
@@ -309,7 +312,7 @@ final class ChatHistoryReloadTests: XCTestCase {
     /// What the pane tells assistive clients. Recognizing its picture misread small
     /// text on a Mac without a Retina screen.
     private func words() throws -> String {
-        AccessibilityProbe.enable()
+        AccessibilityProbe.enable(for: self)
         return AccessibilityProbe.texts(in: try XCTUnwrap(window.contentView), inside: window.frame).joined(separator: "\n")
     }
 
@@ -612,10 +615,6 @@ extension ChatHistoryReloadTests {
     }
 
     private func copySession(_ id: String, times: Int) throws {
-        var database: OpaquePointer?
-        let path = HarnCanonicalSessionStore(projectRoot: project).databaseURL.path
-        XCTAssertEqual(sqlite3_open(path, &database), SQLITE_OK)
-        defer { sqlite3_close(database) }
         var sql = "BEGIN; UPDATE sessions SET title = NULL WHERE id = '\(id)';"
         sql += "CREATE TEMP TABLE one AS SELECT * FROM sessions WHERE id = '\(id)';"
         sql += "CREATE TEMP TABLE its AS SELECT * FROM session_events WHERE session_id = '\(id)';"
@@ -624,7 +623,15 @@ extension ChatHistoryReloadTests {
             sql += "UPDATE one SET id = '\(copy)'; INSERT INTO sessions SELECT * FROM one;"
             sql += "UPDATE its SET session_id = '\(copy)'; INSERT INTO session_events SELECT * FROM its;"
         }
-        XCTAssertEqual(sqlite3_exec(database, sql + "COMMIT;", nil, nil, nil), SQLITE_OK, String(cString: sqlite3_errmsg(database)))
+        try changeStore(sql + "COMMIT;")
+    }
+
+    private func changeStore(_ sql: String) throws {
+        var database: OpaquePointer?
+        let path = HarnCanonicalSessionStore(projectRoot: project).databaseURL.path
+        XCTAssertEqual(sqlite3_open(path, &database), SQLITE_OK)
+        defer { sqlite3_close(database) }
+        XCTAssertEqual(sqlite3_exec(database, sql, nil, nil, nil), SQLITE_OK, String(cString: sqlite3_errmsg(database)))
     }
 
     /// Two processes, run by hand: the first holds real turns

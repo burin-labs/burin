@@ -147,7 +147,7 @@ extension NativeCodeEditorView {
         var foldedLines: Set<Int> = []
         var lastAppliedFoldedLines: Set<Int> = []
         var editorActionHandler: ((EditorAction) -> Void)?
-        var isFocusedPane = true
+        var isFocusedPane = false
         var onFocus: (() -> Void)?
         var breakpointCommandHandler: ((Int) -> Void)?
         let syntax: DocumentSyntax
@@ -160,8 +160,13 @@ extension NativeCodeEditorView {
         var highlightGeneration: Int = 0
         var lastAppliedHighlightGeneration: Int = -1
         var lastHighlightedWorkRange: NSRange?
-        /// Cached hidden character ranges for the layout manager delegate to collapse.
-        var cachedHiddenRanges: [NSRange] = []
+        /// The folds of the current layout, which hides their characters.
+        var shownFolds: [EditorPlace.Fold] = [] {
+            didSet { cachedHiddenRanges = shownFolds.map(\.hidden) }
+        }
+        private(set) var cachedHiddenRanges: [NSRange] = []
+        /// Gets all fold ranges and the folded lines when an edit has moved them.
+        var onFoldsMoved: (([FoldRange], Set<Int>) -> Void)?
         /// Last-known caret/selection state for each agent cursor, keyed by
         /// peer id. Drawn by `cursorOverlay`; pruned by `cursorPruneTimer`
         /// when a cursor goes silent past `RemoteCursorOverlay.staleThreshold`.
@@ -213,6 +218,17 @@ extension NativeCodeEditorView {
         private nonisolated(unsafe) var boundsObserver: NSObjectProtocol?
         private nonisolated(unsafe) var frameObserver: NSObjectProtocol?
         nonisolated(unsafe) var notificationObservers: [NSObjectProtocol] = []
+        weak var codeDestination: CodeDestination?
+
+        func wasFocused() {
+            guard let textView else { return }
+            codeDestination?.use(textView)
+            // SwiftUI can give out the focus while it updates its views, when
+            // they may not be told of a change.
+            RunLoop.main.perform(inModes: [.common]) { [weak self] in
+                MainActor.assumeIsolated { self?.onFocus?() }
+            }
+        }
 
         init(
             text: Binding<String>,

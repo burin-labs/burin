@@ -20,6 +20,16 @@ pub struct ReviewRestoreRequest {
     pub paths: Vec<String>,
 }
 
+/// Enter in the open review. An error returned from an action ends the app, and
+/// a refusal is an answer about one file, so the review stays open with its marks.
+pub(super) fn apply_open_review(app: &mut App, transport: &dyn AcpClientTransport) {
+    let mode = app.fs_apply_mode;
+    match apply_review_decisions(app, transport, mode) {
+        Ok(notice) => app.set_ui_notice(Some(notice)),
+        Err(refusal) => app.set_ui_notice_sticky(Some(refusal)),
+    }
+}
+
 pub(crate) fn apply_review_decisions(
     app: &mut App,
     transport: &dyn AcpClientTransport,
