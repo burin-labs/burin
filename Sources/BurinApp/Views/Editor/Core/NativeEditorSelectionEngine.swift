@@ -316,16 +316,16 @@ enum NativeEditorSelectionEngine {
         let nsText = text as NSString
         let current = normalizedRanges(selections, textLength: nsText.length)
         if current.contains(where: { $0.length > 0 }) {
-            return current.filter { $0.length > 0 }
+            return current
         }
 
-        let ranges = current.compactMap { range -> NSRange? in
+        let ranges = current.map { range -> NSRange in
             switch direction {
             case .backward:
-                guard range.location > 0 else { return nil }
+                guard range.location > 0 else { return range }
                 return nsText.rangeOfComposedCharacterSequence(at: range.location - 1)
             case .forward:
-                guard range.location < nsText.length else { return nil }
+                guard range.location < nsText.length else { return range }
                 return nsText.rangeOfComposedCharacterSequence(at: range.location)
             }
         }
@@ -453,7 +453,7 @@ extension NSTextView {
     }
 
     var burinSelectedRanges: [NSRange] {
-        let ranges = selectedRanges.map(\.rangeValue)
+        let ranges = (self as? NativeEditorTextView)?.selectionsWithCarets ?? selectedRanges.map(\.rangeValue)
         return ranges.isEmpty ? [selectedRange()] : ranges
     }
 
@@ -462,7 +462,8 @@ extension NSTextView {
             ranges,
             textLength: (string as NSString).length
         )
-        let values = (normalized.isEmpty ? [NSRange(location: 0, length: 0)] : normalized).map(NSValue.init(range:))
-        setSelectedRanges(values, affinity: .downstream, stillSelecting: false)
+        let selections = normalized.isEmpty ? [NSRange(location: 0, length: 0)] : normalized
+        if let editor = self as? NativeEditorTextView { return editor.select(selections) }
+        setSelectedRanges(selections.map(NSValue.init(range:)), affinity: .downstream, stillSelecting: false)
     }
 }
