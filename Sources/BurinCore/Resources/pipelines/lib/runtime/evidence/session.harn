@@ -97,7 +97,6 @@ pub fn declared_verifier_runs(
     declared_command: declared_command,
     project_command: "",
     host_run_verification: false,
-    max_change_credit: 0,
   }
   const saved = saved_observations(harness, session_id, rules)
   const pending = remove_saved_observations(
@@ -287,7 +286,6 @@ pub fn pending_command_from_results(harness: Harness, results: list) -> string {
     declared_command: "",
     project_command: "",
     host_run_verification: false,
-    max_change_credit: 0,
   }
   const state = build_evidence(harness, observations(harness, results, rules, "callback"), rules)
   const pending = state.pending[len(state.pending) - 1]

@@ -679,29 +679,6 @@ fn iteration_end_adopts_harn_run_ledger_for_the_hud() {
 }
 
 #[test]
-fn escalation_receipt_surfaces_tui_notice() {
-    let mut app = App::new();
-    apply_render_event(
-        &mut app,
-        &agent_event(
-            "typed_checkpoint",
-            json!({
-                "checkpoint": {
-                    "schema": "burin.escalation_receipt.v1",
-                    "verify_failures_before": 3,
-                    "to_model": { "provider": "anthropic", "model": "claude-opus-4-8" },
-                    "cost": { "actual_cost_usd": 0.04, "dollars_saved_usd": 0.67 }
-                }
-            }),
-        ),
-    );
-    let notice = app.notice_text().expect("escalation notice");
-    assert!(notice.contains("anthropic/claude-opus-4-8"), "{notice}");
-    assert!(notice.contains("3 failed verify runs"), "{notice}");
-    assert!(notice.contains("$0.6700"), "{notice}");
-}
-
-#[test]
 fn loop_stuck_surfaces_advisory_notice_without_acting() {
     let mut app = App::new();
     apply_render_event(

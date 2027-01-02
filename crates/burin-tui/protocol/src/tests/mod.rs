@@ -550,27 +550,6 @@ fn decode_provider_attempts_checkpoint_reads_harn_counters() {
 }
 
 #[test]
-fn decode_escalation_receipt_typed_checkpoint() {
-    let receipt = json!({
-        "schema": "burin.escalation_receipt.v1",
-        "receipt_kind": "verification_escalation",
-        "to_model": { "provider": "anthropic", "model": "claude-opus-4-8" },
-        "cost": { "dollars_saved_usd": 0.67 }
-    });
-    let params = json!({
-        "sessionId": "s1",
-        "kind": "typed_checkpoint",
-        "checkpoint": receipt
-    });
-    assert_eq!(
-        decode_agent_event(&params),
-        Some(AgentEventInfo::EscalationReceipt {
-            receipt: params["checkpoint"].clone(),
-        })
-    );
-}
-
-#[test]
 fn decode_skill_state_typed_checkpoint() {
     let checkpoint = json!({
         "schema": "burin.skill_state.v1",

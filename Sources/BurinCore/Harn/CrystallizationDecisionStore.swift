@@ -136,23 +136,26 @@ public final class CrystallizationDecisionStore: @unchecked Sendable {
     public static let directorySubpath = ".burin/crystallization"
 
     private let storagePath: String
+    /// What is above it is not looked at for links.
+    private let root: String
     private let fileManager: FileManager
     private var ledger: CrystallizationDecisionLedger
     private let queue = DispatchQueue(label: "crystallization.decisions")
 
     public init(projectRoot: String, fileManager: FileManager = .default) throws {
-        let dir = (projectRoot as NSString).appendingPathComponent(Self.directorySubpath)
-        self.storagePath = (dir as NSString).appendingPathComponent(CrystallizationDecisionLedger.storageFile)
+        self.root = projectRoot
+        self.storagePath = "\(Self.directorySubpath)/\(CrystallizationDecisionLedger.storageFile)"
         self.fileManager = fileManager
-        self.ledger = try Self.loadOrEmpty(at: storagePath, fileManager: fileManager)
+        self.ledger = try Self.loadOrEmpty(at: (root as NSString).appendingPathComponent(self.storagePath), fileManager: fileManager)
     }
 
     /// Direct-path initializer used by tests and tooling that does not have a
     /// project root yet. The store reads/writes exactly the file at `path`.
     public init(storagePath: String, fileManager: FileManager = .default) throws {
-        self.storagePath = storagePath
+        self.root = (storagePath as NSString).deletingLastPathComponent
+        self.storagePath = (storagePath as NSString).lastPathComponent
         self.fileManager = fileManager
-        self.ledger = try Self.loadOrEmpty(at: storagePath, fileManager: fileManager)
+        self.ledger = try Self.loadOrEmpty(at: (root as NSString).appendingPathComponent(self.storagePath), fileManager: fileManager)
     }
 
     public var allDecisions: [CrystallizationDecisionEntry] {
@@ -213,20 +216,12 @@ public final class CrystallizationDecisionStore: @unchecked Sendable {
     }
 
     private func persist() throws {
-        let parent = (storagePath as NSString).deletingLastPathComponent
-        if !fileManager.fileExists(atPath: parent) {
-            do {
-                try fileManager.createDirectory(atPath: parent, withIntermediateDirectories: true)
-            } catch {
-                throw CrystallizationDecisionStoreError.persistFailed(String(describing: error))
-            }
-        }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
         do {
             let data = try encoder.encode(ledger)
-            try data.write(to: URL(fileURLWithPath: storagePath), options: .atomic)
+            try ProjectHousekeeping.write(data, to: storagePath, in: root)
         } catch {
             throw CrystallizationDecisionStoreError.persistFailed(String(describing: error))
         }

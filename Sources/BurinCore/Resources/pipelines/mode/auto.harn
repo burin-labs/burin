@@ -15,6 +15,7 @@ import {
 } from "../lib/host/runtime"
 import { host_project_root, host_session_edit_mark } from "../lib/host/workspace"
 import { dry_run_turn_preview, run_turn } from "../lib/runtime/agent-loop"
+import { completion_receipt_at_limit } from "../lib/runtime/completion-judge"
 import {
   completion_receipt_for_turn,
   completion_receipt_marks,
@@ -187,13 +188,12 @@ pub fn run_auto_mode(harness: Harness, extend_tools: ToolRegistryExtension? = ni
   // silently dropped an armed flag — it can never be mis-scored as a model FAIL.
   const _ = host_set_resolved_flags(harness.runtime, resolved_overlay_flag_map(harness))
   // RUN FEATURE AUDIT TRAIL (default-OFF flag `agent.feature_audit_trail`). When
-  // ARMED, report the per-run flag-evaluation records (including the conditional-
-  // default escalation-shape flags the flat resolved-flags witness cannot see) plus
-  // the caller's expected-active manifest, so a post-run audit can catch a feature
-  // that was expected active but resolved OFF, or resolved ON but never FIRED when
-  // its trigger conditions were met — the class the inert escalation ladder walked
-  // through. With the flag OFF `build_run_feature_audit_source` returns nil and this
-  // is a no-op, so the run is byte-identical.
+  // ARMED, report the per-run flag-evaluation records plus the caller's
+  // expected-active manifest, so a post-run audit can catch a feature that was
+  // expected active but resolved OFF, or resolved ON but never FIRED when its
+  // trigger conditions were met. With the flag OFF
+  // `build_run_feature_audit_source` returns nil and this is a no-op, so the run
+  // is byte-identical.
   const _ = host_set_feature_audit(harness.runtime, build_run_feature_audit_source(harness))
   const input: dict = host_pipeline_input(harness.env) ?? {}
   const task: string = plan_handoff_task(input, host_task(harness.env))
@@ -278,11 +278,16 @@ pub fn run_auto_mode(harness: Harness, extend_tools: ToolRegistryExtension? = ni
   // terminal is merged in HERE rather than inside the gate, because the gate
   // decides before the terminal exists and a receipt that carried a stale one
   // would be worse than a receipt that carried none.
-  const gate_receipt = completion_receipt_for_turn(
+  const decided = completion_receipt_for_turn(
     harness.runtime,
     [result?.child_session_id ?? "", result?.session_id ?? ""],
     receipt_marks,
   )
+  const gate_receipt = if result?.last_run?.terminal?.kind == "policy_budget" {
+    completion_receipt_at_limit(harness, to_string(result?.session_id ?? ""), decided)
+  } else {
+    decided
+  }
   const receipt = completion_receipt_with_run_terminal(
     gate_receipt,
     result?.stop_reason,

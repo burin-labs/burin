@@ -116,21 +116,6 @@ fn emit_repeat_run_event(agent: HarnessAgent, session_id: string, index: int) ->
   return nil
 }
 
-pipeline test_unified_loop_terminal_callback_wired_for_agent_mode_only(harness: Harness) {
-  const agent_opts = loop_options_for_subagent_mode(
-    harness,
-    "agent",
-    "system",
-    "Update the checkout command.",
-  )
-  assert(agent_opts?.terminal_callback != nil, "agent mode must wire the terminal callback")
-  const ask_opts = loop_options_for_subagent_mode(harness, "ask", "system")
-  assert(
-    ask_opts?.terminal_callback == nil,
-    "read-only ask mode has no write/escalation semantics and should not wire the terminal callback",
-  )
-}
-
 pipeline test_unified_loop_runtime_preflight_installs_workflow_event_sinks(harness: Harness) {
   reset_bootstrap_cache("")
   with_scenario(

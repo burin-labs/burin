@@ -163,7 +163,6 @@ final class RuntimePipelineInputConnectedServicesTests: XCTestCase {
         let config = AgentPipelineConfig(
             selectedModelId: "ollama-gemma4", selectedProvider: "ollama",
             executorModelId: "executor-fixture", executorProvider: "executor-provider",
-            smartModelId: "smart-fixture", smartProvider: "smart-provider",
             maxDurationSeconds: 123, enableReflection: true, planOnly: true,
             verifyCommand: "fixture-verify", contextWindow: 456
         )
@@ -174,9 +173,7 @@ final class RuntimePipelineInputConnectedServicesTests: XCTestCase {
         for (key, expected) in [
             "selected_model": "ollama-gemma4", "selected_provider": "ollama",
             "selected_reasoning_policy": "auto", "executor_model": "executor-fixture",
-            "executor_provider": "executor-provider", "smart_model": "smart-fixture",
-            "smart_provider": "smart-provider", "smart_reasoning_policy": "auto",
-            "verify_command": "fixture-verify"
+            "executor_provider": "executor-provider", "verify_command": "fixture-verify"
         ] {
             XCTAssertEqual(payload[key]?.stringValue, expected, key)
         }

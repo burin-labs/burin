@@ -60,9 +60,8 @@ public enum ScanResultCache {
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         guard let data = try? encoder.encode(cached) else { return false }
-        let path = URL(fileURLWithPath: persistedPath(projectRoot: projectRoot))
         do {
-            try data.write(to: path, options: .atomic)
+            try ProjectHousekeeping.write(data, to: ".burin/index/scan-result.json", in: projectRoot)
             return true
         } catch {
             return false

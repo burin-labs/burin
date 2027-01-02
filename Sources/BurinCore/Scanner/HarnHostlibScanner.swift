@@ -113,21 +113,13 @@ public final class HarnHostlibScanner {
     private func persist(_ result: ScanResult) {
         // First, because it discards a scan that was saved under other path rules.
         _ = prepareDefaultHarnStateDirectory(projectRoot: projectRoot)
-        let indexDir = (try? BurinGitignoreManager.ensureProjectBurinSubdirectory(
-            projectRoot: projectRoot,
-            relativePath: "index"
-        )) ?? (projectRoot as NSString).appendingPathComponent(".burin/index")
-        let fm = FileManager.default
-
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         if let data = try? encoder.encode(result) {
-            let path = (indexDir as NSString).appendingPathComponent("scan-result.json")
-            _ = fm.createFile(atPath: path, contents: data)
+            try? ProjectHousekeeping.write(data, to: ".burin/index/scan-result.json", in: projectRoot)
         }
-        let mapPath = (indexDir as NSString).appendingPathComponent("repo-map.txt")
-        try? result.repoMap.write(toFile: mapPath, atomically: true, encoding: .utf8)
+        try? ProjectHousekeeping.write(Data(result.repoMap.utf8), to: ".burin/index/repo-map.txt", in: projectRoot)
 
         if let fingerprint = result.codebaseFingerprint, !fingerprint.isEmpty {
             CodebaseFingerprint.save(fingerprint, projectRoot: projectRoot)

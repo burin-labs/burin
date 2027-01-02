@@ -1,5 +1,7 @@
-import Foundation
+import BurinCore
+import CanvasCore
 import CollaborationEngine
+import Foundation
 
 /// Manages canvas persistence to `.burin/canvas/{id}/` directories.
 /// Each canvas has: snapshot.json (full state), oplog.jsonl (append-only ops), meta.json.
@@ -27,9 +29,9 @@ public class CanvasStore: @unchecked Sendable {
 
     // MARK: - Paths
 
-    private var canvasDir: String { "\(projectRoot)/.burin/canvas" }
+    private static let folder = ".burin/canvas"
 
-    private func dir(for canvasId: String) -> String { "\(canvasDir)/\(canvasId)" }
+    private func dir(for canvasId: String) -> String { "\(Self.folder)/\(canvasId)" }
     private func snapshotPath(_ id: String) -> String { "\(dir(for: id))/snapshot.json" }
     private func oplogPath(_ id: String) -> String { "\(dir(for: id))/oplog.jsonl" }
     private func metaPath(_ id: String) -> String { "\(dir(for: id))/meta.json" }
@@ -39,9 +41,9 @@ public class CanvasStore: @unchecked Sendable {
     /// List all canvases in this project by reading meta.json files.
     public func listCanvases() -> [CanvasMeta] {
         let fm = FileManager.default
-        guard let entries = try? fm.contentsOfDirectory(atPath: canvasDir) else { return [] }
+        guard let entries = try? fm.contentsOfDirectory(atPath: full(Self.folder)) else { return [] }
         return entries.compactMap { entry in
-            let path = "\(canvasDir)/\(entry)/meta.json"
+            let path = full(metaPath(entry))
             guard let data = fm.contents(atPath: path),
                   let meta = try? decoder.decode(CanvasMeta.self, from: data) else { return nil }
             return meta
@@ -55,7 +57,7 @@ public class CanvasStore: @unchecked Sendable {
         if let cached = documents[canvasId] { return cached }
 
         let fm = FileManager.default
-        guard let snapshotData = fm.contents(atPath: snapshotPath(canvasId)),
+        guard let snapshotData = fm.contents(atPath: full(snapshotPath(canvasId))),
               var doc = try? decoder.decode(CanvasDocumentData.self, from: snapshotData) else {
             return nil
         }
@@ -110,12 +112,10 @@ public class CanvasStore: @unchecked Sendable {
             siteId: siteId.value
         )
 
-        let fm = FileManager.default
-        try? fm.createDirectory(atPath: dir(for: id), withIntermediateDirectories: true)
-        try? encoder.encode(doc).write(to: URL(fileURLWithPath: snapshotPath(id)), options: .atomic)
-        try? encoder.encode(meta).write(to: URL(fileURLWithPath: metaPath(id)), options: .atomic)
+        try? write(encoder.encode(doc), to: snapshotPath(id))
+        try? write(encoder.encode(meta), to: metaPath(id))
         // Create empty oplog
-        _ = fm.createFile(atPath: oplogPath(id), contents: nil)
+        try? write(Data(), to: oplogPath(id))
 
         documents[id] = doc
         return doc
@@ -148,21 +148,17 @@ public class CanvasStore: @unchecked Sendable {
         // atomic write fails (disk full, bad perms, non-encodable coords), keep the stale
         // snapshot AND the oplog so no ops are lost — the oplog can still rebuild state.
         guard let snapshotData = try? encoder.encode(doc),
-              (try? snapshotData.write(
-                  to: URL(fileURLWithPath: snapshotPath(canvasId)), options: .atomic
-              )) != nil else { return }
+              (try? write(snapshotData, to: snapshotPath(canvasId))) != nil else { return }
 
         if var meta = readMeta(canvasId: canvasId) {
             meta.lastCompactedClock = doc.clock.counter
             meta.updatedAt = doc.updatedAt
             meta.name = doc.name
-            try? encoder.encode(meta).write(
-                to: URL(fileURLWithPath: metaPath(canvasId)), options: .atomic
-            )
+            try? write(encoder.encode(meta), to: metaPath(canvasId))
         }
 
         // Truncate oplog now that the snapshot is safely on disk.
-        _ = FileManager.default.createFile(atPath: oplogPath(canvasId), contents: nil)
+        try? write(Data(), to: oplogPath(canvasId))
     }
 
     // MARK: - Delete
@@ -170,7 +166,7 @@ public class CanvasStore: @unchecked Sendable {
     /// Delete a canvas and its directory.
     public func deleteCanvas(canvasId: String) {
         documents.removeValue(forKey: canvasId)
-        try? FileManager.default.removeItem(atPath: dir(for: canvasId))
+        try? ProjectHousekeeping.removeTree(dir(for: canvasId), in: projectRoot)
     }
 
     // MARK: - In-memory access
@@ -193,7 +189,7 @@ public class CanvasStore: @unchecked Sendable {
     // MARK: - Private helpers
 
     private func readOplog(canvasId: String) -> [CanvasOp] {
-        guard let data = FileManager.default.contents(atPath: oplogPath(canvasId)),
+        guard let data = FileManager.default.contents(atPath: full(oplogPath(canvasId))),
               let content = String(data: data, encoding: .utf8) else { return [] }
         return content
             .split(separator: "\n")
@@ -204,27 +200,24 @@ public class CanvasStore: @unchecked Sendable {
     }
 
     private func appendToOplog(canvasId: String, op: CanvasOp) {
-        let path = oplogPath(canvasId)
-        if !FileManager.default.fileExists(atPath: path) {
-            _ = FileManager.default.createFile(atPath: path, contents: nil)
-        }
         guard let data = try? compactEncoder.encode(op) else { return }
-        if let handle = FileHandle(forWritingAtPath: path) {
-            defer { handle.closeFile() }
-            handle.seekToEndOfFile()
-            handle.write(data)
-            handle.write(Data("\n".utf8))
-        }
+        try? ProjectHousekeeping.append(data + Data("\n".utf8), to: oplogPath(canvasId), in: projectRoot)
     }
 
+    private func write(_ data: Data, to path: String) throws {
+        try ProjectHousekeeping.write(data, to: path, in: projectRoot)
+    }
+
+    private func full(_ path: String) -> String { "\(projectRoot)/\(path)" }
+
     private func oplogLineCount(canvasId: String) -> Int {
-        guard let data = FileManager.default.contents(atPath: oplogPath(canvasId)),
+        guard let data = FileManager.default.contents(atPath: full(oplogPath(canvasId))),
               let content = String(data: data, encoding: .utf8) else { return 0 }
         return content.split(separator: "\n").count
     }
 
     private func readMeta(canvasId: String) -> CanvasMeta? {
-        guard let data = FileManager.default.contents(atPath: metaPath(canvasId)) else {
+        guard let data = FileManager.default.contents(atPath: full(metaPath(canvasId))) else {
             return nil
         }
         return try? decoder.decode(CanvasMeta.self, from: data)

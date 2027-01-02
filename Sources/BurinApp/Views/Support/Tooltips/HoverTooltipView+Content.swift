@@ -399,13 +399,15 @@ class HoverTooltipWindow: NSPanel {
         current?.isAtCaret = true
     }
 
-    /// The editor with the keyboard, or else one on screen: after a command from
-    /// the palette or the menus, none may have it.
+    /// The editor with the keyboard. After a command from the palette or the
+    /// menus none may have it: then the half last used, or else any on screen.
     static func editor(in window: NSWindow) -> NSTextView? {
-        func search(_ view: NSView) -> NativeEditorTextView? {
-            view as? NativeEditorTextView ?? view.subviews.lazy.compactMap(search).first
+        func search(_ view: NSView) -> [NativeEditorTextView] {
+            (view as? NativeEditorTextView).map { [$0] } ?? view.subviews.flatMap(search)
         }
-        return window.firstResponder as? NativeEditorTextView ?? window.contentView.flatMap(search)
+        if let editor = window.firstResponder as? NativeEditorTextView { return editor }
+        let editors = window.contentView.map(search) ?? []
+        return editors.first { $0.editorCoordinator?.isFocusedPane == true } ?? editors.first
     }
 
     /// One line that closes by itself, or earlier at the next key. A beep when

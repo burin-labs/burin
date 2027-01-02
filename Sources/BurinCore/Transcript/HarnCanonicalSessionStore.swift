@@ -192,6 +192,28 @@ public struct HarnCanonicalSessionStore: Sendable {
         }
     }
 
+    /// Whether the session's newest goal record still names a goal, whoever wrote it.
+    public func hasGoal(sessionID: String) throws -> Bool {
+        guard exists else { return false }
+        return try withReadOnlyDatabase { database in
+            let sql = """
+                SELECT json_type(payload_json, '$.transcript_event.metadata.state.spec') FROM session_events
+                 WHERE session_id = ?1 AND custom_kind = 'agent_goal' ORDER BY event_id DESC LIMIT 1
+                """
+            var statement: OpaquePointer?
+            guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
+                throw HarnCanonicalSessionStoreError.prepare(Self.databaseMessage(database))
+            }
+            defer { sqlite3_finalize(statement) }
+            sqlite3_bind_text(statement, 1, sessionID, -1, sqliteTransient)
+            switch sqlite3_step(statement) {
+            case SQLITE_ROW: return Self.optionalText(statement, 0) != "null"
+            case SQLITE_DONE: return false
+            default: throw HarnCanonicalSessionStoreError.query(Self.databaseMessage(database))
+            }
+        }
+    }
+
     /// Caller IDs correlate authored turns. Multiple matches stay visible:
     /// an ID alone is never unique admission authority.
     public func userMessages(callerID: String, resourceURI: String? = nil) throws -> [UserMessage] {

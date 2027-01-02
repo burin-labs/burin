@@ -417,7 +417,8 @@ fn keyless_example_edits_and_reads_back_without_touching_the_original_project() 
         "My existing project\n"
     );
     // A recorded final answer can stop the turn, but cannot turn a failed
-    // title assertion into verified work. Use the same undeclared TUI input.
+    // title assertion into verified work: the file changed and its check fails,
+    // so the run exits 1. Use the same undeclared TUI input.
     let (_, first_run::LocalStartup::Demo(failing_demo)) =
         first_run::configure(project.path().to_str().unwrap(), None, false).unwrap()
     else {
@@ -442,8 +443,8 @@ fn keyless_example_edits_and_reads_back_without_touching_the_original_project() 
     .unwrap();
     let (failed_stdout, failed_code) = run_example(&failing_demo);
     let failed: Value = serde_json::from_str(&failed_stdout).unwrap();
-    assert_eq!(failed_code, 0, "{failed_stdout}");
-    assert_eq!(failed["completed"], true, "{failed_stdout}");
+    assert_eq!(failed_code, 1, "{failed_stdout}");
+    assert_eq!(failed["completed"], false, "{failed_stdout}");
     assert_eq!(failed["completion"], "incomplete", "{failed_stdout}");
     assert_eq!(
         failed["completion_receipt"]["stop_decision"]["accepted"], true,
