@@ -9,29 +9,17 @@
 import Foundation
 import BurinHostCoreBindings
 
-public enum TaskType: String, CaseIterable, Sendable {
-    case writeTests
-    case bugFix
-    case refactor
-    case newFeature
-    case setup
-    case unknown
-}
-
 /// `Sendable` is satisfied without `@unchecked`: every mutable field lives in the
-/// `MutexBox`-protected `State`, and the four identity fields are immutable `let`s.
+/// `MutexBox`-protected `State`, and the three identity fields are immutable `let`s.
 /// Compound reads that span multiple fields (`isDryRun`, `maxDurationSeconds`) hold
 /// the lock for the whole read so the values stay consistent.
 public final class AgentContext: Sendable {
     public let projectRoot: String
     public let task: String
-    public let taskType: TaskType
     public let startTime: Date
 
     private struct State {
         var scanResult: ScanResult?
-        var templateLibrary: TemplateLibrary?
-        var structuralHints = StructuralHints()
         var hostCallbacks: HostCallbackRegistry?
         var secretProvider: (any SecretProvider)?
         var sessionInputs: HostSessionInputs?
@@ -47,14 +35,6 @@ public final class AgentContext: Sendable {
     public var scanResult: ScanResult? {
         get { state.withLock { $0.scanResult } }
         set { state.withLock { $0.scanResult = newValue } }
-    }
-    public var templateLibrary: TemplateLibrary? {
-        get { state.withLock { $0.templateLibrary } }
-        set { state.withLock { $0.templateLibrary = newValue } }
-    }
-    public var structuralHints: StructuralHints {
-        get { state.withLock { $0.structuralHints } }
-        set { state.withLock { $0.structuralHints = newValue } }
     }
     public var hostCallbacks: HostCallbackRegistry? {
         get { state.withLock { $0.hostCallbacks } }
@@ -104,12 +84,10 @@ public final class AgentContext: Sendable {
         projectRoot: String,
         task: String,
         config: AgentPipelineConfig,
-        taskType: TaskType? = nil,
         startTime: Date = Date()
     ) {
         self.projectRoot = projectRoot
         self.task = task
-        self.taskType = taskType ?? .unknown
         self.startTime = startTime
         state.withLock { $0.config = config }
     }
@@ -117,12 +95,10 @@ public final class AgentContext: Sendable {
     public init(
         projectRoot: String,
         task: String,
-        taskType: TaskType? = nil,
         startTime: Date = Date()
     ) {
         self.projectRoot = projectRoot
         self.task = task
-        self.taskType = taskType ?? .unknown
         self.startTime = startTime
     }
 }

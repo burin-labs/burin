@@ -170,6 +170,33 @@ fn dispatched_helpers_read_and_write_files() {
     );
 }
 
+/// The call fails when no helper finished, and still names the file one changed.
+#[test]
+fn a_dispatch_without_a_finished_helper_fails() {
+    let project = project();
+    let answers = run(
+        project.path(),
+        &[],
+        &json!({"name": "dispatch", "arguments": {
+            "tasks": [{"task": "Write one.txt", "targets": ["one.txt"]}]
+        }}),
+        helper(
+            "agent.main",
+            "*Write one.txt*",
+            &[json!({"name": "edit", "arguments": {
+                "action": "create", "path": "one.txt", "content": "half\n"
+            }})],
+            r#"{"summary":"Half done.","outcome":"blocked","reason":"The rest needs a key."}"#,
+        ),
+        1,
+        "dispatch",
+    );
+    let answer = &answers[0];
+    assert_eq!(answer["ok"], false, "{answer}");
+    assert_eq!(answer["data"]["changed_paths"], json!(["one.txt"]));
+    assert!(answer.to_string().contains("0/1 units completed"));
+}
+
 #[test]
 fn a_subagent_reads_files() {
     let project = project();

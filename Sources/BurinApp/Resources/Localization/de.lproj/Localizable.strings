@@ -1839,7 +1839,6 @@
 "Next" = "Weiter";
 "Next Tab" = "Nächster Tab";
 "Next match" = "Nächste Übereinstimmung";
-"Next response variant" = "Nächste Antwortvariante";
 "Next tab" = "Nächster Tab";
 "Nitpick" = "Kleinliche Anmerkung";
 "No" = "Nein";
@@ -2305,7 +2304,6 @@
 "Preview unavailable." = "Vorschau nicht verfügbar.";
 "Previous Tab" = "Vorheriger Tab";
 "Previous match" = "Vorherige Übereinstimmung";
-"Previous response variant" = "Vorherige Antwortvariante";
 "Previous tab" = "Vorheriger Tab";
 "Priority" = "Priorität";
 "Privacy" = "Datenschutz";

@@ -12,6 +12,9 @@ final class SelectedFile {
         didSet {
             if keyboardRequest?.path != path { keyboardRequest = nil }
             outline.show(path)
+            // Here, not in a view's `onChange`: that waits while a command is being
+            // carried out, and a window asking about the file would show another's text.
+            if let path, path != oldValue { splitState.selectFile(path) }
         }
     }
 
@@ -43,6 +46,8 @@ final class SelectedFile {
     }
 
     @ObservationIgnored let outline: DocumentOutline
+    /// The focused pane shows the selected file.
+    @ObservationIgnored let splitState = EditorSplitState()
 
     init(outline: DocumentOutline = DocumentOutline()) {
         self.outline = outline
