@@ -3976,6 +3976,8 @@
 "%@ is read-only" = "%1$@ es de solo lectura";
 "Overwrite it anyway? It stays read-only afterwards." = "¿Sobrescribirlo de todos modos? Seguirá siendo de solo lectura.";
 "Overwrite" = "Sobrescribir";
+"Loading chats…" = "Cargando chats…";
+"Your saved chats could not be loaded. They are still on this Mac, and you can start a new one." = "No se pudieron cargar tus chats guardados. Siguen en este Mac y puedes empezar uno nuevo.";
 "This chat’s messages could not be loaded. They are still saved on this Mac." = "No se pudieron cargar los mensajes de este chat. Siguen guardados en este Mac.";
 "“%@” could not be deleted. It is still saved on this Mac." = "No se pudo eliminar «%@». Sigue guardado en este Mac.";
 "“%@” could not be renamed." = "No se pudo cambiar el nombre de «%@».";

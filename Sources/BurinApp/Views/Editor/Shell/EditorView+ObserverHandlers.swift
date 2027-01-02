@@ -12,10 +12,8 @@ private let contentViewObserversLogger = Logger(subsystem: "com.burin.code", cat
 extension EditorView {
     /// Configure everything a newly opened project needs.
     ///
-    /// The scans this drives — the session-history query, run-configuration
-    /// detection, the landing-file walk — all run off the main actor now, so
-    /// the window stays live while they finish. `isOpeningProject` is what the
-    /// user sees during the gap (bc#6610).
+    /// A project is open as soon as its files are. Its chats and its commands
+    /// come when they come: both can take long, or never answer.
     func handleWorkspaceChanged(oldWorkspace: Workspace?, newWorkspace: Workspace?) async {
         let oldRoot = oldWorkspace?.primary.path
         let newRoot = newWorkspace?.primary.path
@@ -33,12 +31,10 @@ extension EditorView {
         let opening = beginOpening(newRoot)
         defer { finishOpening(opening) }
 
-        await configureConversation()
-        guard isStill(opening, newRoot) else { return }
+        configureConversation()
         configuredConversationRoot = newRoot
         if let workspace = newWorkspace {
-            await configureServices(for: workspace)
-            guard isStill(opening, newRoot) else { return }
+            configureServices(for: workspace)
             seedPendingHandoffIfNeeded(for: workspace)
         }
 
@@ -74,9 +70,8 @@ extension EditorView {
     func handleWorkspaceTrustChanged() async {
         guard let workspace = fileSystem.workspace else { return }
         conversation.stopIfTrustWasTakenAway()
-        await configureConversation()
-        guard fileSystem.workspace?.primary.path == workspace.primary.path else { return }
-        await configureServices(for: workspace)
+        configureConversation()
+        configureServices(for: workspace)
     }
 
     func resetEditorStateForWorkspaceSwitch() {
@@ -101,7 +96,7 @@ extension EditorView {
         enrichmentPhase = "Analyzing conventions..."
     }
 
-    func configureServices(for workspace: Workspace) async {
+    func configureServices(for workspace: Workspace) {
         let root = workspace.primary.path
         let trustLevel = WorkspaceTrustStore.effectiveTrustLevel(projectRoot: root)
         gitService.refresh(projectRoot: root)
@@ -111,12 +106,7 @@ extension EditorView {
             WorktreeBootstrapService.dispatchFromMainProjectIfNeeded(projectRoot: root)
         }
         TestRunnerService.shared.detectTestRunner(projectRoot: root)
-        await conversation.chatHistory.load()
-        guard fileSystem.workspace?.primary.path == root,
-              conversation.chatHistory.isFor(root) else { return }
-        if conversation.chatHistory.conversations.isEmpty {
-            conversation.chatHistory.createConversation()
-        }
+        conversation.chatHistory.loadInBackground()
         // Evaluate the preconditions a turn depends on while the user is still
         // orienting. The runtime check stages a copy of the package projection
         // and walks its content hashes, so paying for it here is what lets the
@@ -153,7 +143,7 @@ extension EditorView {
     }
 
     func handleContentAppear() async {
-        await configureConversation()
+        configureConversation()
         configuredConversationRoot = fileSystem.workspace?.primary.path
         applyAutomationBootstrapIfNeeded()
         registerSystemIntegrationHandler()
