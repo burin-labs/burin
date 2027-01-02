@@ -299,3 +299,15 @@ test("workflow trigger command lists and copies selected run", async () => {
     },
   )
 })
+
+test("Open in Native App sends the link that the Mac app's own test reads", async () => {
+  const { folder, link } = require("./open-native-link.json")
+  const fixture = fakeHost()
+  fixture.host.workspace.workspaceFolders[0].uri.fsPath = folder
+  const opened = []
+  fixture.host.env.openExternal = async (uri) => opened.push(uri.toString())
+  const extension = activateBurinExtension(fixture.host)
+  await fixture.registered.get("burin.openNative")()
+  extension.dispose()
+  assert.deepEqual(opened, [link])
+})

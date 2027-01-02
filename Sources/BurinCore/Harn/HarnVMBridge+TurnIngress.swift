@@ -11,7 +11,7 @@ extension HarnVMBridge {
         _ request: ACPRequest, turnID: UUID?, handler: (ACPRequest) async throws -> ACPValue
     ) async throws -> ACPValue {
         let admission = turnAdmission
-        let isWanted: @Sendable () -> Bool = { admission.accepts(turnID) }
+        let isWanted: @Sendable () -> Bool = { admission.isWanted(turnID) }
         return try await HostRequest.$isWanted.withValue(isWanted) { try await handler(request) }
     }
 
@@ -55,6 +55,9 @@ extension HarnVMBridge {
                 return sessionId == nil
             }
             return matchesSession(incoming) && matchesPrompt(request.params)
+        case HarnHostServer.gitHubLoginQuestionMethod:
+            // Asked while the chat opens, so there is no session yet.
+            return sessionId == nil
         default:
             // Harn binds its owning session at the shared HostBridge.call
             // boundary, including legacy builtin and skill delegates.

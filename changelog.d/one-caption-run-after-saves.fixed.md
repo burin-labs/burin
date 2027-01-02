@@ -1,0 +1,1 @@
+- Saving files in the Mac app starts at most one background program for the project's own file captions, once the changes have paused for three seconds. Before, every save started several.

@@ -582,16 +582,42 @@ pipeline test_a_slow_formatter_is_asked_again(harness: Harness) {
 }
 
 /**
+ * A formatter that prints the lines it would change may print any text. Words
+ * from the file are not the shell saying that the formatter is missing, which
+ * would switch it off for the rest of the chat.
+ */
+pipeline test_words_in_the_file_do_not_read_as_a_missing_formatter(harness: Harness) {
+  const diff =
+    "Diff in main.rs:1:\n-    eprintln!(\"command not found, option not recognized\" );\n+    eprintln!(\"command not found, option not recognized\");\n"
+  with_capability_fixtures(
+    harness.testing,
+    [exec_mock(diff, 1)],
+    { _ ->
+      with_pipeline_test_temp_dir(
+        pick(harness, ["fs", "random"]),
+        "post-edit-rust-words",
+        { dir ->
+          const path = path_join(dir, "main.rs")
+          harness.fs.write_text(path_join(repo_root(harness.fs), path), "fn main() {}\n")
+          const baseline = capture_post_edit_format_baseline(harness, path)
+          assert_eq(baseline.reason, "pre_edit_unclean", json_stringify(baseline))
+        },
+      )
+    },
+  )
+}
+
+/**
  * Windows reports a missing command as "is not recognized" with exit 1, not
  * 127. That still records both fallback formatters as unavailable without
  * reporting them as project requirements, and the file is left as written.
  */
 pipeline test_windows_unrecognized_formatter_reports_unavailable(harness: Harness) {
   const not_recognized =
-    "'goimports' is not recognized as an internal or external command,\r\noperable program or batch file."
+    " is not recognized as an internal or external command,\r\noperable program or batch file."
   with_capability_fixtures(
     harness.testing,
-    [exec_mock(not_recognized, 1), exec_mock(not_recognized, 1)],
+    [exec_mock("'goimports'" + not_recognized, 1), exec_mock("'gofmt'" + not_recognized, 1)],
     { _ ->
       with_pipeline_test_temp_dir(
         pick(harness, ["fs", "random"]),

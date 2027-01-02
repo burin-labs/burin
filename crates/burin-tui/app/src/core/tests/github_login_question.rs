@@ -53,12 +53,13 @@ fn the_github_login_question_is_asked_once_and_saves_the_answer() {
     assert_eq!(load(), Some(Allowed));
     assert!(app.restart_harn_requested, "the grant needs a new engine");
 
-    // Esc is an answer too, or the question returns every time a session opens.
+    // Esc is no answer: it saves nothing and gives no login.
+    std::fs::remove_file(dir.path().join("home/config.json")).unwrap();
     let mut app = App::new_with_project_root(dir.path().to_string_lossy().into_owned());
     app.github_login_can_be_offered = true;
     app.offer_session_open_followups();
     assert!(app.approval.is_some(), "the login question");
     dismiss_modal(&mut app, &transport).expect("dismiss the question");
     assert!(app.approval.is_none());
-    assert_eq!(load(), Some(Declined));
+    assert_eq!(load(), None);
 }

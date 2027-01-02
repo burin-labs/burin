@@ -48,6 +48,7 @@ fn deliver(app: &mut App, transport: &ChannelTransport, params: &Value, wire_id:
     .to_string();
     handle_frame(app, transport, &responder, true, &frame, &mut |_| Ok(()))
         .expect("permission frame");
+    app.keys_ignored_since = None; // the card's first half second is over
 }
 
 fn press(app: &mut App, transport: &ChannelTransport, key: char) {

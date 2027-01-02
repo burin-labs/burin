@@ -6,6 +6,8 @@
 //  and conflict resolution when the file changes on disk while the user has unsaved edits.
 //
 
+import AppKit
+import BurinCore
 import Foundation
 import LSPClient
 import Combine
@@ -234,6 +236,9 @@ class DocumentModel: ObservableObject {
     /// Where the caret was when this file's editor last left the screen.
     var lastSelection: NSRange?
 
+    /// The syntax colors of `content`, shared by everything that shows it.
+    let syntax = DocumentSyntax()
+
     /// Every change to `content`, as steps to take back.
     var undoManager: UndoManager { history.undoManager }
     private let history = DocumentHistory()
@@ -264,7 +269,7 @@ class DocumentModel: ObservableObject {
         if let onDisk = try? Self.read(filePath), onDisk.isSameText(as: formatted) {
             savedContent = formatted
         } else if !hasTyped {
-            _ = write()
+            _ = write(mayAsk: false)
         }
     }
     private var isBeingFormatted = false
@@ -350,7 +355,7 @@ class DocumentModel: ObservableObject {
         content = after
         guard !hadUnsavedChanges, !diskReadFailed else { return .leftUnsaved }
         readDiskChange()
-        guard conflict == nil, !isDeletedOnDisk, write() else { return .leftUnsaved }
+        guard conflict == nil, !isDeletedOnDisk, write(mayAsk: false) else { return .leftUnsaved }
         return .saved
     }
 
@@ -361,7 +366,7 @@ class DocumentModel: ObservableObject {
     func saveNow() -> Bool { write() }
 
     /// Never writes over a change to the file that nobody here has seen.
-    private func write() -> Bool {
+    private func write(mayAsk: Bool = true) -> Bool {
         willSave.send()
         // A draft's place was chosen, and any overwrite agreed to, in the save panel.
         if !isUntitledDraft, FileManager.default.fileExists(atPath: filePath) {
@@ -381,11 +386,12 @@ class DocumentModel: ObservableObject {
         defer { isSaving = false }
 
         do {
-            // Create parent directory if needed
-            let dir = (filePath as NSString).deletingLastPathComponent
-            try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-
-            try content.write(toFile: filePath, atomically: true, encoding: .utf8)
+            do {
+                try ProjectFile.write(content, to: filePath, by: .person(replacingReadOnly: replacesReadOnly))
+            } catch ProjectFile.Failure.readOnly where mayAsk && Self.mayReplaceReadOnly(fileName) {
+                replacesReadOnly = true
+                try ProjectFile.write(content, to: filePath, by: .person(replacingReadOnly: true))
+            }
             savedContent = content
             isUntitledDraft = false
             isDeletedOnDisk = false
@@ -397,6 +403,18 @@ class DocumentModel: ObservableObject {
             self.lastError = "Failed to save file: \(error.localizedDescription)"
             return false
         }
+    }
+
+    /// Asked once for a file, not at every save of it.
+    private var replacesReadOnly = false
+    static var mayReplaceReadOnly: (_ fileName: String) -> Bool = { fileName in
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = L10n.Editor.readOnlyTitle(fileName)
+        alert.informativeText = L10n.Editor.readOnlyDetail
+        alert.addButton(withTitle: L10n.Editor.overwrite)
+        alert.addButton(withTitle: L10n.Common.cancel)
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     var fileName: String {

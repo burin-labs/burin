@@ -61,6 +61,15 @@ final class ProjectIntakeStatusTests: XCTestCase {
             atomically: true,
             encoding: .utf8
         )
+        try "# a note of the person's own\n".write(
+            toFile: (digestsDir as NSString).appendingPathComponent("note.md"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try ContextDigestManifest(
+            enrichmentContractVersion: DirectoryMetadataStore.currentEnrichmentContractVersion,
+            files: ["typescript.md"]
+        ).save(projectRoot: tempDir)
 
         let scanResult = makeFixtureScanResult(projectRoot: tempDir)
         let status = ProjectIntakeStatus.capture(projectRoot: tempDir, scanResult: scanResult)
@@ -92,7 +101,6 @@ final class ProjectIntakeStatusTests: XCTestCase {
         store.entries["."] = root
         try ContextDigestManifest(
             generatedAt: Date(),
-            metadataGeneratedAt: store.generatedAt,
             enrichmentContractVersion: store.enrichmentContractVersion,
             files: ["typescript.md"],
             artifacts: [
@@ -114,7 +122,9 @@ final class ProjectIntakeStatusTests: XCTestCase {
                     confidence: 1.0,
                     freshness: "fresh",
                     tokenCount: 8,
-                    sourceMetadataDirectories: ["."]
+                    sourceMetadataDirectories: ["."],
+                    fileNamesHash: ContextDigestFolders(projectRoot: tempDir)
+                        .fileNamesHash(describedBy: Set(["."]))
                 )
             ]
         ).save(projectRoot: tempDir)
@@ -334,7 +344,6 @@ final class ProjectIntakeStatusTests: XCTestCase {
             encoding: .utf8
         )
         try ContextDigestManifest(
-            metadataGeneratedAt: Date(timeIntervalSince1970: 1_000),
             enrichmentContractVersion: DirectoryMetadataStore.currentEnrichmentContractVersion,
             files: [digestName]
         ).save(projectRoot: tempDir)
@@ -358,7 +367,6 @@ final class ProjectIntakeStatusTests: XCTestCase {
         let sourceMetadataDirectories = metadataStore.entries[pathScope] == nil ? ["."] : [pathScope]
         try ContextDigestManifest(
             generatedAt: generatedAt,
-            metadataGeneratedAt: metadataStore.generatedAt,
             enrichmentContractVersion: metadataStore.enrichmentContractVersion,
             files: [digestName],
             artifacts: [
@@ -374,7 +382,9 @@ final class ProjectIntakeStatusTests: XCTestCase {
                     confidence: 1.0,
                     freshness: "fresh",
                     tokenCount: 8,
-                    sourceMetadataDirectories: sourceMetadataDirectories
+                    sourceMetadataDirectories: sourceMetadataDirectories,
+                    fileNamesHash: ContextDigestFolders(projectRoot: tempDir)
+                        .fileNamesHash(describedBy: Set(sourceMetadataDirectories + [pathScope]))
                 )
             ]
         ).save(projectRoot: tempDir)

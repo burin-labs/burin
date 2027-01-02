@@ -18,14 +18,6 @@ enum SystemIntegrationDeepLink {
         return makeURL(host: "file", queryItems: items)
     }
 
-    static func runAgentTask(prompt: String, projectPath: String?) -> URL? {
-        var items = [URLQueryItem(name: "prompt", value: prompt)]
-        if let projectPath, !projectPath.isEmpty {
-            items.append(URLQueryItem(name: "project", value: projectPath))
-        }
-        return makeURL(host: "task", queryItems: items)
-    }
-
     static func openConversation(id: UUID, projectPath: String?) -> URL? {
         var items: [URLQueryItem] = []
         if let projectPath, !projectPath.isEmpty {
@@ -81,8 +73,8 @@ enum SystemIntegrationURLRouter {
                   !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 return nil
             }
-            return .runAgentTask(
-                prompt: prompt,
+            return .fillMessageBox(
+                text: prompt,
                 projectPath: queryValue(named: ["project", "projectPath", "path"], in: url)
             )
 

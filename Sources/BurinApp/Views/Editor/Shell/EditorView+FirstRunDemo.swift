@@ -7,8 +7,8 @@ import Foundation
 
 extension EditorView {
     func runFirstRunDemo(_ request: FirstRunDemoLaunchRequest) {
+        guard fileSystem.openFolder(at: request.projectPath) else { return }
         FirstRunDemoProject.configureRunMode(for: request)
-        fileSystem.openFolder(at: request.projectPath)
         showLLMPanel = true
         conversation.chatMode = .agent
 
@@ -18,10 +18,10 @@ extension EditorView {
 
         Task { @MainActor in
             await Task.yield()
-            await configureConversation()
+            configureConversation()
             NotificationCenter.default.post(
                 name: .focusAIChatInput,
-                object: nil,
+                object: services,
                 userInfo: [
                     AssistiveCommandUserInfoKey.insertText: request.prompt,
                     AssistiveCommandUserInfoKey.appendText: false,

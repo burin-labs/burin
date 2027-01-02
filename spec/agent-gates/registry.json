@@ -3,7 +3,6 @@
   "entry_files": [
     "spec/agent-gates/context-and-memory.json",
     "spec/agent-gates/edit-safety.json",
-    "spec/agent-gates/escalation-policy.json",
     "spec/agent-gates/host-cli-native-policy.json",
     "spec/agent-gates/reasoning-and-objectives.json",
     "spec/agent-gates/stall-recovery.json",
@@ -19,8 +18,6 @@
     "CONTEXT_TIER_FLAG": "agent.context_tier",
     "CREATED_FILE_NARROW_VERIFY_FLAG_KEY": "agent.created_file_narrow_verify",
     "DIGEST_INJECTION_FLAG_KEY": "agent.digest_injection",
-    "ESCALATE_ON_COMPILE_ERROR_FLAG_KEY": "agent.escalate_on_compile_error",
-    "ESCALATE_ON_VERIFY_FAIL_FLAG_KEY": "agent.escalate_on_verify_fail",
     "FEATURE_AUDIT_TRAIL_FLAG_KEY": "agent.feature_audit_trail",
     "FEATURE_TASK_SCOPE_GUARD_FLAG_KEY": "agent.feature_task_scope_guard",
     "GOAL_SCOPED_CONTEXT_FLAG_KEY": "agent.goal_scoped_context",
@@ -36,8 +33,7 @@
     "SYMBOL_GROUNDING_FLAG_KEY": "agent.symbol_grounding",
     "TEST_TASK_SCOPE_GUARD_FLAG_KEY": "agent.test_task_scope_guard",
     "TURN_CAP_FLAG_KEY": "agent.turn_cap",
-    "VERBATIM_EDIT_BODY_FLAG": "agent.verbatim_edit_body",
-    "VERIFY_FAIL_CHURN_CREDIT_CAP_FLAG_KEY": "agent.verify_fail_churn_credit_cap"
+    "VERBATIM_EDIT_BODY_FLAG": "agent.verbatim_edit_body"
   },
   "name_prefixes": [],
   "non_behavior_files": [
@@ -133,8 +129,8 @@
       "query": "(dictionary_literal key: (line_string_literal) @key)"
     },
     {
-      "glob": "Sources/BurinCore/Resources/pipelines/lib/runtime/smart-escalation.harn",
-      "id": "burin-env-escalation",
+      "glob": "Sources/BurinCore/Resources/pipelines/lib/runtime/provider-catalog.harn",
+      "id": "burin-env-provider-catalog",
       "key_form": "literal",
       "kind": "environment",
       "language": "harn",

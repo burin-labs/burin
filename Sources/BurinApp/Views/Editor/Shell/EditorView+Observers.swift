@@ -87,10 +87,10 @@ extension EditorView {
             saveWorkspaceState()
             publishAutomationSnapshot()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .splitEditorRight)) { _ in
+        .onWindowCommand(.splitEditorRight, when: selectedFilePath != nil) { _ in
             splitState.split(direction: .horizontal)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .splitEditorDown)) { _ in
+        .onWindowCommand(.splitEditorDown, when: selectedFilePath != nil) { _ in
             splitState.split(direction: .vertical)
         }
     }
@@ -131,8 +131,8 @@ extension EditorView {
         .onChange(of: fileSystem.expandedDirectoryPaths) { _, newValue in
             handleExpandedDirectoriesChanged(newValue)
         }
-        .onChange(in: secrets, of: \.anthropicAPIKey) { _ in Task { await configureConversation() } }
-        .onChange(in: modelRegistry, of: \.selectedModelId) { _ in Task { await configureConversation() } }
+        .onChange(in: secrets, of: \.anthropicAPIKey) { _ in configureConversation() }
+        .onChange(in: modelRegistry, of: \.selectedModelId) { _ in configureConversation() }
         .task { await handleContentAppear() }
     }
 
@@ -185,20 +185,6 @@ extension EditorView {
 
     private var bodyWithSavePresentation: some View {
         bodyWithSetupPresentation
-        .sheet(isPresented: $showFirstSavePrompt) {
-            FirstSavePromptView(
-                fileName: $firstSaveFileName,
-                onCancel: {
-                    cancelTabClosures()
-                    showFirstSavePrompt = false
-                    firstSaveDraftPath = nil
-                    firstSaveShouldCloseAfter = false
-                },
-                onSubmit: {
-                    Task { await completeFirstSavePrompt() }
-                }
-            )
-        }
         .sheet(isPresented: $showGitCommit) {
             GitCommitView(gitService: gitService)
         }
@@ -293,7 +279,9 @@ extension EditorView {
         .sheet(isPresented: $showWorktreeManager) {
             worktreeManagerSheet
         }
-        .sheet(isPresented: $showRecoveryPrompt) {
+        // Captured here: read only inside the sheet, the list was still empty
+        // when the sheet came up, and there was nothing to restore.
+        .sheet(isPresented: Binding { !recoverableFiles.isEmpty } set: { if !$0 { recoverableFiles = [] } }) { [recoverableFiles] in
             RecoveryPromptView(
                 files: recoverableFiles,
                 warning: { $0.warning(openDocuments: OpenDocuments.everywhere) },
@@ -304,10 +292,9 @@ extension EditorView {
         // Also when another window on this project has answered.
         .onReceive(CrashCopies.shared.answered) { answered in
             recoverableFiles.removeAll { answered.contains($0.copy) }
-            if recoverableFiles.isEmpty { showRecoveryPrompt = false }
         }
         .modifier(DiffReviewSheetModifier(reviewState: conversation.reviewState))
-        .onReceive(NotificationCenter.default.publisher(for: .openAgentReview)) { _ in
+        .onWindowCommand(.openAgentReview) { _ in
             conversation.reviewState.showDiffReview = true
         }
     }

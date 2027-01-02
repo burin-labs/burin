@@ -331,13 +331,6 @@ struct RunFragmentSegment: Equatable {
 // MARK: - Exports
 
 enum RunTimelineExport {
-    /// The selected call's request as sent: settings, system prompt, messages and tools.
-    static func requestJSON(_ call: RunModelCall) -> String {
-        var request = call.request.value ?? [:]
-        request["messages"] = .list(call.messages.map { $0.value ?? .string("(stored file missing)") })
-        return (try? HarnValue.dict(request).jsonString(prettyPrinted: true)) ?? "{}"
-    }
-
     static func markdown(runName: String, timeline: RunTimeline) -> String {
         var lines = ["# Run \(runName)", ""]
         lines.append("\(timeline.modelCalls.count) model calls, \(timeline.toolCalls.count) tool calls.")

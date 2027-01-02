@@ -142,27 +142,34 @@ class FileSystemModel: ObservableObject {
         if recorded != workspaceTrustLevel { workspaceTrustLevel = recorded }
     }
 
+    /// Asked before another project replaces this one, with whether a reply
+    /// being written goes on there.
+    var mayLeaveProject: (_ keepsReply: Bool) -> Bool = { _ in true }
+
     func openFolderDialog() {
+        if let url = Self.chooseFolder() { openFolder(at: url) }
+    }
+
+    /// Asks for a folder. Tests replace it.
+    static var chooseFolder: () -> URL? = {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
         panel.message = "Choose a project folder"
 
-        if panel.runModal() == .OK, let url = panel.url {
-            openFolder(at: url)
-        }
+        return panel.runModal() == .OK ? panel.url : nil
     }
 
     @discardableResult
-    func openFolder(at path: String) -> Bool {
+    func openFolder(at path: String, keepsReply: Bool = false) -> Bool {
         let standardizedPath = (path as NSString).standardizingPath
         let bookmarkData = RecentProjectsManager.shared.bookmarkData(for: standardizedPath)
-        return openFolder(at: URL(fileURLWithPath: standardizedPath, isDirectory: true), bookmarkData: bookmarkData)
+        return openFolder(at: URL(fileURLWithPath: standardizedPath, isDirectory: true), bookmarkData: bookmarkData, keepsReply: keepsReply)
     }
 
     @discardableResult
-    func openFolder(at url: URL, bookmarkData: Data? = nil) -> Bool {
+    func openFolder(at url: URL, bookmarkData: Data? = nil, keepsReply: Bool = false) -> Bool {
         let grant = ProjectSecurityScopeManager.shared.prepareProjectURL(url, bookmarkData: bookmarkData)
         var opened = false
         defer {
@@ -182,6 +189,10 @@ class FileSystemModel: ObservableObject {
         let workspace = Workspace(primaryPath: grant.url.path)
         let root = workspace.primary.path
         guard let trustLevel = resolveWorkspaceTrust(for: root) else { return false }
+        if let rootPath, rootPath != root, !mayLeaveProject(keepsReply) {
+            pendingFirstRunSetup = nil
+            return false
+        }
 
         expandedDirectoryPaths = []
         workspaceTrustLevel = trustLevel
@@ -824,64 +835,15 @@ extension FileSystemModel {
         )
     }
 
+    /// Opens another folder in this one's place, such as another worktree of the
+    /// project. `keepsReply` says that the chat goes along.
     @discardableResult
-    func reanchorWorkspace(to path: String) -> WorkspaceReanchorChange {
-        guard var workspace else { return .missingWorkspace }
-        let standardizedPath = (path as NSString).standardizingPath
-        guard !standardizedPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return .invalidPath
-        }
-        guard standardizedPath != workspace.primary.path else {
-            return .alreadyPrimary
-        }
-        var isDirectory: ObjCBool = false
-        guard fm.fileExists(atPath: standardizedPath, isDirectory: &isDirectory), isDirectory.boolValue else {
-            return .invalidPath
-        }
-
-        let bookmarkData = RecentProjectsManager.shared.bookmarkData(for: standardizedPath)
-        let grant = ProjectSecurityScopeManager.shared.prepareProjectURL(
-            URL(fileURLWithPath: standardizedPath, isDirectory: true),
-            bookmarkData: bookmarkData
-        )
-        var reanchored = false
-        defer {
-            if !reanchored && grant.startedAccess {
-                ProjectSecurityScopeManager.shared.stopAccessingProject(at: grant.url.path)
-            }
-        }
-        let root = grant.url.path
-        guard let trustLevel = resolveWorkspaceTrust(for: root) else { return .invalidPath }
-
-        let change = workspace.reanchorPrimary(path: root)
-        guard change.didChange else {
-            pendingFirstRunSetup = nil
-            return change
-        }
-
-        expandedDirectoryPaths = []
-        workspaceTrustLevel = trustLevel
-        rootPath = root
-        focusedRootPath = root
-        self.workspace = workspace
-        if root != standardizedPath {
-            RecentProjectsManager.shared.recordProject(
-                path: root,
-                name: workspace.primary.displayName,
-                bookmarkData: grant.bookmarkData,
-                replacingPath: standardizedPath
-            )
-        }
-        announceActiveProject(root)
-        projectName = workspace.primary.displayName
-        rootNodes = []
-        refreshVisibleTree()
-        Task {
-            await self.refreshWorkspaceWorktrees(root: root)
-        }
-        reanchored = true
-        askPendingFirstRunSetup()
-        return change
+    func reanchorWorkspace(to path: String, keepsReply: Bool) -> WorkspaceReanchorChange {
+        guard let workspace else { return .missingWorkspace }
+        let root = (path as NSString).standardizingPath
+        guard !root.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return .invalidPath }
+        guard root != workspace.primary.path else { return .alreadyPrimary }
+        return openFolder(at: root, keepsReply: keepsReply) ? .reanchored : .cancelled
     }
 
     func updateWorkspaceWorktrees(_ worktrees: [Worktree]) {

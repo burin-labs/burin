@@ -289,7 +289,7 @@
       },
       "tui": {
         "status": "supported",
-        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/mode); Shift+Tab cycle; headless: burin headless agent --mode <agent|research|plan|architect|ask>",
+        "seam": "crates/burin-tui/commands/src/registry.rs + crates/burin-tui/app/src/commands/mod.rs (/mode); Shift+Tab cycle; headless: burin headless agent --mode <agent|plan|architect|ask>",
         "headless_supported": true
       }
     },
@@ -1808,7 +1808,7 @@
       },
       "tui": {
         "status": "supported",
-        "seam": "crates/burin-tui/app/src/view.rs (mode + approval mode) + Shift+Tab cycling + /mode + /agent + /ask; headless: burin headless agent --mode <agent|research|plan|ask>",
+        "seam": "crates/burin-tui/app/src/view.rs (mode + approval mode) + Shift+Tab cycling + /mode + /agent + /ask; headless: burin headless agent --mode <agent|plan|ask>",
         "headless_supported": true
       }
     },

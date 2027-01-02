@@ -62,18 +62,10 @@ public enum LSPExtensionConfigs {
             let rootPrefix = bundleRoot.hasSuffix("/") ? bundleRoot : bundleRoot + "/"
             return path.hasPrefix(rootPrefix) ? [path] : []
         }
-        var dirs = pathEnv.split(separator: ":").map(String.init)
-        dirs += [
-            "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin",
-            (home as NSString).appendingPathComponent(".cargo/bin"),
-            (home as NSString).appendingPathComponent(".local/bin")
-        ]
-        var seen = Set<String>()
-        var out: [String] = []
-        for dir in dirs where !dir.isEmpty && (dir as NSString).isAbsolutePath {
-            let path = (dir as NSString).appendingPathComponent(command)
-            if seen.insert(path).inserted { out.append(path) }
-        }
-        return out
+        let dirs = ExecutableResolver.pathEntries(
+            ExecutableResolver.completedPath(environment: ["PATH": pathEnv, "HOME": home])
+        )
+        return dirs.filter { ($0 as NSString).isAbsolutePath }
+            .map { ($0 as NSString).appendingPathComponent(command) }
     }
 }

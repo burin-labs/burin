@@ -5,11 +5,13 @@
 //  Multi-root workspace model.
 //
 
+import BurinCore
 import Foundation
-import CryptoKit
 
 public struct Workspace: Codable, Equatable, Identifiable, Sendable {
-    public let id: UUID
+    /// What belongs to a project is filed under this, such as its tabs. It
+    /// follows the folder, also when another folder takes its place.
+    public var id: UUID { UUID(stableFor: "burin.workspace:\(primary.path)") }
     public var primary: WorkspaceRoot
     public var additionalRoots: [MountedRoot]
     public var worktrees: [Worktree]
@@ -17,14 +19,12 @@ public struct Workspace: Codable, Equatable, Identifiable, Sendable {
     public var activeFileId: UUID?
 
     public init(
-        id: UUID? = nil,
         primary: WorkspaceRoot,
         additionalRoots: [MountedRoot] = [],
         worktrees: [Worktree] = [],
         openFiles: [OpenFile] = [],
         activeFileId: UUID? = nil
     ) {
-        self.id = id ?? Self.stableID(forPrimaryPath: primary.path)
         self.primary = primary
         self.additionalRoots = additionalRoots
         self.worktrees = worktrees
@@ -33,7 +33,6 @@ public struct Workspace: Codable, Equatable, Identifiable, Sendable {
     }
 
     public init(
-        id: UUID? = nil,
         primaryPath: String,
         additionalRoots: [MountedRoot] = [],
         worktrees: [Worktree] = [],
@@ -41,7 +40,6 @@ public struct Workspace: Codable, Equatable, Identifiable, Sendable {
         activeFileId: UUID? = nil
     ) {
         self.init(
-            id: id,
             primary: WorkspaceRoot(path: primaryPath),
             additionalRoots: additionalRoots,
             worktrees: worktrees,
@@ -75,20 +73,6 @@ public struct Workspace: Codable, Equatable, Identifiable, Sendable {
         .filter { $0 != primary.path }
     }
 
-    public static func stableID(forPrimaryPath path: String) -> UUID {
-        let normalizedPath = (path as NSString).standardizingPath
-        let digest = SHA256.hash(data: Data("burin.workspace:\(normalizedPath)".utf8))
-        var bytes = Array(digest.prefix(16))
-        bytes[6] = (bytes[6] & 0x0f) | 0x50
-        bytes[8] = (bytes[8] & 0x3f) | 0x80
-        return UUID(uuid: (
-            bytes[0], bytes[1], bytes[2], bytes[3],
-            bytes[4], bytes[5], bytes[6], bytes[7],
-            bytes[8], bytes[9], bytes[10], bytes[11],
-            bytes[12], bytes[13], bytes[14], bytes[15]
-        ))
-    }
-
     private static func uniquePaths(_ paths: [String]) -> [String] {
         var seen = Set<String>()
         return paths.filter { seen.insert($0).inserted }
@@ -120,7 +104,7 @@ public struct Workspace: Codable, Equatable, Identifiable, Sendable {
         }
 
         let path = openFiles[index].path
-        try content.write(toFile: path, atomically: true, encoding: .utf8)
+        try ProjectFile.write(content, to: path, by: .person())
         openFiles[index].content = content
         openFiles[index].hasUnsavedChanges = false
     }
@@ -186,6 +170,9 @@ enum WorkspaceReanchorChange: Equatable {
     case missingWorkspace
     case invalidPath
     case alreadyPrimary
+    /// The project that is open stays: the user kept it, or was told why the
+    /// other folder could not be opened.
+    case cancelled
     case reanchored
 
     var didChange: Bool {

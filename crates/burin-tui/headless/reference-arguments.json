@@ -102,9 +102,6 @@
         "--timeout": 1,
         "--inactivity-timeout": 1,
         "--no-web": 0,
-        "--smart-model": 1,
-        "--smart-provider": 1,
-        "--smart-tool-format": 1,
         "--thinking": 0,
         "--effort": 1,
         "--dry-run": 0,
@@ -2571,23 +2568,6 @@
       "subcommands": {},
       "publicVisible": true
     },
-    "repo-hud": {
-      "flags": {
-        "--level": 1,
-        "--entry-limit": 1,
-        "--line-budget": 1,
-        "--project": 1,
-        "-p": 1,
-        "--print-json": 0,
-        "--trust-workspace": 0,
-        "--workspace-as-data": 0,
-        "--ignore-workspace-config": 0,
-        "--help": 0,
-        "-h": 0
-      },
-      "subcommands": {},
-      "publicVisible": true
-    },
     "repl": {
       "flags": {
         "--project": 1,
@@ -2811,6 +2791,7 @@
       "flags": {
         "--yes": 0,
         "-y": 0,
+        "--keep": 1,
         "--out": 1,
         "-o": 1,
         "--mode": 1,

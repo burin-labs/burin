@@ -78,6 +78,7 @@ struct AgentModeView: View {
             Divider()
 
             SessionReadinessBanner(report: sessionReadiness.report)
+            ChatListStatus(chatHistory: conversation.chatHistory)
 
             if let goal = conversation.activeSessionGoal {
                 SessionGoalBannerView(goal: goal)
@@ -248,10 +249,10 @@ struct AgentModeView: View {
         .onDrop(of: [.image, .fileURL], isTargeted: nil) { providers in
             handleDrop(providers: providers)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .quickSteerCommand)) { _ in
+        .onWindowCommand(.quickSteerCommand) { _ in
             presentQuickSteer()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .focusAIChatInput)) { notification in
+        .onWindowCommand(.focusAIChatInput) { notification in
             handleComposerNotification(notification)
         }
         .overlay(alignment: .topLeading) {
@@ -411,7 +412,10 @@ struct AgentModeView: View {
                         onEdit: { newContent in
                             artifactManager.updateContent(id: artifact.id, content: newContent)
                             do {
-                                try newContent.write(toFile: artifact.filePath, atomically: true, encoding: .utf8)
+                                try ProjectFile.write(
+                                    newContent, to: artifact.filePath,
+                                    by: .assistant(roots: conversation.editableRoots)
+                                )
                             } catch {
                                 agentModeSubviewsLogger.error(
                                     "Failed to persist artifact edit to \(artifact.filePath, privacy: .public): \(error.localizedDescription, privacy: .public)"
@@ -481,7 +485,10 @@ struct AgentModeView: View {
                     isProcessing: runtime.isProcessing,
                     canSteerActiveRun: conversation.canSteerActiveRun
                 ))
-                .onChange(of: inputText) { mentionManager.checkForMention(in: inputText) }
+                .onChange(of: inputText) {
+                        mentionManager.checkForMention(in: inputText)
+                        conversation.noteTyping(inputText)
+                    }
                 .onChange(of: isInputFocused) { mentionManager.isInputFocused = isInputFocused }
                 .onAppear {
                     mentionManager.activate(

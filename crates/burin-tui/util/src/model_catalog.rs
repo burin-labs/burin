@@ -151,8 +151,10 @@ impl ModelPickerAvailability {
 /// One catalog-derived model-picker row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelPickerEntry {
-    /// Stable selector handle. For catalog aliases this is the alias name.
+    /// Stable handle. For a concrete model this is its first alias name.
     pub selector: String,
+    /// Every alias name of a concrete model; empty for a preset.
+    pub aliases: Vec<String>,
     /// Primary row text.
     pub label: String,
     /// Secondary row text with provider/model/catalog facts.
@@ -485,19 +487,20 @@ impl ProviderCatalog {
         project_root: &str,
         durable: Option<&dyn provider_env::DurableCredentialSource>,
     ) -> Vec<ModelPickerEntry> {
-        self.picker_entries_with_readiness(&PickerHostReadiness::resolve(
-            project_root,
-            self,
-            durable,
-        ))
+        self.picker_entries_with_readiness(
+            &PickerHostReadiness::resolve(project_root, self, durable),
+            None,
+        )
     }
 
-    /// Build picker rows with an explicit host readiness snapshot.
+    /// Build picker rows with an explicit host readiness snapshot. A retired
+    /// model is listed only when it is `current_route` (`provider:model_id`).
     pub fn picker_entries_with_readiness(
         &self,
         readiness: &PickerHostReadiness,
+        current_route: Option<&str>,
     ) -> Vec<ModelPickerEntry> {
-        picker::entries(self, readiness)
+        picker::entries(self, readiness, current_route)
     }
 
     pub fn family_selection(
@@ -863,7 +866,7 @@ mod tests {
         let readiness = PickerHostReadiness {
             configured_providers: Default::default(),
         };
-        let entries = catalog().picker_entries_with_readiness(&readiness);
+        let entries = catalog().picker_entries_with_readiness(&readiness, None);
         let fixture = entries
             .iter()
             .find(|entry| entry.selector == "fixture-fast")
@@ -1013,7 +1016,7 @@ mod tests {
         let readiness = PickerHostReadiness {
             configured_providers: ["llamacpp".into()].into_iter().collect(),
         };
-        let entries = catalog.picker_entries_with_readiness(&readiness);
+        let entries = catalog.picker_entries_with_readiness(&readiness, None);
         let balanced = entries
             .iter()
             .find(|entry| entry.selector == "balanced")

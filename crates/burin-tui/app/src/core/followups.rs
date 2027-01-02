@@ -3,6 +3,7 @@ use std::io::Write;
 use std::path::Path;
 
 use burin_tui_headless::completion_verdict::{completion_from_receipt, Completion};
+use burin_tui_session_core::with_other_model;
 use burin_tui_state::{MessageRole, TimelineItem, TimelineKind, TimelineStore, ToolCallEntry};
 use serde_json::{json, Value};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
@@ -213,18 +214,29 @@ pub(in crate::core) fn turn_convergence_notice(
         }
         let verdict = completion_from_receipt(receipt);
         if verdict.is_none_or(|verdict| !verdict.stop_decision_reported || verdict.rejected) {
+            // A turn stopped at a limit has no decision, but may name a red check.
+            if let Some(command) = receipt_failed_check(receipt)
+                .filter(|_| !verdict.is_some_and(|verdict| verdict.rejected))
+            {
+                return Some(with_edited_file_list(
+                    verify_failed_headline(&command),
+                    edited_paths,
+                ));
+            }
             let message = if verdict.is_some_and(|verdict| verdict.stop_decision_reported)
                 && receipt.get("gate_reason").and_then(Value::as_str)
                     == Some("required_checks_failed")
             {
-                "✗ Not finished: the repository's pre-commit checks refused this change."
+                with_other_model(burin_tui_util::localization::translate(
+                    "✗ Not finished: the repository's pre-commit checks refused this change.",
+                ))
             } else {
-                "⚠ Not finished: the completion checks did not establish a result."
+                burin_tui_util::localization::translate(
+                    "⚠ Not finished: the completion checks did not establish a result.",
+                )
+                .into()
             };
-            return Some(with_edited_file_list(
-                burin_tui_util::localization::translate(message).into(),
-                edited_paths,
-            ));
+            return Some(with_edited_file_list(message, edited_paths));
         }
         if let Some(verdict) = verdict {
             // A completion verdict answers whether the turn satisfied the
@@ -233,21 +245,17 @@ pub(in crate::core) fn turn_convergence_notice(
             if verdict.completion == Completion::Complete {
                 return None;
             }
-            let command = receipt_verify_command(receipt)
-                .or_else(|| fresh_verify.map(|(_, entry)| entry_command(entry)))
-                .map(|command| verified_command_label(&command));
+            let command = receipt_failed_check(receipt)
+                .or_else(|| receipt_verify_command(receipt))
+                .or_else(|| fresh_verify.map(|(_, entry)| entry_command(entry)));
             let headline = match (verdict.completion, command) {
                 (Completion::Complete, _) => unreachable!("handled above"),
-                (Completion::Incomplete, Some(command)) => {
-                    burin_tui_util::localized_format!(
-                        "✗ Verify failed: `{command}` — fix before relying on this turn.",
-                        command = command
-                    )
+                (Completion::Incomplete, Some(command)) => verify_failed_headline(&command),
+                (Completion::Incomplete, None) => {
+                    with_other_model(burin_tui_util::localization::translate(
+                        "✗ Verification failed — fix before relying on this turn.",
+                    ))
                 }
-                (Completion::Incomplete, None) => burin_tui_util::localization::translate(
-                    "✗ Verification failed — fix before relying on this turn.",
-                )
-                .into(),
                 (Completion::Unverified, _) => {
                     if !changed && verdict.saw_write != Some(true) {
                         return verdict.rejected.then(|| {
@@ -268,11 +276,7 @@ pub(in crate::core) fn turn_convergence_notice(
         if entry.status == burin_tui_state::ToolStatus::Ok {
             return None;
         }
-        let command = verified_command_label(&entry_command(entry));
-        let headline = burin_tui_util::localized_format!(
-            "✗ Verify failed: `{command}` — fix before relying on this turn.",
-            command = command
-        );
+        let headline = verify_failed_headline(&entry_command(entry));
         return Some(with_edited_file_list(headline, edited_paths));
     }
 
@@ -578,10 +582,25 @@ fn verified_command_label(command: &str) -> String {
     truncate_chars(command, 48)
 }
 
+fn verify_failed_headline(command: &str) -> String {
+    with_other_model(&burin_tui_util::localized_format!(
+        "✗ Verify failed: `{command}` — fix before relying on this turn.",
+        command = verified_command_label(command)
+    ))
+}
+
+fn receipt_failed_check(receipt: &Value) -> Option<String> {
+    receipt_command(receipt, "/failed_check")
+}
+
 /// The verifier the completion gate held this turn to, when one was declared.
 fn receipt_verify_command(receipt: &Value) -> Option<String> {
+    receipt_command(receipt, "/product_session/declared_verify_command")
+}
+
+fn receipt_command(receipt: &Value, pointer: &str) -> Option<String> {
     receipt
-        .pointer("/product_session/declared_verify_command")
+        .pointer(pointer)
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|command| !command.is_empty())
@@ -882,6 +901,23 @@ mod tests {
         timeline.append_message(MessageRole::Assistant, "All done, everything passes!");
         let notice = turn_convergence_notice(&timeline, &[], false, None).expect("notice");
         assert!(notice.starts_with("✗ Verify failed"), "got: {notice}");
+    }
+
+    #[test]
+    fn a_turn_stopped_at_a_limit_names_the_check_that_still_fails() {
+        let receipt = json!({
+            "stop_decision": {"accepted": null},
+            "gate_reason": "policy_budget",
+            "failed_check": "cargo test -p parser",
+            "product_session": {"saw_write": true}
+        });
+        let notice = turn_convergence_notice(&TimelineStore::new(), &[], false, Some(&receipt))
+            .expect("notice");
+        assert!(
+            notice.starts_with("✗ Verify failed: `cargo test -p parser`"),
+            "got: {notice}"
+        );
+        assert!(notice.contains("type /model."), "got: {notice}");
     }
 
     #[test]

@@ -4,21 +4,22 @@ import XCTest
 @MainActor
 final class AssistiveCommandRouterTests: XCTestCase {
     private var tempDir: URL!
-    private var previousRoot: String?
+    private var previousProvider: (@MainActor () -> String?)?
 
     override func setUp() async throws {
         try await super.setUp()
-        previousRoot = AssistiveCommandRouterProjectRoot.shared.path
+        previousProvider = AssistiveCommandRouter.projectRootProvider
         tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("assistive-router-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         // F5: configure a project root so the open-file router has a scope
         // to resolve relative paths against.
-        AssistiveCommandRouterProjectRoot.shared.set(tempDir.path)
+        let root = tempDir.path
+        AssistiveCommandRouter.projectRootProvider = { root }
     }
 
     override func tearDown() async throws {
-        AssistiveCommandRouterProjectRoot.shared.set(previousRoot)
+        if let previousProvider { AssistiveCommandRouter.projectRootProvider = previousProvider }
         try? FileManager.default.removeItem(at: tempDir)
         try await super.tearDown()
     }

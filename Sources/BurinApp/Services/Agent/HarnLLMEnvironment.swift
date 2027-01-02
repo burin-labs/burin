@@ -135,12 +135,10 @@ enum HarnLLMEnvironment {
 
     /// Build the smallest provider environment for a Harn LLM session.
     ///
-    /// One-shot consumers receive only their selected provider. The full agent
-    /// opts into `includeEscalationCandidates` because its Harn-owned
-    /// cheap-to-frontier ladder can switch to any currently usable catalog
-    /// provider. Harn's ACP environment policy then admits exactly these
-    /// declared opaque references; Harn resolves their durable secret values
-    /// only inside provider dispatch.
+    /// It carries the selected provider, or every usable one when the selected
+    /// provider needs a key and has none. Harn's ACP environment policy then
+    /// admits exactly these declared opaque references; Harn resolves their
+    /// durable secret values only inside provider dispatch.
     ///
     /// Asynchronous because projecting a credential stages it into Harn's
     /// keyring through a helper process, which blocks for as long as the
@@ -149,7 +147,6 @@ enum HarnLLMEnvironment {
     static func build(
         providerName: String? = nil,
         modelName: String? = nil,
-        includeEscalationCandidates: Bool = false,
         credentialProjector: any HarnProviderCredentialProjecting = HarnProviderCredentialBroker.shared,
         credentialResolver: ProviderCredentialResolver? = nil,
         projectRoot: String? = nil
@@ -157,7 +154,6 @@ enum HarnLLMEnvironment {
         await resolve(
             providerName: providerName,
             modelName: modelName,
-            includeEscalationCandidates: includeEscalationCandidates,
             credentialProjector: credentialProjector,
             credentialResolver: credentialResolver,
             projectRoot: projectRoot
@@ -196,7 +192,6 @@ enum HarnLLMEnvironment {
         let inputs = gatherInputs(
             providerName: providerName,
             modelName: modelName,
-            includeEscalationCandidates: false,
             credentialResolver: nil,
             projectRoot: projectRoot
         )
@@ -268,7 +263,6 @@ enum HarnLLMEnvironment {
     static func resolve(
         providerName: String? = nil,
         modelName: String? = nil,
-        includeEscalationCandidates: Bool = false,
         modelSource: ModelSource = .liveProvider,
         secrets: SecretsManager? = nil,
         credentialProjector: any HarnProviderCredentialProjecting = HarnProviderCredentialBroker.shared,
@@ -278,8 +272,6 @@ enum HarnLLMEnvironment {
         var inputs = gatherInputs(
             providerName: providerName,
             modelName: modelName,
-            includeEscalationCandidates: modelSource.requiresLiveProvider
-                && includeEscalationCandidates,
             credentialResolver: credentialResolver,
             secrets: secrets,
             projectRoot: projectRoot
@@ -310,13 +302,12 @@ enum HarnLLMEnvironment {
         // dictionary being empty — a local provider resolves zero credentials
         // and is perfectly runnable, and widening for it would restage the
         // whole catalog for someone who never needed a key.
-        if !includeEscalationCandidates,
-           !inputs.selectedProviderNeedsNoKey,
+        if !inputs.selectedProviderNeedsNoKey,
            inputs.selectedCredentialEnvKey == nil {
             inputs = gatherInputs(
                 providerName: providerName,
                 modelName: modelName,
-                includeEscalationCandidates: true,
+                everyProvider: true,
                 credentialResolver: credentialResolver,
                 secrets: secrets,
                 projectRoot: projectRoot
@@ -336,7 +327,7 @@ enum HarnLLMEnvironment {
     private static func gatherInputs(
         providerName: String?,
         modelName: String?,
-        includeEscalationCandidates: Bool,
+        everyProvider: Bool = false,
         credentialResolver: ProviderCredentialResolver?,
         secrets: SecretsManager? = nil,
         projectRoot: String? = nil
@@ -344,7 +335,7 @@ enum HarnLLMEnvironment {
         let secrets = secrets ?? SecretsManager.shared
         let registry = ModelRegistry.shared
         let selectedProvider = providerName ?? registry.selectedModel.provider.harnName
-        let candidateProviders = includeEscalationCandidates
+        let candidateProviders = everyProvider
             ? ProviderRegistry.shared.providers()
             : ProviderRegistry.shared.providers().filter {
                 $0.name.caseInsensitiveCompare(selectedProvider) == .orderedSame

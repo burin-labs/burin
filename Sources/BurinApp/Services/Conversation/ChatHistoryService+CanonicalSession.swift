@@ -22,18 +22,18 @@ extension ChatHistoryService {
         let history: ChatHistoryService
     }
 
-    func activeBindingContext() -> BindingContext? {
-        guard let projectRoot, let activeConversationId,
-              conversations.contains(where: { $0.id == activeConversationId }) else { return nil }
-        return BindingContext(conversationID: activeConversationId, projectRoot: projectRoot, history: self)
+    /// For the chat a pane shows. The selection is no answer: windows share it.
+    func bindingContext(for chat: UUID?) -> BindingContext? {
+        guard let projectRoot, let chat, conversation(id: chat) != nil else { return nil }
+        return BindingContext(conversationID: chat, projectRoot: projectRoot, history: self)
     }
 
     /// A runtime acknowledgement adopts the draft row's canonical session.
     /// The next turn must not depend on a SwiftUI save callback or run-view
     /// export to discover the history the runtime has already committed.
     func bindCanonicalSession(_ sessionID: String, to context: BindingContext) throws {
-        guard !sessionID.isEmpty, context.history === self,
-              activeConversationId == context.conversationID,
+        guard !sessionID.isEmpty, context.history === self, isFor(context.projectRoot),
+              !waitingDeletions.contains(where: { $0.covers(context.conversationID) }),
               let index = conversations.firstIndex(where: { $0.id == context.conversationID }) else {
             throw HarnSessionForkError.unacknowledgedSelection
         }
@@ -90,6 +90,7 @@ extension ChatHistoryService {
               HarnCanonicalSessionStore(projectRoot: URL(fileURLWithPath: projectRoot)).exists else {
             throw LocalAgentServerError.transport("This project has no saved sessions.")
         }
+        await cleanUp?.makeWay()
         return try await sessionServer(projectRoot)
     }
 
@@ -199,12 +200,18 @@ extension ChatHistoryService {
         for id in ids where !hydratingChats.contains(id)
             && conversations.contains(where: { $0.id == id && $0.canonicalSessionID != nil }) {
             hydratingChats.insert(id)
+            conversation(id: id)?.canonicalSessionID.map { _ = cleanUp?.openedSessions.insert($0) }
             if unreadChats[id] != nil { unreadChats[id] = .reading }
             ordered.append(id)
         }
         guard !ordered.isEmpty else { return }
+        // The chat a project opens with lets the clean-up finish, for a few
+        // seconds. Meanwhile its pane says that it is loading. A chat somebody
+        // opens does not wait.
+        let patience: Duration? = isListing ? .seconds(5) : nil
         Task { @MainActor [weak self] in
             defer { self?.hydratingChats.subtract(ordered) }
+            if let patience { await self?.cleanUp?.finish(within: patience) }
             do {
                 guard let client = try await self?.canonicalSessionClient() else { return }
                 for id in ordered {

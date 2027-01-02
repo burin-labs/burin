@@ -107,6 +107,11 @@
     "resolveExtensions": [
       "swift"
     ],
+    "nonTestCommands": [
+      "swift build",
+      "swiftformat",
+      "swiftlint"
+    ],
     "testCommands": {
       "swift": "swift test"
     },
@@ -195,6 +200,9 @@
     "projectChecks": [{"manifest": "Package.swift", "test": "swift test", "build": "swift build"}],
     "packageManifests": [
       "Package.swift"
+    ],
+    "generatedDirectoryNames": [
+      ".build"
     ],
     "testDirectoryNames": [
       "Tests"

@@ -41,6 +41,10 @@ const EXEMPT: &[(&str, &str)] = &[
         "SSH_TTY",
         "ambient session state, read to detect a remote session",
     ),
+    (
+        "XDG_CONFIG_HOME",
+        "a base directory already on the runtime's own allowlist",
+    ),
 ];
 
 fn pipelines_dir() -> PathBuf {

@@ -282,57 +282,6 @@ pub fn language_catalog_profile(harness: Harness, language: string) -> dict {
 }
 
 /**
- * Canonical catalog language id for any language token OR file extension —
- * the single catalog-owned answer to "are `py`, `python`, and `.py` the same
- * language?". Consumers canonicalize once here instead of inlining
- * `x == "py" || x == "python"` alias ladders (the recurring per-language
- * extension-normalization smell). Resolves ids, `language` names, extensions,
- * and declared `aliases` (e.g. `golang` → `go`). Returns "" when the token
- * matches no resolved profile; the caller owns the miss fallback.
- */
-pub fn canonical_language_id(harness: Harness, language: string) -> string {
-  const profile = language_catalog_profile(harness, language)
-  return to_string(profile?.id ?? profile?.language ?? "").trim().lower()
-}
-
-/**
- * Ordered source-directory → test-directory rewrite conventions, evaluated
- * top-to-bottom to grow the candidate test-directory list for a source dir.
- * The single catalog owner of the build-layout conventions that were formerly
- * a per-language branch cluster in `inferred_test_directories`. Each rule:
- *   - `scope`: "contains" (substring replace) or "prefix" (leading replace).
- *   - `marker` / `replacement`: the substring/prefix and its replacement.
- *   - `languages` (optional): canonical ids the rule is gated on; absent means
- *     the convention applies regardless of language (the Maven
- *     `src/main/<lang>` layout and the Rails `app/` → `spec/` convention).
- *   - `projectSuffix` (optional, prefix scope): rename the first path segment
- *     after the prefix by swapping its trailing `.segment` for the suffix (or
- *     appending it), the .NET `src/Proj` → `tests/Proj.Tests` convention.
- * A new ecosystem earns test-path inference by adding a data row here — no
- * pipeline edit.
- */
-pub fn source_to_test_directory_conventions() -> list {
-  return [
-    {scope: "contains", marker: "/src/main/java/", replacement: "/src/test/java/"},
-    {scope: "contains", marker: "/src/main/kotlin/", replacement: "/src/test/kotlin/"},
-    {scope: "contains", marker: "/src/main/scala/", replacement: "/src/test/scala/"},
-    {scope: "prefix", marker: "app/", replacement: "spec/"},
-    {scope: "prefix", marker: "lib/", replacement: "test/", languages: ["elixir"]},
-    {scope: "contains", marker: "/src/", replacement: "/tests/", languages: ["python"]},
-    {scope: "prefix", marker: "src/", replacement: "tests/", languages: ["python"]},
-    {scope: "contains", marker: "/src/", replacement: "/tests/", languages: ["rust"]},
-    {scope: "prefix", marker: "src/", replacement: "tests/", languages: ["rust"]},
-    {
-      scope: "prefix",
-      marker: "src/",
-      replacement: "tests/",
-      languages: ["csharp"],
-      projectSuffix: ".Tests",
-    },
-  ]
-}
-
-/**
  * The test-declaration symbol convention for a language: the `prefix` a test
  * function name carries (`test_`, `Test`, `test`, or "") and the `case`
  * (`snake` / `pascal` / "") of the subject portion. The single catalog owner of
@@ -357,7 +306,7 @@ fn hash_comment_config_formats() -> list {
  * The single-line comment token for a language id or file extension — the
  * catalog owner of the fact that scaffold rendering formerly hardcoded
  * (`scaffold_comment_prefix`). Resolves the profile's `lineComment` (via
- * `canonical_language_id`, so `shell`/`bash`/`zsh`/`sh` all share the shell
+ * `language_catalog_profile`, so `shell`/`bash`/`zsh`/`sh` all share the shell
  * profile's `#`), then the non-profile config formats, then the `//` default.
  */
 pub fn line_comment_prefix(harness: Harness, language: string) -> string {
@@ -968,6 +917,14 @@ pub fn framework_parser_catalog(harness: Harness) -> list {
   _framework_parser_catalog_cache = parser_entries
   _framework_parser_catalog_loaded = true
   return parser_entries
+}
+
+/** True for a file in a folder that a language's own tools fill, such as `__pycache__`. */
+pub fn catalog_generated_path(harness: Harness, path: string) -> bool {
+  const folders = path.replace("\\", "/").split("/")
+  return language_profile_entries(harness).any(
+    { entry -> (entry?.generated_directory_names ?? []).any({ name -> folders.contains(name) }) },
+  )
 }
 
 /** Return all language package manifests plus framework hint paths used by enrichment. */

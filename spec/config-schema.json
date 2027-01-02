@@ -156,7 +156,7 @@
             "ide": "read_write",
             "headless": "read"
           },
-          "set_by": "`/limit`"
+          "set_by": "`/limit`, or Settings > Agent in the Mac app"
         },
         {
           "path": "agent.spendingLimits.maxTokens",
@@ -573,6 +573,7 @@
       "title": "GitHub CLI login",
       "summary": "Whether read-only `gh` commands the agent runs may use your GitHub CLI login. With no answer they do not.",
       "owners": {
+        "ide": "Sources/BurinCore/Settings/GitHubCliLoginSettings.swift",
         "tui": "crates/burin-tui/util/src/github_cli_login.rs"
       },
       "keys": [
@@ -582,13 +583,13 @@
           "values": ["allowed", "declined"],
           "default": null,
           "default_note": "Unset: `gh` commands do not use your login.",
-          "summary": "Your answer. Unset until the terminal app asks.",
+          "summary": "Your answer. Unset until Burin asks.",
           "surfaces": {
             "tui": "read_write",
-            "ide": "none",
+            "ide": "read_write",
             "headless": "read"
           },
-          "set_by": "The question the terminal app asks when a session opens; edit the file to change your answer"
+          "set_by": "The question Burin asks when a session opens in a trusted folder, and the desktop app's Settings > Agent"
         }
       ]
     },

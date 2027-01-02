@@ -175,7 +175,7 @@ pub fn run_sessions(project_root: &str, args: &SessionsArgs) -> Result<Value> {
         "import" => run_session_import(project_root, args),
         "validate" => run_session_validate(project_root, args),
         "retention" => session_history::run_retention(project_root, args),
-        "sweep" => session_history::run_sweep(project_root),
+        "sweep" => session_history::run_sweep(project_root, args),
         "clear" => session_history::run_clear(project_root, args),
         other => Err(usage_err(&format!(
             "unknown sessions action \"{other}\". Use {}. Remote controls use `burin headless session`.",

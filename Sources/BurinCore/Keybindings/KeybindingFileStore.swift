@@ -133,7 +133,7 @@ public struct KeybindingFileStore: Sendable {
             throw KeybindingFileError.encodeFailed(error.localizedDescription)
         }
         do {
-            try data.write(to: URL(fileURLWithPath: filePath), options: .atomic)
+            try ProjectFile.write(data, to: filePath, by: .person())
         } catch {
             throw KeybindingFileError.writeFailed(error.localizedDescription)
         }

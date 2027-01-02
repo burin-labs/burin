@@ -1,7 +1,6 @@
 import { AgentCompletionSignal } from "std/agent/completion_signal"
 import { turn_observed_tool_names } from "../workflow/turn-inspection"
 import { TurnKind } from "./model"
-import { StopRules, stop_policy_routing, stop_policy_variant } from "./rules"
 
 /** The callback fields used by the recovery rules. Tool results come from Harn. */
 pub type TurnInput = {
@@ -51,7 +50,7 @@ pub type TurnInput = {
   prior_turn_next_tool_claim?: {tool_name?: string, source?: string},
 }
 
-/** A single read of the turn's identity, response, tools, and selected stop rules. */
+/** A single read of the turn's identity, response, and tools. */
 pub struct TurnFacts {
   input: TurnInput
   kind: TurnKind
@@ -61,10 +60,9 @@ pub struct TurnFacts {
   raw_text: string
   visible_text: string
   tool_names: list<string>
-  rules: StopRules
 }
 
-pub fn read_turn_facts(harness: Harness, value: dict, kind: TurnKind) -> TurnFacts {
+pub fn read_turn_facts(value: dict, kind: TurnKind) -> TurnFacts {
   let input = schema_expect(value, schema_of(TurnInput))
   const session_id = input.session_id ?? input.turn?.session_id
     ?? (type_of(input.session) == "string" ? to_string(input.session) : to_string(
@@ -84,6 +82,5 @@ pub fn read_turn_facts(harness: Harness, value: dict, kind: TurnKind) -> TurnFac
     raw_text: input.raw_text ?? input.text ?? input.visible_text ?? input.last_assistant_text ?? "",
     visible_text: (input.visible_text ?? input.text ?? input.last_assistant_text ?? "").trim(),
     tool_names: turn_observed_tool_names(input),
-    rules: stop_policy_routing(stop_policy_variant(harness)),
   }
 }

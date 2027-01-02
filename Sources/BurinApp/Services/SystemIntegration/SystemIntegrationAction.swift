@@ -10,6 +10,8 @@ enum SystemIntegrationAction: Equatable {
     case openProject(path: String)
     case openFile(path: String, projectPath: String)
     case runAgentTask(prompt: String, projectPath: String?, access: AssistantAccess = .automatic)
+    /// The person reads the text and sends it.
+    case fillMessageBox(text: String, projectPath: String?)
     case openConversation(id: UUID, projectPath: String?)
     case openCanonicalSession(id: String, projectPath: String)
     case startDemo
@@ -22,6 +24,7 @@ enum SystemIntegrationAction: Equatable {
         case .openFile(_, let projectPath):
             path = projectPath
         case .runAgentTask(_, let projectPath, _),
+             .fillMessageBox(_, let projectPath),
              .openConversation(_, let projectPath):
             path = projectPath
         case .openCanonicalSession(_, let projectPath):
@@ -30,6 +33,16 @@ enum SystemIntegrationAction: Equatable {
             path = nil
         }
         return path.map { ($0 as NSString).standardizingPath }
+    }
+
+    /// What was asked for, in a message.
+    var subject: String {
+        switch self {
+        case .openProject(let path), .openFile(let path, _): (path as NSString).lastPathComponent
+        case .runAgentTask, .fillMessageBox: "Your task"
+        case .openConversation, .openCanonicalSession: "The conversation"
+        case .startDemo: "The demo"
+        }
     }
 
     var opensSpecificFile: Bool {
@@ -68,6 +81,8 @@ final class SystemIntegrationActionQueue {
 @MainActor
 final class SystemIntegrationActionHandler {
     static let shared = SystemIntegrationActionHandler()
+    /// How long a project may take to open before someone is told.
+    static var patience = Duration.seconds(20)
 
     private var handler: ((SystemIntegrationAction) -> Void)?
 

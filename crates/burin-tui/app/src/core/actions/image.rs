@@ -22,9 +22,7 @@ use std::path::Path;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use burin_tui_engine::AcpClientTransport;
 use burin_tui_host::ProviderCredentialStore;
-use burin_tui_util::model_catalog::{
-    resolve_from_catalog, ModelPickerAvailability, ProviderCatalog,
-};
+use burin_tui_util::model_catalog::{ModelPickerAvailability, ProviderCatalog};
 use burin_tui_util::provider_env::DurableCredentialSource;
 
 use crate::core::app::App;
@@ -160,11 +158,7 @@ fn image_model(app: &App, transport: &dyn AcpClientTransport) -> Option<(String,
         .map(|store| store as &dyn DurableCredentialSource);
     let provider = app.host_session_controls.selected_model().provider;
     let mut entries = catalog.picker_entries(&app.project_root, durable);
-    // The picker also lists retired models, which a switch would refuse.
-    entries.retain(|entry| {
-        entry.availability == ModelPickerAvailability::ConfiguredHosted
-            && resolve_from_catalog(&catalog, &entry.served_route).is_ok()
-    });
+    entries.retain(|entry| entry.availability == ModelPickerAvailability::ConfiguredHosted);
     let providers: BTreeSet<&str> = entries.iter().map(|entry| &*entry.provider_id).collect();
     let defaults: Vec<String> = providers
         .into_iter()

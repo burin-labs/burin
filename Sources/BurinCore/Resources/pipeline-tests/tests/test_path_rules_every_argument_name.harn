@@ -19,13 +19,16 @@ import {
   BURIN_COPIES,
   diff_to_show,
   kept_copy_path,
+  own_folder_refusal,
   select_files_to_show,
   text_to_show,
 } from "../../pipelines/lib/host/file-access"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
 import { AutoModelRoute } from "../../pipelines/lib/runtime/auto-model-ladder"
 import { tool_annotations_registry } from "../../pipelines/lib/tools/annotations"
 import { planned_change_arguments } from "../../pipelines/lib/tools/checked-change"
 import { burin_tool_caller } from "../../pipelines/lib/tools/middleware"
+import { checked_path_arguments } from "../../pipelines/lib/tools/path-arguments"
 import { select_tools } from "../../pipelines/lib/tools/surface"
 import { sh, with_repository } from "./repository_commit_checks_test_helpers"
 import { unified_loop_project_mocks } from "./unified_loop_test_helpers"
@@ -126,7 +129,7 @@ fn in_project_at(harness: Harness, rules: list, opened_at: any, body: any) {
               is_err(result) ? {thrown: to_string(unwrap_err(result))} : unwrap(result),
             )
           }
-          body(call, root, split(root, "/tests/")[1] + "/")
+          body(call, root, split(root + "/", opened_at(root) + "/")[1])
         },
       )
     },
@@ -858,6 +861,259 @@ pipeline test_kept_copies_are_found_where_harn_keeps_them(harness: Harness) {
   )
 }
 
+/** Files in Burin's own folder that stay closed in every project. */
+const OWN_CLOSED: list<string> = [
+  "own/.env",
+  "own/credentials",
+  "own/harn-secrets.json",
+  "own/config.json",
+  "own/permission-policy.json",
+  "own/agent-context/chats.sqlite",
+  "own/studio/runs/other/run.tape",
+  "own/workers/app/above.txt",
+  "own/workers/app/two/plan.txt",
+  "own/added-later/a.txt",
+]
+
+const OWN_READ: list<string> = [
+  "own/AGENTS.md",
+  "own/skills/a/SKILL.md",
+  "own/pipelines/a.harn",
+  "own/runtime-packages/a/readme.txt",
+]
+
+/** Run `body(call, root)` in a project that contains Burin's folder, or in `project` below it. */
+fn with_own_folder(harness: Harness, project: string, body: any) {
+  in_project(
+    harness,
+    [],
+    { call, base, _at ->
+      const root = project == "" ? base : path_join(base, project)
+      harness.fs.mkdir(root, true)
+      for path in OWN_CLOSED + OWN_READ {
+        harness.fs.mkdir(dirname(path_join(base, path)), true)
+        harness.fs.write_text(path_join(base, path), MARK + "\n")
+      }
+      harness.fs.write_text(path_join(root, "mine.txt"), "open-${MARK}\n")
+      host_project_root_reset_cache()
+      with_capability_fixtures(
+        harness.testing,
+        [
+          {
+            capability: "runtime",
+            method: "pipeline_input",
+            result: {user_state_root: path_join(base, "own/agent-context")},
+          },
+          {capability: "workspace", method: "project_root", result: root},
+          {capability: "fs", method: "home_dir", result: path_join(base, "empty")},
+        ],
+        { _ -> body(call, base) },
+      )
+    },
+  )
+}
+
+pipeline test_burins_own_folder_is_closed_in_every_project(harness: Harness) {
+  with_own_folder(
+    harness,
+    "",
+    { call, base ->
+      const closed = "Burin's own folder"
+      sh(
+        harness,
+        base,
+        "ln -s own/config.json settings.json && ln -s own/studio records && ln -s own/later.json later.json",
+      )
+      const links = ["settings.json", "records/runs/other/run.tape", "src/../own/config.json"]
+      let ways = OWN_CLOSED + links
+      for path in OWN_CLOSED {
+        ways = ways + [path_join(base, path)]
+      }
+      for path in ways {
+        const before = disk(harness, base, path)
+        for call_made in [
+          ["look", {file: path}],
+          ["look", {folder: path == "settings.json" ? "own" : dirname(path)}],
+          // The refusal repeats the query, so it is only a part of the text.
+          ["search", {query: "KEPT", path: path}],
+          ["edit", {path: path, action: "create", content: "changed"}],
+          ["delete", {path: path}],
+        ] {
+          const answer = call(call_made[0], call_made[1])
+          assert(!answer.contains(MARK), path + ": " + answer)
+          assert(answer.contains(closed), "${call_made[0]} ${path}: ${answer}")
+        }
+        assert(disk(harness, base, path) == before, path + " stays as it was")
+      }
+      const made = call("edit", {path: "own/new.json", action: "create", content: "x"})
+      assert(made.contains(closed), made)
+      assert(!harness.fs.exists(path_join(base, "own/new.json")), "nothing is added")
+      for path in OWN_READ {
+        assert(call("look", {file: path}).contains(MARK), path + " can be read")
+        for answer in [
+          call("edit", {path: path, action: "create", content: "changed"}),
+          call("delete", {path: path}),
+        ] {
+          assert(answer.contains(closed), path + ": " + answer)
+        }
+        assert(disk(harness, base, path) == MARK + "\n", path + " can't be changed")
+      }
+      assert(call("delete", {path: "."}).contains("keeps its own copies"), "nor with its parent")
+      // A link that leads nowhere could put a new file there.
+      const later = call("edit", {path: "later.json", action: "create", content: "x"})
+      assert(later.contains("can't be resolved"), later)
+      assert(!harness.fs.exists(path_join(base, "own/later.json")), "nothing is added")
+      assert(call("look", {file: "later.json"}).contains("can't be resolved"), "nor read")
+      const found = call("search", {query: MARK, path: "."})
+      assert(found.contains("mine.txt"), found)
+      assert(select_files_to_show(harness, OWN_CLOSED).withheld == OWN_CLOSED, "never in a result")
+      assert(text_to_show(harness, "own/config.json") == "", "nor in a prompt")
+      assert(call("look", {file: "mine.txt"}).contains("open-"), "other files stay open")
+    },
+  )
+}
+
+/** The app writes files for a run that has no access to Burin's folder itself. */
+pipeline test_burins_folder_stays_closed_when_the_run_cannot_reach_it(harness: Harness) {
+  with_own_folder(
+    harness,
+    "one",
+    { _call, base ->
+      const root = path_join(base, "one")
+      sh(harness, root, "ln -s ../own/config.json link.json && ln -s ../own/skills skills")
+      const refusal = { tool, path -> checked_path_arguments(harness, tool, {path: path}).refusal }
+      harness.runtime.with_execution_policy(
+        {workspace_roots: [root]},
+        { ->
+          const hidden = try {
+            harness.fs.read_text(path_join(base, "own/config.json"))
+          }
+          assert(is_err(hidden), "the run can't reach the folder")
+          for path in OWN_CLOSED {
+            for name in [
+              path_join(base, path),
+              path_join(base, path).replace("/own/", "/OWN/"),
+              "../" + path,
+              path_join(root, "sub/../../" + path),
+            ] {
+              for tool in ["look", "edit", "delete"] {
+                const answer = refusal(tool, name)
+                assert(answer.contains("own folder"), "${tool} ${name}: ${answer}")
+              }
+            }
+          }
+          for link in ["link.json", "skills/a/SKILL.md", "skills/new.md"] {
+            const answer = refusal("edit", link)
+            assert(answer.contains("can't be resolved"), link + ": " + answer)
+          }
+          for path in ["mine.txt", "new/file.txt", path_join(root, "mine.txt")] {
+            assert(refusal("edit", path) == "", path + ": " + refusal("edit", path))
+          }
+        },
+      )
+      // A run that reaches the skills alone can read them and change nothing.
+      const skill = path_join(base, "own/skills/a/SKILL.md")
+      harness.runtime.with_execution_policy(
+        {workspace_roots: [root, path_join(base, "own/skills")]},
+        { ->
+          assert(refusal("look", skill) == "", refusal("look", skill))
+          const answer = refusal("edit", skill)
+          assert(answer.contains("is in Burin's own folder"), answer)
+          // `skills` is a link here, and links out of the project have their own rule.
+          assert(refusal("edit", "skills/a/SKILL.md") != "", "nor through a link")
+        },
+      )
+    },
+  )
+}
+
+/** The check of Burin's folder must not stop everyday work of a run that can't reach it. */
+pipeline test_everyday_work_goes_on_when_the_run_cannot_reach_burins_folder(harness: Harness) {
+  with_own_folder(
+    harness,
+    "one",
+    { call, base ->
+      const root = path_join(base, "one")
+      harness.runtime.with_execution_policy(
+        {workspace_roots: [root]},
+        { ->
+          const made = call("edit", {path: "new/deep/file.txt", action: "create", content: "made"})
+          assert(disk(harness, root, "new/deep/file.txt").contains("made"), made)
+          const changed = call(
+            "edit",
+            {path: "mine.txt", action: "create", content: "changed", overwrite: true},
+          )
+          assert(disk(harness, root, "mine.txt").contains("changed"), changed)
+          const gone = call("delete", {path: "mine.txt"})
+          assert(!harness.fs.exists(path_join(root, "mine.txt")), gone)
+        },
+      )
+    },
+  )
+}
+
+/** The app can know a folder beside the project that the run has no access to. */
+pipeline test_a_folder_beside_the_project_is_not_taken_for_burins_own(harness: Harness) {
+  with_own_folder(
+    harness,
+    "one",
+    { _call, base ->
+      const root = path_join(base, "one")
+      const extra = path_join(base, "extra")
+      harness.fs.mkdir(path_join(extra, "src"), true)
+      harness.fs.write_text(path_join(extra, "src/a.txt"), "a")
+      for reached in [[root], [root, path_join(base, "own")], [root, extra]] {
+        harness.runtime.with_execution_policy(
+          {workspace_roots: reached},
+          { ->
+            for path in ["src/a.txt", "src/new.txt", "new/deep/file.txt"] {
+              for name in [path_join(extra, path), "../extra/" + path] {
+                for reads in [true, false] {
+                  const answer = own_folder_refusal(harness, [name], reads)
+                  assert(answer == "", "${name} with ${len(reached)}: ${answer}")
+                }
+              }
+            }
+            for name in [path_join(base, "own/config.json"), path_join(extra, "../own/new.json")] {
+              const answer = own_folder_refusal(harness, [name], true)
+              assert(answer.contains("is in Burin's own folder"), name + ": " + answer)
+            }
+          },
+        )
+      }
+    },
+  )
+}
+
+pipeline test_a_project_in_burins_folder_opens_only_itself(harness: Harness) {
+  for project in ["own/workers/app/one", "own/demo-projects/a", "own/assistant-workspace"] {
+    with_own_folder(
+      harness,
+      project,
+      { call, base ->
+        const mine = call("look", {file: "mine.txt"})
+        assert(mine.contains("open-"), project + ": " + mine)
+        const made = call("edit", {path: "new.txt", action: "create", content: "made"})
+        assert(disk(harness, base, project + "/new.txt").contains("made"), project + ": " + made)
+        for path in OWN_CLOSED {
+          const answer = call("look", {file: path_join(base, path)})
+          assert(answer.contains("Burin's own folder"), project + " -> " + path + ": " + answer)
+        }
+      },
+    )
+  }
+  for project in ["own", "own/workers/app", "own/workers/app/.runs", "own/studio"] {
+    with_own_folder(
+      harness,
+      project,
+      { call, _home ->
+        const answer = call("look", {file: "mine.txt"})
+        assert(answer.contains("Burin's own folder"), project + ": " + answer)
+      },
+    )
+  }
+}
+
 pipeline test_personal_instructions_leave_the_projects_own_in_place(harness: Harness) {
   in_project(
     harness,
@@ -957,6 +1213,7 @@ pipeline test_a_request_for_descriptions_holds_no_protected_text(harness: Harnes
         harness.llm,
         [answer, answer, answer, answer, answer],
         { _ ->
+          harness.testing.respond("session", "workspace_trusted", true, nil, true, true)
           fill_model_path_blurbs_with_route(
             harness,
             {
@@ -967,12 +1224,15 @@ pipeline test_a_request_for_descriptions_holds_no_protected_text(harness: Harnes
               settings: {enabled: true, model: "auto", daily_spend_cap_usd: 0.25},
               budget_status: "reserved",
               max_paths: 8,
+              repository_above: false,
             },
             AutoModelRoute {provider: "mock", model: "mock-model", is_local: true},
           )
           const sent = json_stringify(harness.llm.mock_calls())
-          assert(sent.contains("open_part") && sent.contains("plan.txt"), sent)
-          assert(!sent.contains(MARK), sent)
+          assert(sent.contains("open_part"), sent)
+          for kept in [MARK, "plan.txt", "plan.rs", ".env"] {
+            assert(!sent.contains(kept), sent)
+          }
         },
       )
     },

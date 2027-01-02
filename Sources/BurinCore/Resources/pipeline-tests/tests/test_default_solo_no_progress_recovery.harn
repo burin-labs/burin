@@ -7,10 +7,7 @@ import { done_sentinel } from "../../pipelines/lib/agent/contract"
 import { burin_completion_verification_gate } from "../../pipelines/lib/runtime/completion-judge"
 import { default_llm_caller } from "../../pipelines/lib/runtime/llm-caller"
 import { stall_diagnostics_config } from "../../pipelines/lib/runtime/stall-diagnostics"
-import {
-  burin_agent_post_turn_callback,
-  burin_terminal_post_turn_callback,
-} from "../../pipelines/lib/runtime/workflow/mod"
+import { burin_agent_post_turn_callback } from "../../pipelines/lib/runtime/workflow/mod"
 import { reset_session_goal, seed_session_goal } from "./goal_session_fixture"
 import { with_empty_project } from "./workflow_runtime_test_helpers"
 
@@ -159,7 +156,6 @@ fn run_terminal_verifier_case(harness: Harness, case: TerminalVerifierCase) -> T
           model: "mock-model",
           max_verify_attempts: 20,
           stall_diagnostics: stall_diagnostics_config(),
-          terminal_callback: { info -> burin_terminal_post_turn_callback(harness, info) },
           verify_completion: { payload -> burin_completion_verification_gate(harness, payload) },
         }
       const captured = agent_capture_events(

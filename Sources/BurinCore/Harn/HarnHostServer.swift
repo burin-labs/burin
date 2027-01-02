@@ -71,6 +71,7 @@ public final class HarnHostServer: Sendable {
         var lazyLibrarianRegistry: LibrarianRegistry?
         var librarianRegistryFactory: (@Sendable () async -> LibrarianRegistry)?
         var completionReceipt: HarnCompletionReceiptVerdict?
+        var budgetStop: HarnAgentEventBudgetExhausted?
         var pipelineInputKeys: [String]?
     }
 
@@ -117,6 +118,15 @@ public final class HarnHostServer: Sendable {
     /// published on the agent stream. `nil` when the gate never decided.
     public var latestCompletionReceipt: HarnCompletionReceiptVerdict? {
         state.withLock { $0.completionReceipt }
+    }
+
+    /// The numbers behind the session limit this attempt reached.
+    public var latestBudgetStop: HarnAgentEventBudgetExhausted? {
+        state.withLock { $0.budgetStop }
+    }
+
+    func recordBudgetStop(_ stop: HarnAgentEventBudgetExhausted) {
+        state.withLock { $0.budgetStop = stop }
     }
 
     public var latestPipelineInputKeys: [String]? {
@@ -174,6 +184,9 @@ public final class HarnHostServer: Sendable {
         }
     }
 
+    /// `crates/burin-tui/protocol/src/method.rs` owns this name.
+    static let gitHubLoginQuestionMethod = "burin/githubLoginQuestion"
+
     // MARK: - Request Dispatch
 
     // swiftlint:disable:next cyclomatic_complexity
@@ -203,6 +216,9 @@ public final class HarnHostServer: Sendable {
             return handleFSWriteFile(params: request.params)
         case "fs/list_directory":
             return handleFSListDirectory(params: request.params)
+        case Self.gitHubLoginQuestionMethod:
+            let question = AgentQuestionRequest(arguments: request.params?.objectValue ?? [:])
+            return await delegate.agentDidAskQuestion(question).map(ACPValue.string) ?? .null
         case "session/list":
             return .object(["sessions": .array([])])
         case "skill/match":

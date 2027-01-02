@@ -128,11 +128,8 @@ struct RunTimelineView: View {
         Menu {
             Button("Reveal the recording in Finder") { store.revealRecording() }
             Button("Copy run as JSON Lines") { store.copyRunJSONL() }
-            Button("Copy request JSON for this call") { store.copySelectedRequestJSON() }
-                .disabled(store.selectedCall == nil)
             Divider()
             Button("Export as Markdown…") { store.exportMarkdown() }
-            Button("Print or Save as PDF…") { store.printRun() }
             Divider()
             if store.editsBuiltInPrompts() {
                 Button("Copy edited text (built-in prompts can't be kept yet)") { store.copyEditedText() }

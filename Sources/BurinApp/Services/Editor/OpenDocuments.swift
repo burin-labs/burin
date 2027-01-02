@@ -26,11 +26,18 @@ final class OpenDocuments {
     private(set) var all: [String: DocumentModel] = [:]
     /// Sent after a document is opened, closed or renamed.
     let changes = PassthroughSubject<Void, Never>()
+    /// Sent at once when a file shown here gets another path.
+    let renames = PassthroughSubject<(from: String, to: String), Never>()
 
     /// False once the window has closed. App-wide handlers may keep this object
     /// longer, but only its unsaved edits still count as open.
     var isInWindow = true {
-        didSet { if isInWindow != oldValue { Self.record(self) } }
+        didSet {
+            guard isInWindow != oldValue else { return }
+            Self.record(self)
+            guard !isInWindow else { return }
+            for document in all.values where !Self.isInSomeWindow(document) { document.syntax.freeTree() }
+        }
     }
 
     /// One per path a view has asked about.
@@ -72,10 +79,28 @@ final class OpenDocuments {
         for path in all.keys { close(path) }
     }
 
-    func rename(_ path: String, to newPath: String) {
-        guard let document = all[path] else { return }
-        set(nil, at: path)
+    /// Gives a file its new path in every window that shows it. It takes the
+    /// place of a file already open there, which it was saved over.
+    static func rename(_ path: String, to newPath: String) {
+        guard path != newPath, let document = everywhere[path] else { return }
+        let replaced = everywhere[newPath]
+        for (id, window) in windows {
+            if let owner = window.owner {
+                owner.show(document, renamedFrom: path, to: newPath)
+            } else if window.documents[path] === document {
+                windows[id]?.documents[path] = nil
+                windows[id]?.documents[newPath] = document
+            }
+        }
+        if let replaced, !isOpen(replaced) { replaced.stopWatching() }
+    }
+
+    private func show(_ document: DocumentModel, renamedFrom path: String, to newPath: String) {
+        let isShown = all[path] === document
+        guard isShown || all[newPath] != nil else { return }
+        if isShown { set(nil, at: path) }
         set(document, at: newPath)
+        if isShown { renames.send((path, newPath)) }
     }
 
     private func set(_ document: DocumentModel?, at path: String) {
@@ -113,6 +138,12 @@ final class OpenDocuments {
         return windows.values.reduce(into: [:]) { $0.merge($1.documents) { first, _ in first } }
     }
 
+    /// The unsaved documents no other window shows, which go when this one lets go of them.
+    var unsavedOnlyHere: [DocumentModel] {
+        let others = Self.windows.filter { $0.key != id }.values.flatMap(\.documents.values)
+        return all.values.filter { document in document.hasUnsavedChanges && !others.contains { $0 === document } }
+    }
+
     /// Also matches the resolved path, which is what language servers report.
     static func document(at path: String) -> DocumentModel? {
         let documents = everywhere
@@ -123,6 +154,10 @@ final class OpenDocuments {
 
     private static func isOpen(_ document: DocumentModel) -> Bool {
         everywhere.values.contains { $0 === document }
+    }
+
+    private static func isInSomeWindow(_ document: DocumentModel) -> Bool {
+        windows.values.contains { $0.owner != nil && $0.documents.values.contains { $0 === document } }
     }
 
     private static func resolve(_ path: String) -> String {

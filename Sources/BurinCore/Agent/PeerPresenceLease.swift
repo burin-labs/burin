@@ -156,13 +156,9 @@ public struct PeerPresenceStore: Sendable {
     @discardableResult
     public func writeLease(_ lease: PeerPresenceLease) -> Bool {
         do {
-            if let link = ProjectHousekeeping.link(on: Self.agentsDirComponent, in: projectRoot) { throw link }
-            try FileManager.default.createDirectory(
-                at: agentsDirURL,
-                withIntermediateDirectories: true
-            )
             let data = try Self.encoder.encode(lease)
-            try data.write(to: leaseURL(for: lease.sessionId), options: .atomic)
+            let name = leaseURL(for: lease.sessionId).lastPathComponent
+            try ProjectHousekeeping.write(data, to: "\(Self.agentsDirComponent)/\(name)", in: projectRoot)
             return true
         } catch {
             return false

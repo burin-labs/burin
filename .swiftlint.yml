@@ -94,6 +94,16 @@ custom_rules:
       - string
     message: "Use TestWait.until or TestWait.steady: a fixed pause is too short on a busy Mac, and the failure never says what was missing."
     severity: error
+  window_command:
+    name: "A command acts in the front project window only"
+    included: "Sources/BurinApp/.*\\.swift"
+    # News for every window. Add a name only if no window does work the user asked for.
+    regex: '\.onReceive\(\s*NotificationCenter\.default\.publisher\(\s*for:\s*\.(?!(agentFilesChanged|agentTurnCompleted|ambientAdvisorSettingsDidChange|commitDetected|dayPlanStateDidChange|editorContentDidChange|editorCursorMoved|editorSelectionsChanged|editorTextSettled|editorVisibleRangeChanged|fileBlurbGenerationStatusChanged|fileBlurbSettingsChanged|layoutPreferenceDidSave|mergeConflictResolved|modelChanged|scopeAlertResolved|settingsDidClose|toggleAgentMode|workspaceTrustGranted|zoomIn|zoomOut|zoomReset)\b)'
+    excluded_match_kinds:
+      - comment
+      - doccomment
+    message: "Use onWindowCommand(_:): onReceive runs in every open project, so a push would push them all."
+    severity: error
   core_process_launch:
     name: "Native code launches processes through ChildProcessLaunch"
     included: "Sources/(BurinApp|BurinCore|LSPClient)/.*\\.swift"
@@ -114,6 +124,89 @@ custom_rules:
       - comment
       - doccomment
     message: "Use ProjectGit.launch: until the folder is trusted it only reads, whatever the repository's configuration says."
+    severity: error
+  project_file_writes:
+    name: "Project files are written by ProjectFile"
+    included: "Sources/.*\\.swift"
+    # These write Burin's own state, or a file they make themselves. A file the
+    # person or the assistant edits is never written here.
+    excluded:
+      - 'Sources/BurinApp/Models/Editor/(ThemeManager)\.swift'
+      - 'Sources/BurinApp/Models/Project/(FileSystemModel|RunConfiguration)\.swift'
+      - 'Sources/BurinApp/Services/Agent/(HarnNotebookRunner)\.swift'
+      - 'Sources/BurinApp/Services/App/(AppLogger|CrashCopies|CrashDetectionService)\.swift'
+      - 'Sources/BurinApp/Services/Companion/(CompanionDeviceStore)\.swift'
+      - 'Sources/BurinApp/Services/Debug/(HarnLogStream)\.swift'
+      - 'Sources/BurinApp/Services/Editor/(EditorAutomation)\.swift'
+      - 'Sources/BurinApp/Services/Onboarding/(FirstRunWizardStore)\.swift'
+      - 'Sources/BurinApp/Services/Quality/(FeedbackService)\.swift'
+      - 'Sources/BurinApp/Services/Workspace/(HarnOrchestratorSidebarStore\+DLQ|HarnOrchestratorSidebarStore\+Spans|HarnOrchestratorSidebarStore|RecentProjectsManager|TestbenchReplayStore\+Replay|TestbenchReplayStore\+Studio|TestbenchTape|WorkspaceStateManager)\.swift'
+      - 'Sources/BurinApp/Views/Conversation/(LLMPanelView\+SessionPortability)\.swift'
+      - 'Sources/BurinApp/Views/Settings/(SkillTrustRegistryView)\.swift'
+      - 'Sources/BurinCore/Agent/(PersistentSessionRegistry)\.swift'
+      - 'Sources/BurinCore/Environment/(EnvironmentPipeline)\.swift'
+      - 'Sources/BurinCore/ExternalActions/(ProtectedProfileStore)\.swift'
+      - 'Sources/BurinCore/FirstRun/(FirstRunGauntlet\+IDEContinuation|FirstRunGauntlet|FirstRunGauntletWorkspace)\.swift'
+      - 'Sources/BurinCore/Harn/(BurinWorkflowProposalDriver|ContextPackAcceptanceWriter|CrystallizationAcceptanceWriter|ExternalHarnRuntime|HarnHostServer\+EditPrimitives|HarnHostServer\+PRMonitorWorkflow|HarnIPCInvocationStaging|HarnSessionBundleService)\.swift'
+      - 'Sources/BurinCore/Identity/(AuthorModeConfig)\.swift'
+      - 'Sources/BurinCore/PRMonitor/(HostPolicy)\.swift'
+      - 'Sources/BurinCore/Platform/(BurinConfigFile)\.swift'
+      - 'Sources/BurinCore/Scanner/(ShardedMetadataStorage)\.swift'
+      - 'Sources/BurinCore/Security/(FileSecretStore)\.swift'
+      - 'Sources/BurinCore/Services/(FileCredentialStore|KeychainCredentialStore)\.swift'
+      - 'Sources/BurinCore/Support/(SupportReport)\.swift'
+      - 'Sources/BurinCore/Telemetry/(LocalCrashReporter)\.swift'
+      - 'Sources/BurinCore/Tools/(ProjectFolder)\.swift'
+      - 'Sources/BurinCore/UserPrefs/(UserProfileStore)\.swift'
+    regex: 'atomically:\s*true|options:\s*\[?\s*\.atomic|FileHandle\(forWriting|\.createFile\(atPath|\.replaceItem'
+    excluded_match_kinds:
+      - comment
+      - doccomment
+      - string
+    message: "Use ProjectFile.write: it follows links for a person and refuses them for the assistant, and keeps permissions, attributes and access lists. What Burin keeps in a project is written by ProjectHousekeeping."
+    severity: error
+  project_folder_changes:
+    name: "Folders in a project are made and emptied by ProjectHousekeeping"
+    included: "Sources/.*\\.swift"
+    # These work in the Burin home, in a temporary folder, in `.harn`, or in a
+    # place the person chose.
+    excluded:
+      - 'Sources/BurinApp/Models/Editor/(ThemeManager)\.swift'
+      - 'Sources/BurinApp/Models/Project/(FileSystemModel|RunConfiguration)\.swift'
+      - 'Sources/BurinApp/Services/Agent/(HarnNotebookRunner)\.swift'
+      - 'Sources/BurinApp/Services/App/(AppLogger|CrashCopies|CrashDetectionService)\.swift'
+      - 'Sources/BurinApp/Services/Companion/(CompanionDeviceStore)\.swift'
+      - 'Sources/BurinApp/Services/Git/(GitService\+Review)\.swift'
+      - 'Sources/BurinApp/Services/Onboarding/(FirstRunDemoProject|FirstRunWizardStore)\.swift'
+      - 'Sources/BurinApp/Services/Quality/(FeedbackService)\.swift'
+      - 'Sources/BurinApp/Services/Workspace/(HarnOrchestratorSidebarStore\+DLQ|HarnOrchestratorSidebarStore\+Spans|HarnOrchestratorSidebarStore|NewProjectFolder|RecentProjectsManager|TestbenchReplayStore\+Replay|TestbenchTape|WorkspaceStateManager|WorktreeBootstrapService|WorktreeDispatcher)\.swift'
+      - 'Sources/BurinApp/Views/Editor/Diff/(DiffPreviewView\+Subviews)\.swift'
+      - 'Sources/BurinApp/Views/Settings/(SettingsView\+Telemetry|SkillTrustRegistryView)\.swift'
+      - 'Sources/BurinApp/Views/Sidebar/(StudioReplayAutomation)\.swift'
+      - 'Sources/BurinCore/Agent/(PersistentSessionRegistry|ProjectScaffolder)\.swift'
+      - 'Sources/BurinCore/AgentContext/(ProjectMemory)\.swift'
+      - 'Sources/BurinCore/Common/(SecureDirectory)\.swift'
+      - 'Sources/BurinCore/Daemon/(DaemonProtocol)\.swift'
+      - 'Sources/BurinCore/Extensions/(ExtensionStore)\.swift'
+      - 'Sources/BurinCore/ExternalActions/(ExternalActionLedger|ProtectedProfileStore)\.swift'
+      - 'Sources/BurinCore/FirstRun/(FirstRunGauntlet\+IDEContinuation|FirstRunGauntlet|FirstRunGauntletWorkspace)\.swift'
+      - 'Sources/BurinCore/Harn/(BurinWorkflowProposalDriver|ContextPackAcceptanceWriter|CrystallizationAcceptanceWriter|ExternalHarnRuntime|HarnBundledRuntimePackage|HarnConnectorRuntimePackage|HarnHostServer\+EditPrimitives|HarnHostServer\+PRMonitorWorkflow|HarnIPCInvocationStaging|HarnVMBridge\+PipelineResolution|HarnWorkflowPatchRunner|HarnWorkflowRunReceiptRunner)\.swift'
+      - 'Sources/BurinCore/Identity/(AuthorModeConfig)\.swift'
+      - 'Sources/BurinCore/Keybindings/(KeybindingFileStore)\.swift'
+      - 'Sources/BurinCore/Personas/(PersonaSupervisionHost)\.swift'
+      - 'Sources/BurinCore/Platform/(BurinConfigFile|BurinPlatformPaths|DetachedServerLauncher)\.swift'
+      - 'Sources/BurinCore/Scanner/(ShardedMetadataStorage)\.swift'
+      - 'Sources/BurinCore/Services/(FileCredentialStore|KeychainCredentialStore|PrivateFileTransaction|UsageRecorder)\.swift'
+      - 'Sources/BurinCore/Telemetry/(LocalCrashReporter)\.swift'
+      - 'Sources/BurinCore/Tools/(ProjectFile|ProjectFolder)\.swift'
+      - 'Sources/BurinCore/UserPrefs/(UserProfileStore)\.swift'
+      - 'Sources/BurinCore/Workspace/(ProjectHousekeeping)\.swift'
+    regex: '\.(createDirectory|removeItem)\(\s*at(Path)?:'
+    excluded_match_kinds:
+      - comment
+      - doccomment
+      - string
+    message: "Use ProjectHousekeeping: a folder in a project can be a link, and what it leads to is not Burin's."
     severity: error
   no_print:
     name: "No print statements"

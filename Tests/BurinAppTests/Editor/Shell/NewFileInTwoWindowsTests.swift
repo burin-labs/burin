@@ -19,7 +19,10 @@ final class NewFileInTwoWindowsTests: XCTestCase {
         func drafts() -> [[DocumentModel]] {
             windows.map { $0.services.documents.all.values.filter(\.isUntitledDraft) }
         }
-        NotificationCenter.default.post(name: .newFile, object: nil)
+        for window in windows {
+            window.bringToFront()
+            NotificationCenter.default.post(name: .newFile, object: nil)
+        }
         XCTAssertTrue(second.wait { drafts().allSatisfy { !$0.isEmpty } })
         XCTAssertEqual(drafts().map(\.count), [1, 1])
         XCTAssertFalse(drafts()[0].first === drafts()[1].first)

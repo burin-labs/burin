@@ -13,7 +13,7 @@ pub use crate::cli_agent::AgentArgs;
 use crate::cli_checkpoints::CheckpointArgs;
 use crate::cli_forwarded::{
     AttachArgs, ChannelsArgs, GuiArgs, ImportArgs, KeysArgs, LearnArgs, LibrarianArgs, MemoryArgs,
-    PermissionsArgs, RepoHudArgs, ServeArgs, SubagentsArgs,
+    PermissionsArgs, ServeArgs, SubagentsArgs,
 };
 use crate::cli_harn::{AgentsArgs, MergeCaptainArgs, PersonaArgs, WorkflowArgs};
 use crate::surface_disposition::unserved_long_about;
@@ -383,16 +383,6 @@ pub enum Command {
     PrMonitor(PrMonitorArgs),
     /// Render a PR/issue triage feed report.
     Triage(TriageArgs),
-    /// Preview Project HUD context lines and fact diagnostics.
-    #[command(
-        long_about = "Positionals are directories, defaulting to `.`. Note that a bare directory is consumed \
-         as the action verb, so use `repo-hud preview <dir>` to scope it. Flags: `--level \
-         <off|deterministic|stored_facts|path_scoped>`, `--entry-limit <n>` (default 8), \
-         `--line-budget <n>` (default 220). Shows exactly the Project HUD block that would be \
-         injected into the model's context, its token cost, and how fresh each fact is. \
-         Read-only."
-    )]
-    RepoHud(RepoHudArgs),
     /// Run REPL-compatible commands.
     #[command(
         long_about = "Starts Harn's interactive REPL and forwards every argument to `harn repl`, which itself \
@@ -742,6 +732,9 @@ pub struct SessionsArgs {
     /// Confirm a destructive action (`clear`) without a prompt.
     #[arg(long, short = 'y')]
     pub yes: bool,
+    /// Session to keep however old it is (`sweep` only). Repeat for more.
+    #[arg(long, value_name = "SESSION_ID")]
+    pub keep: Vec<String>,
     /// Output bundle path (`export`/`import`).
     #[arg(long, short = 'o')]
     pub out: Option<String>,
@@ -1115,11 +1108,6 @@ pub const SUBCOMMANDS: &[SubcommandInfo] = &[
         "triage",
         "Render a PR/issue triage feed report.",
         ImplStatus::Implemented,
-    ),
-    info(
-        "repo-hud",
-        "Preview Project HUD context lines and fact diagnostics.",
-        ImplStatus::HarnDelegated,
     ),
     info(
         "repl",

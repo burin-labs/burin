@@ -778,22 +778,38 @@ pipeline test_the_egress_posture_follows_the_confinement_and_the_ceiling() {
   assert_eq(process_egress_posture(true, {side_effect_level: "desktop_control"}), "permitted", "")
   const network = {side_effect_level: "network"}
   assert_eq(
-    process_egress_posture(true, network, {direct_network: false, managed_proxy: true}),
+    process_egress_posture(
+      true,
+      network,
+      {direct_network: false, tcp_loopback: nil, managed_proxy: true},
+    ),
     "proxied",
     "the proxy is its only route",
   )
   assert_eq(
-    process_egress_posture(false, network, {direct_network: false, managed_proxy: true}),
+    process_egress_posture(
+      false,
+      network,
+      {direct_network: false, tcp_loopback: nil, managed_proxy: true},
+    ),
     "permitted",
     "an unconfined child can go around a proxy",
   )
   assert_eq(
-    process_egress_posture(true, network, {direct_network: false, managed_proxy: false}),
+    process_egress_posture(
+      true,
+      network,
+      {direct_network: false, tcp_loopback: nil, managed_proxy: false},
+    ),
     "denied",
     "a host that cannot hold a child to the proxy gives it no network",
   )
   assert_eq(
-    process_egress_posture(true, network, {direct_network: true, managed_proxy: false}),
+    process_egress_posture(
+      true,
+      network,
+      {direct_network: true, tcp_loopback: nil, managed_proxy: false},
+    ),
     "permitted",
     "a direct route means a failure is the network's",
   )

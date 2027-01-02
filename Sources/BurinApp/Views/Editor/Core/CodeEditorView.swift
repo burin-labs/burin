@@ -22,10 +22,15 @@ struct CodeEditorView: View {
 
     /// Callback to request an AI fix for a diagnostic (filePath, line, message)
     var onFixWithAI: ((String, Int, String) -> Void)?
+    var isFocusedPane = true
+    /// The user clicked into the text, which the pane around it can't see.
+    var onFocus: (() -> Void)?
 
     @ObservedObject var lspManager = LSPManager.shared
     @ObservedObject var diagnosticsManager = DiagnosticsManager.shared
     @ObservedObject var gitGutter = GitGutterService.shared
+    /// The window this editor is in; an open file can change in one behind.
+    @Environment(\.projectWindowServices) var projectWindow
     @State var lineCount = 1
     @State var showRenameSheet = false
     @State var renameNewName = ""
@@ -43,9 +48,6 @@ struct CodeEditorView: View {
     @State var showBlame = false
     @State var enableGhostText = UserDefaults.standard.bool(forKey: "enableGhostText")
     @StateObject var gutterData = GutterData()
-    /// One highlighter per open document: the editor and its minimap share its
-    /// incrementally edited parse tree.
-    @State var highlighter = MultiLanguageHighlighter()
     /// Line starts of the open text, maintained by the editor's coordinator.
     @State var lineIndex = EditorLineIndex()
     @ObservedObject var pendingEditsManager = PendingEditsManager.shared
@@ -275,7 +277,7 @@ struct CodeEditorView: View {
                             selections: editorSelections,
                             themeColors: colors,
                             language: language,
-                            highlighter: highlighter,
+                            syntax: document.syntax,
                             totalLines: lineCount,
                             onScrollToLine: { line in
                                 NotificationCenter.default.post(
@@ -393,7 +395,7 @@ private struct EditorMinimapSidebar: View {
     let selections: [EditorSelection]
     let themeColors: ThemeColors
     let language: String
-    let highlighter: MultiLanguageHighlighter
+    let syntax: DocumentSyntax
     let totalLines: Int
     let onScrollToLine: (Int) -> Void
 
@@ -404,7 +406,7 @@ private struct EditorMinimapSidebar: View {
             selections: selections,
             themeColors: themeColors,
             language: language,
-            highlighter: highlighter,
+            syntax: syntax,
             visibleLineRange: viewportState.visibleLineRange,
             totalLines: totalLines,
             onScrollToLine: onScrollToLine

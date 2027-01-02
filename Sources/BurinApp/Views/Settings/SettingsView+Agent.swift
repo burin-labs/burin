@@ -74,6 +74,8 @@ extension SettingsView {
                 )
             )
 
+            GitHubCliLoginRow()
+
             siblingProjectDetectionRows
         } header: {
             SettingsSectionHeader(SettingsL10n.Agent.approvalsAndSafety)
@@ -182,6 +184,8 @@ extension SettingsView {
                 .settingsPicker()
             }
             .settingsSearchAnchor(SettingsRow.maxAgentSteps)
+
+            SpendingLimitSettingsRow()
         } header: {
             SettingsSectionHeader(SettingsL10n.Agent.workingWithTheAgent)
         }
@@ -450,22 +454,7 @@ extension SettingsView {
                     .frame(width: 60, alignment: .trailing)
             }
 
-            SettingsControlRow(SettingsL10n.Agent.inlineCompletionCostCap) {
-                TextField(
-                    "0 (no cap)",
-                    value: Binding(
-                        get: { InlineCompletionPolicy.costCapPer1kUSD() },
-                        set: { InlineCompletionPolicy.setCostCapPer1kUSD($0) }
-                    ),
-                    format: .number.precision(.fractionLength(0...4)),
-                    prompt: Text("0 (no cap)").foregroundStyle(.secondary)
-                )
-                .textFieldStyle(.burin)
-                .frame(maxWidth: 120)
-                Text("USD / 1,000 suggestions")
-                    .font(.burin(BurinFontSize.label))
-                    .foregroundColor(.secondary)
-            }
+            InlineCompletionCostCapRow()
 
             SettingsControlRow(SettingsL10n.Agent.inlineCompletionReplayMode) {
                 Picker(

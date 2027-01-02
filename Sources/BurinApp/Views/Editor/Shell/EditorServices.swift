@@ -27,16 +27,119 @@ final class EditorServices: ObservableObject {
     /// Starts auto-save with the window.
     let autoSaveService = AutoSaveService.shared
 
-    /// The window showing these services, once it has one.
-    weak var window: NSWindow?
+    /// The window these belong to, from when it first shows until it closes.
+    weak var window: NSWindow? {
+        didSet {
+            guard window !== oldValue else { return }
+            if let oldValue { ProjectWindows.shared.remove(oldValue) }
+            if let window, !isWindowClosed { ProjectWindows.shared.add(window, self) }
+        }
+    }
+
+    private var isInFront: Bool { window != nil && window === ProjectWindows.shared.front }
+
+    /// Whether a command is meant for this window. Its object can name the
+    /// window, by these services or by a conversation in it, wherever that
+    /// window is. Without one the command came from a click or a key, and is
+    /// for the window in front.
+    func takes(_ command: Notification) -> Bool {
+        switch command.object {
+        case let destination as EditorServices: destination === self
+        case let sender as ConversationManager: sender.windowServices === self
+        default: isInFront
+        }
+    }
+
+    /// The commands this window can carry out now, with how many views take each.
+    private(set) var commandViews: [Notification.Name: Int] = [:]
+
+    func countView(taking name: Notification.Name, by change: Int) {
+        let count = commandViews[name, default: 0] + change
+        commandViews[name] = count > 0 ? count : nil
+        ProjectWindows.shared.updateCommands()
+        if name == .focusAIChatInput { insertWaitingTexts() }
+    }
+
+    /// Texts for the message box, which may not be on screen yet.
+    private var textsForMessageBox: [String] = []
+
+    /// Adds to what is in the message box. Only the person sends it.
+    func fillMessageBox(_ text: String) {
+        textsForMessageBox.append(text)
+        insertWaitingTexts()
+    }
+
+    private func insertWaitingTexts() {
+        DispatchQueue.main.async { [self] in
+            guard commandViews[.focusAIChatInput] != nil, !textsForMessageBox.isEmpty else { return }
+            let text = textsForMessageBox.joined(separator: "\n")
+            textsForMessageBox = []
+            NotificationCenter.default.post(
+                name: .focusAIChatInput, object: conversation, userInfo: [AssistiveCommandUserInfoKey.insertText: text]
+            )
+        }
+    }
+
     let documents = OpenDocuments()
     let selection = SelectedFile()
     let caret = EditorCaret()
     let paneSizes = WorkbenchPaneSizes(LayoutPreference.load())
     let windowButtonSpace = WindowButtonSpace()
 
+    private var heldRunConfigurations: RunConfigurationManager?
+    /// A test can hold the search, and with it the opening of a project.
+    var detectRunConfigurations: RunConfigurationManager.ConfigurationDetector = { RunConfigurationDetector().detect(in: $0) }
+
+    /// The run configurations of a project, which all windows on it share. Two
+    /// lists would save over each other. A window opens its project only after
+    /// it appears, so it is among the open ones by then. Asking for another
+    /// project's list lets go of this window's hold on the last, no other's.
+    func runConfigurations(in projectRoot: String) -> RunConfigurationManager {
+        let path = (projectRoot as NSString).standardizingPath
+        let held = [heldRunConfigurations] + ProjectWindows.shared.open.map(\.heldRunConfigurations)
+        let manager = held.lazy.compactMap { $0 }.first { $0.projectPath == path }
+            ?? RunConfigurationManager(projectRoot: path, detectConfigurations: detectRunConfigurations)
+        heldRunConfigurations = manager
+        return manager
+    }
+
+    private var isWindowClosed = false
+    /// The user was asked about this window's unsaved files.
+    private var didAnswerForEdits = false
+
+    /// Asks about the unsaved files only this window has, and about a reply
+    /// still being written.
+    func mayLeaveProject(keepsReply: Bool = false) -> Bool {
+        LeaveProjectQuestion.mayLeave(
+            unsaved: documents.unsavedOnlyHere, stopsReply: conversation.isProcessing && !keepsReply
+        )
+    }
+
+    /// The user closed the window; false keeps it open.
+    func mayCloseWindow() -> Bool {
+        didAnswerForEdits = mayLeaveProject()
+        return didAnswerForEdits
+    }
+
+    func windowWillClose() {
+        isWindowClosed = true
+        if let window { ProjectWindows.shared.remove(window) }
+        // Nobody can follow or stop a reply whose window is gone.
+        if conversation.isProcessing { conversation.cancelCurrentOperation() }
+        terminalTabManager.endAll()
+        // Quitting must not ask again about edits just given up, but has to
+        // about those nobody was asked about.
+        if didAnswerForEdits {
+            documents.closeAll()
+            // Nor may a crash offer them again.
+            UnsavedChangesManager.shared.updateCrashCopies()
+        }
+        documents.isInWindow = false
+    }
+
     init(gitHubService: GitHubService = GitHubService(), sessionReadiness: BurinSessionReadiness = .shared) {
         (self.gitHubService, self.sessionReadiness) = (gitHubService, sessionReadiness)
+        conversation.windowServices = self
     }
 }
 
@@ -55,6 +158,7 @@ extension EditorView {
     var harnNotebook: HarnNotebook { services.harnNotebook }
     var harnNotebookRunner: HarnNotebookRunner { services.harnNotebookRunner }
     var caret: EditorCaret { services.caret }
+    var runConfigurations: RunConfigurationManager? { fileSystem.rootPath.map { services.runConfigurations(in: $0) } }
     var openDocuments: OpenDocuments { services.documents }
     var selectedFilePath: String? {
         get { services.selection.path }

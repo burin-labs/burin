@@ -290,7 +290,7 @@ dependencies = [
  "objc2-foundation",
  "parking_lot 0.12.5",
  "percent-encoding",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
  "wl-clipboard-rs",
  "x11rb",
 ]
@@ -1109,12 +1109,6 @@ dependencies = [
  "tokio-rustls",
  "tower-service",
 ]
-
-[[package]]
-name = "base64"
-version = "0.13.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9e1b586273c5702936fe7b7d6896644d8be71e6314cfe09d3167c95f712589e8"
 
 [[package]]
 name = "base64"
@@ -2265,7 +2259,6 @@ dependencies = [
  "itoa",
  "rustversion",
  "ryu",
- "serde",
  "static_assertions",
 ]
 
@@ -2588,7 +2581,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d045de693cb712d0b22c6a64be5b953f67b3ce00ab5ad3dd5d8b441886ab8e1a"
 dependencies = [
  "quote",
- "syn 2.0.119",
+ "syn 3.0.3",
 ]
 
 [[package]]
@@ -2659,43 +2652,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "daachorse"
-version = "1.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6f55d7153ba3b507595872a3874803f07a8a81d1e888abed8e5db7da0597d6e2"
-
-[[package]]
-name = "darling"
-version = "0.20.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc7f46116c46ff9ab3eb1597a45688b6715c6e628b5c133e288e709a29bcb4ee"
-dependencies = [
- "darling_core 0.20.11",
- "darling_macro 0.20.11",
-]
-
-[[package]]
 name = "darling"
 version = "0.23.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "25ae13da2f202d56bd7f91c25fba009e7717a1e4a1cc98a76d844b65ae912e9d"
 dependencies = [
- "darling_core 0.23.0",
- "darling_macro 0.23.0",
-]
-
-[[package]]
-name = "darling_core"
-version = "0.20.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0d00b9596d185e565c2207a0b01f8bd1a135483d02d9b7b0a54b11da8d53412e"
-dependencies = [
- "fnv",
- "ident_case",
- "proc-macro2",
- "quote",
- "strsim",
- "syn 2.0.119",
+ "darling_core",
+ "darling_macro",
 ]
 
 [[package]]
@@ -2713,33 +2676,13 @@ dependencies = [
 
 [[package]]
 name = "darling_macro"
-version = "0.20.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc34b93ccb385b40dc71c6fceac4b2ad23662c7eeb248cf10d529b7e055b6ead"
-dependencies = [
- "darling_core 0.20.11",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "darling_macro"
 version = "0.23.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac3984ec7bd6cfa798e62b4a642426a5be0e68f9401cfc2a01e3fa9ea2fcdb8d"
 dependencies = [
- "darling_core 0.23.0",
+ "darling_core",
  "quote",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "dary_heap"
-version = "0.3.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8b1e3a325bc115f096c8b77bbf027a7c2592230e70be2d985be950d3d5e60ebe"
-dependencies = [
- "serde",
 ]
 
 [[package]]
@@ -2799,37 +2742,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7cd812cc2bc1d69d4764bd80df88b4317eaef9e773c75226407d9bc0876b211c"
 dependencies = [
  "serde_core",
-]
-
-[[package]]
-name = "derive_builder"
-version = "0.20.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "507dfb09ea8b7fa618fcf76e953f4f5e192547945816d5358edffe39f6f94947"
-dependencies = [
- "derive_builder_macro",
-]
-
-[[package]]
-name = "derive_builder_core"
-version = "0.20.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d5bcf7b024d6835cfb3d473887cd966994907effbe9227e8c8219824d06c4e8"
-dependencies = [
- "darling 0.20.11",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "derive_builder_macro"
-version = "0.20.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ab63b0e2bf4d5928aff72e83a7dace85d7bba5fe12dcc3c5a572d78caffd3f3c"
-dependencies = [
- "derive_builder_core",
- "syn 2.0.119",
 ]
 
 [[package]]
@@ -3177,7 +3089,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3185,12 +3097,6 @@ name = "error-code"
 version = "3.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dea2df4cf52843e0452895c455a1a2cfbb842a1e7329671acf418fdc53ed4c59"
-
-[[package]]
-name = "esaxx-rs"
-version = "0.1.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d817e038c30374a4bcb22f94d0a8a0e216958d4c3dcde369b1439fec4bdda6e6"
 
 [[package]]
 name = "etcetera"
@@ -3229,17 +3135,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8be9f3dfaaffdae2972880079a491a1a8bb7cbed0b8dd7a347f668b4150a3b93"
 dependencies = [
  "event-listener",
- "pin-project-lite",
-]
-
-[[package]]
-name = "eventsource-stream"
-version = "0.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "74fef4569247a5f429d9156b9d0a2599914385dd189c539334c625d8099d90ab"
-dependencies = [
- "futures-core",
- "nom 7.1.3",
  "pin-project-lite",
 ]
 
@@ -3335,7 +3230,7 @@ checksum = "0ce92ff622d6dadf7349484f42c93271a0d49b7cc4d466a936405bacbe10aa78"
 dependencies = [
  "cfg-if",
  "rustix 1.1.6",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3501,7 +3396,7 @@ checksum = "94e7099f6313ecacbe1256e8ff9d617b75d1bcb16a6fddef94866d225a01a14a"
 dependencies = [
  "io-lifetimes 2.0.4",
  "rustix 1.1.6",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3864,8 +3759,8 @@ dependencies = [
 
 [[package]]
 name = "harn-aws-config"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 dependencies = [
  "aws-credential-types",
  "aws-runtime",
@@ -3894,8 +3789,8 @@ dependencies = [
 
 [[package]]
 name = "harn-builtin-macros"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 dependencies = [
  "harn-builtin-meta",
  "proc-macro2",
@@ -3905,16 +3800,16 @@ dependencies = [
 
 [[package]]
 name = "harn-builtin-meta"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 dependencies = [
  "harn-source-fingerprint-build",
 ]
 
 [[package]]
 name = "harn-builtin-registry"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 dependencies = [
  "harn-builtin-meta",
  "harn-source-fingerprint-build",
@@ -3922,8 +3817,8 @@ dependencies = [
 
 [[package]]
 name = "harn-builtins"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 dependencies = [
  "aes-gcm",
  "arcstr",
@@ -3976,8 +3871,8 @@ dependencies = [
 
 [[package]]
 name = "harn-capability-contracts"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 dependencies = [
  "harn-builtin-macros",
  "harn-builtin-meta",
@@ -3989,8 +3884,8 @@ dependencies = [
 
 [[package]]
 name = "harn-cli"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 dependencies = [
  "async-trait",
  "axum",
@@ -4043,7 +3938,7 @@ dependencies = [
  "jsonschema",
  "jsonwebtoken",
  "libc",
- "lzma-rust2 0.25.0",
+ "lzma-rust2",
  "mimalloc",
  "notify",
  "nu-ansi-term",
@@ -4079,8 +3974,8 @@ dependencies = [
 
 [[package]]
 name = "harn-clock"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 dependencies = [
  "async-trait",
  "parking_lot 0.13.0",
@@ -4091,8 +3986,8 @@ dependencies = [
 
 [[package]]
 name = "harn-dap"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 dependencies = [
  "arcstr",
  "harn-modules",
@@ -4107,8 +4002,8 @@ dependencies = [
 
 [[package]]
 name = "harn-execution-policy"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 dependencies = [
  "harn-glob",
  "memchr",
@@ -4123,13 +4018,13 @@ dependencies = [
 
 [[package]]
 name = "harn-flock"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 
 [[package]]
 name = "harn-flow"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -4153,8 +4048,8 @@ dependencies = [
 
 [[package]]
 name = "harn-fmt"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 dependencies = [
  "harn-lexer",
  "harn-parser",
@@ -4163,16 +4058,16 @@ dependencies = [
 
 [[package]]
 name = "harn-glob"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 dependencies = [
  "globset",
 ]
 
 [[package]]
 name = "harn-grammars"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 dependencies = [
  "cc",
  "hex",
@@ -4213,23 +4108,21 @@ dependencies = [
 
 [[package]]
 name = "harn-guard"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 dependencies = [
  "harn-vm",
  "hex",
- "ort",
  "serde",
  "serde_json",
  "sha2 0.11.1",
  "thiserror 2.0.18",
- "tokenizers",
 ]
 
 [[package]]
 name = "harn-hostlib"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 dependencies = [
  "arcstr",
  "async-trait",
@@ -4283,8 +4176,8 @@ dependencies = [
 
 [[package]]
 name = "harn-ir"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 dependencies = [
  "harn-builtin-meta",
  "harn-builtin-registry",
@@ -4295,8 +4188,8 @@ dependencies = [
 
 [[package]]
 name = "harn-kernel"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 dependencies = [
  "arcstr",
  "blake3",
@@ -4316,13 +4209,13 @@ dependencies = [
 
 [[package]]
 name = "harn-languages"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 
 [[package]]
 name = "harn-lexer"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 dependencies = [
  "harn-source-fingerprint-build",
  "serde",
@@ -4330,8 +4223,8 @@ dependencies = [
 
 [[package]]
 name = "harn-lint"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 dependencies = [
  "harn-builtin-meta",
  "harn-fmt",
@@ -4348,8 +4241,8 @@ dependencies = [
 
 [[package]]
 name = "harn-llm"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 dependencies = [
  "arcstr",
  "harn-provider-catalog",
@@ -4365,8 +4258,8 @@ dependencies = [
 
 [[package]]
 name = "harn-lsp"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 dependencies = [
  "harn-builtin-meta",
  "harn-capability-contracts",
@@ -4392,8 +4285,8 @@ dependencies = [
 
 [[package]]
 name = "harn-makefile"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 dependencies = [
  "serde",
  "shell-words",
@@ -4401,8 +4294,8 @@ dependencies = [
 
 [[package]]
 name = "harn-modules"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 dependencies = [
  "blake3",
  "croner",
@@ -4423,8 +4316,8 @@ dependencies = [
 
 [[package]]
 name = "harn-opcode-macros"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4433,8 +4326,8 @@ dependencies = [
 
 [[package]]
 name = "harn-orchestration"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 dependencies = [
  "harn-clock",
  "harn-execution-policy",
@@ -4447,8 +4340,8 @@ dependencies = [
 
 [[package]]
 name = "harn-package"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 dependencies = [
  "base64 0.23.1",
  "chrono-tz",
@@ -4486,8 +4379,8 @@ dependencies = [
 
 [[package]]
 name = "harn-parser"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 dependencies = [
  "harn-builtin-macros",
  "harn-builtin-meta",
@@ -4504,13 +4397,13 @@ dependencies = [
 
 [[package]]
 name = "harn-prompt-syntax"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 
 [[package]]
 name = "harn-provider-catalog"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 dependencies = [
  "chrono",
  "harn-clock",
@@ -4525,8 +4418,8 @@ dependencies = [
 
 [[package]]
 name = "harn-rules"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 dependencies = [
  "harn-hostlib",
  "regex",
@@ -4540,8 +4433,8 @@ dependencies = [
 
 [[package]]
 name = "harn-rules-hostlib"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 dependencies = [
  "harn-builtin-meta",
  "harn-fmt",
@@ -4555,8 +4448,8 @@ dependencies = [
 
 [[package]]
 name = "harn-runtime"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 dependencies = [
  "harn-builtins",
  "harn-flow",
@@ -4565,13 +4458,13 @@ dependencies = [
 
 [[package]]
 name = "harn-secret-catalog"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 
 [[package]]
 name = "harn-serve"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 dependencies = [
  "arcstr",
  "async-trait",
@@ -4617,8 +4510,8 @@ dependencies = [
 
 [[package]]
 name = "harn-session-store"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -4641,8 +4534,8 @@ dependencies = [
 
 [[package]]
 name = "harn-signals"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 dependencies = [
  "harn-flock",
  "hex",
@@ -4657,21 +4550,21 @@ dependencies = [
 
 [[package]]
 name = "harn-skills"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 
 [[package]]
 name = "harn-source-fingerprint"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 dependencies = [
  "sha2-const",
 ]
 
 [[package]]
 name = "harn-source-fingerprint-build"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 dependencies = [
  "harn-source-fingerprint",
  "sha2 0.11.1",
@@ -4679,8 +4572,8 @@ dependencies = [
 
 [[package]]
 name = "harn-sqlite"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 dependencies = [
  "harn-flock",
  "rusqlite",
@@ -4688,8 +4581,8 @@ dependencies = [
 
 [[package]]
 name = "harn-stdlib"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 dependencies = [
  "harn-stdlib-catalog",
  "zstd",
@@ -4697,8 +4590,8 @@ dependencies = [
 
 [[package]]
 name = "harn-stdlib-artifacts"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 dependencies = [
  "harn-stdlib-compiler",
  "harn-vm",
@@ -4707,13 +4600,13 @@ dependencies = [
 
 [[package]]
 name = "harn-stdlib-catalog"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 
 [[package]]
 name = "harn-stdlib-compiler"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 dependencies = [
  "harn-builtin-macros",
  "harn-builtin-meta",
@@ -4723,8 +4616,8 @@ dependencies = [
 
 [[package]]
 name = "harn-terminal"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 dependencies = [
  "portable-pty",
  "serde",
@@ -4734,8 +4627,8 @@ dependencies = [
 
 [[package]]
 name = "harn-test-runner"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 dependencies = [
  "harn-lexer",
  "harn-modules",
@@ -4747,12 +4640,11 @@ dependencies = [
 
 [[package]]
 name = "harn-vm"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 dependencies = [
  "apple-native-keyring-store",
  "arcstr",
- "async-io",
  "async-trait",
  "aws-credential-types",
  "aws-sigv4",
@@ -4766,7 +4658,6 @@ dependencies = [
  "croner",
  "data-encoding",
  "ed25519-dalek",
- "eventsource-stream",
  "futures",
  "globset",
  "grep-matcher",
@@ -4828,7 +4719,7 @@ dependencies = [
  "rustls-platform-verifier",
  "schemars 1.2.3",
  "seccompiler",
- "secret-service",
+ "secret-service 6.0.0",
  "security-framework",
  "semver",
  "serde",
@@ -4868,16 +4759,17 @@ dependencies = [
  "windows-sys 0.61.2",
  "x25519-dalek",
  "x509-parser",
- "zbus 5.19.2",
- "zbus-secret-service-keyring-store",
+ "zbus 6.12.0",
+ "zbus-secret-service-keyring-store 2.1.1",
  "zeroize",
+ "zruntime 0.3.1",
  "zstd",
 ]
 
 [[package]]
 name = "harn-vm-core"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 dependencies = [
  "arcstr",
  "base64 0.23.1",
@@ -5040,12 +4932,6 @@ checksum = "6303bc9732ae41b04cb554b844a762b4115a61bfaa81e3e83050991eeb56863f"
 dependencies = [
  "digest 0.11.3",
 ]
-
-[[package]]
-name = "hmac-sha256"
-version = "1.1.14"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ec9d92d097f4749b64e8cc33d924d9f40a2d4eb91402b458014b781f5733d60f"
 
 [[package]]
 name = "html5ever"
@@ -5505,7 +5391,7 @@ version = "0.3.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5eb2d60ef19920a3a9193c3e371f726ec1dafc045dac788d0fb3704272458971"
 dependencies = [
- "darling 0.23.0",
+ "darling",
  "indoc",
  "proc-macro2",
  "quote",
@@ -5530,7 +5416,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20fd6de4ccfcc187e38bc21cfa543cb5a302cb86a8b114eb7f0bf0dc9f8ac00f"
 dependencies = [
  "io-lifetimes 3.0.1",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5814,7 +5700,7 @@ dependencies = [
  "apple-native-keyring-store",
  "keyring-core",
  "windows-native-keyring-store",
- "zbus-secret-service-keyring-store",
+ "zbus-secret-service-keyring-store 1.0.0",
 ]
 
 [[package]]
@@ -6167,12 +6053,6 @@ dependencies = [
 
 [[package]]
 name = "lzma-rust2"
-version = "0.15.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e20f57f9918e5bd7bc58c22cdd70a6afc7375d4dd9683af5f2b34bd3d2bba619"
-
-[[package]]
-name = "lzma-rust2"
 version = "0.25.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ef1d73c59a56771343712b22ea5615092c612c16ba291c0979e3105dfeec4890"
@@ -6203,22 +6083,6 @@ dependencies = [
  "nix 0.29.0",
  "winapi",
 ]
-
-[[package]]
-name = "macro_rules_attribute"
-version = "0.2.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65049d7923698040cd0b1ddcced9b0eb14dd22c5f86ae59c3740eab64a676520"
-dependencies = [
- "macro_rules_attribute-proc_macro",
- "paste",
-]
-
-[[package]]
-name = "macro_rules_attribute-proc_macro"
-version = "0.2.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "670fdfda89751bc4a84ac13eaa63e205cf0fd22b4c9a5fbfa085b63c1f1d3a30"
 
 [[package]]
 name = "markdown"
@@ -6368,28 +6232,6 @@ dependencies = [
  "log",
  "wasi",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "monostate"
-version = "0.1.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3341a273f6c9d5bef1908f17b7267bbab0e95c9bf69a0d4dcf8e9e1b2c76ef67"
-dependencies = [
- "monostate-impl",
- "serde",
- "serde_core",
-]
-
-[[package]]
-name = "monostate-impl"
-version = "0.1.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e4db6d5580af57bf992f59068d4ea26fd518574ff48d7639b255a36f9de6e7e9"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
 ]
 
 [[package]]
@@ -6563,7 +6405,7 @@ dependencies = [
  "mac-notification-sys",
  "serde",
  "tauri-winrt-notification",
- "zbus 6.10.0",
+ "zbus 6.12.0",
 ]
 
 [[package]]
@@ -6590,7 +6432,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -7022,28 +6864,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
-name = "onig"
-version = "6.5.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0cc3cbf698f9438986c11a880c90a6d04b9de27575afd28bbf45b154b6c709e2"
-dependencies = [
- "bitflags 2.13.2",
- "libc",
- "once_cell",
- "onig_sys",
-]
-
-[[package]]
-name = "onig_sys"
-version = "69.9.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1e68317604e77e53b85896388e1a803c1d21b74c899ec9e5e1112db90735edd7"
-dependencies = [
- "cc",
- "pkg-config",
-]
-
-[[package]]
 name = "openssl-probe"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7147,35 +6967,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "ort"
-version = "2.0.0-rc.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "37c87aa7a90b7ff3e0fe36cccd475df8d67f15f07f4d6c370c4b38464232813c"
-dependencies = [
- "ort-sys",
- "smallvec",
- "ureq",
-]
-
-[[package]]
-name = "ort-sys"
-version = "2.0.0-rc.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8d22b0417f1838db5a3ac0b3f98dfe39f6fb73624aa0a27c6bbb5040b9c7db2b"
-dependencies = [
- "hmac-sha256",
- "lzma-rust2 0.15.8",
- "ureq",
-]
-
-[[package]]
 name = "os_pipe"
 version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -7983,7 +7781,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -8296,17 +8094,6 @@ checksum = "fb39b166781f92d482534ef4b4b1b2568f42613b53e5b6c160e24cfbfa30926d"
 dependencies = [
  "either",
  "rayon-core",
-]
-
-[[package]]
-name = "rayon-cond"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2964d0cf57a3e7a06e8183d14a8b527195c706b7983549cd5462d5aa3747438f"
-dependencies = [
- "either",
- "itertools 0.14.0",
- "rayon",
 ]
 
 [[package]]
@@ -8638,7 +8425,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.4.15",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -8651,7 +8438,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -8673,7 +8460,6 @@ dependencies = [
  "aws-lc-rs",
  "log",
  "once_cell",
- "ring",
  "rustls-pki-types",
  "rustls-webpki",
  "subtle",
@@ -8720,7 +8506,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -8902,6 +8688,25 @@ dependencies = [
  "serde",
  "sha2 0.10.9",
  "zbus 5.19.2",
+]
+
+[[package]]
+name = "secret-service"
+version = "6.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "02ce5a46d499a2841b922de2d0f11f190efe0013dbd3b9d0fd0fc2bf5a0c24d8"
+dependencies = [
+ "aes 0.9.1",
+ "cbc 0.2.1",
+ "futures-util",
+ "getrandom 0.4.3",
+ "hkdf 0.13.0",
+ "hybrid-array",
+ "num",
+ "serde",
+ "sha2 0.11.1",
+ "zbus 6.12.0",
+ "zruntime 0.2.5",
 ]
 
 [[package]]
@@ -9106,7 +8911,7 @@ version = "3.21.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "84d57bc0c8b9a17920c178daa6bb924850d54a9c97ab45194bb8c17ad66bb660"
 dependencies = [
- "darling 0.23.0",
+ "darling",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -9379,17 +9184,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "socks"
-version = "0.3.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f0c3dbbd9ae980613c6dd8e28a9407b50509d3803b57624d5dfe8315218cd58b"
-dependencies = [
- "byteorder",
- "libc",
- "winapi",
-]
-
-[[package]]
 name = "spin"
 version = "0.9.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9403,18 +9197,6 @@ checksum = "1d9efca8738c78ee9484207732f728b1ef517bbb1833d6fc0879ca898a522f6f"
 dependencies = [
  "base64ct",
  "der",
-]
-
-[[package]]
-name = "spm_precompiled"
-version = "0.1.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5851699c4033c63636f7ea4cf7b7c1f1bf06d0cc03cfb42e711de5a5c46cf326"
-dependencies = [
- "base64 0.13.1",
- "nom 7.1.3",
- "serde",
- "unicode-segmentation",
 ]
 
 [[package]]
@@ -9767,10 +9549,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -9801,7 +9583,7 @@ dependencies = [
  "parking_lot 0.12.5",
  "rustix 1.1.6",
  "signal-hook",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -10017,39 +9799,6 @@ name = "tinyvec_macros"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1f3ccbac311fea05f86f61904b462b55fb3df8837a366dfc601a0161d0532f20"
-
-[[package]]
-name = "tokenizers"
-version = "0.23.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "44e5bea67576e04b6ff8564c5d9e09c2ef0cf476502245f2f120e497769d3112"
-dependencies = [
- "ahash",
- "compact_str",
- "daachorse",
- "dary_heap",
- "derive_builder",
- "esaxx-rs",
- "getrandom 0.3.4",
- "itertools 0.14.0",
- "log",
- "macro_rules_attribute",
- "monostate",
- "onig",
- "paste",
- "rand 0.9.5",
- "rayon",
- "rayon-cond",
- "regex",
- "regex-syntax",
- "serde",
- "serde_json",
- "spm_precompiled",
- "thiserror 2.0.18",
- "unicode-normalization-alignments",
- "unicode-segmentation",
- "unicode_categories",
-]
 
 [[package]]
 name = "tokio"
@@ -10488,8 +10237,8 @@ dependencies = [
 
 [[package]]
 name = "tree-sitter-harn"
-version = "0.10.205"
-source = "git+https://github.com/burin-labs/harn?tag=v0.10.205#de3291c8c43a695a4e2e75d62c966996dd21f0c2"
+version = "0.10.206"
+source = "git+https://github.com/burin-labs/harn?tag=v0.10.206#f28ebdc5a4377f6d4f8ce2c4d23668ed76a022b1"
 dependencies = [
  "cc",
  "tree-sitter-language",
@@ -10643,9 +10392,9 @@ dependencies = [
 
 [[package]]
 name = "tree-sitter-scala"
-version = "0.26.13"
+version = "0.26.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3a50564a8d499f956174da3bdff36b32d99c3cf713cd8e44337a61f8fc46b60d"
+checksum = "1221e084be69d1a111bdfbe272395fb980d94703334ef0aafb178477a0f040a3"
 dependencies = [
  "cc",
  "tree-sitter-language",
@@ -10850,15 +10599,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "unicode-normalization-alignments"
-version = "0.1.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "43f613e4fa046e69818dd287fdc4bc78175ff20331479dab6e1b0f98d57062de"
-dependencies = [
- "smallvec",
-]
-
-[[package]]
 name = "unicode-properties"
 version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10892,12 +10632,6 @@ name = "unicode-xid"
 version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ebc1c04c71510c7f702b52b7c350734c9ff1295c464a03335b00bb84fc54f853"
-
-[[package]]
-name = "unicode_categories"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "39ec24b3121d976906ece63c9daad25b85969647682eee313cb5779fdd69e14e"
 
 [[package]]
 name = "uniffi"
@@ -11043,35 +10777,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
-name = "ureq"
-version = "3.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dea7109cdcd5864d4eeb1b58a1648dc9bf520360d7af16ec26d0a9354bafcfc0"
-dependencies = [
- "base64 0.22.1",
- "log",
- "percent-encoding",
- "rustls",
- "rustls-pki-types",
- "socks",
- "ureq-proto",
- "utf8-zero",
- "webpki-roots 1.0.10",
-]
-
-[[package]]
-name = "ureq-proto"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e994ba84b0bd1b1b0cf92878b7ef898a5c1760108fe7b6010327e274917a808c"
-dependencies = [
- "base64 0.22.1",
- "http",
- "httparse",
- "log",
-]
-
-[[package]]
 name = "url"
 version = "2.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -11089,12 +10794,6 @@ name = "urlencoding"
 version = "2.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "daf8dba3b7eb870caf1ddeed7bc9d2a049f3cfdfae7cb521b087cc33ae4c49da"
-
-[[package]]
-name = "utf8-zero"
-version = "0.8.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b8c0a043c9540bae7c578c88f91dda8bd82e59ae27c21baca69c8b191aaf5a6e"
 
 [[package]]
 name = "utf8_iter"
@@ -11642,7 +11341,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -11862,15 +11561,6 @@ dependencies = [
 
 [[package]]
 name = "windows-sys"
-version = "0.59.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1e38bc4d79ed67fd075bcc251a1c39b32a1776bbe92e5bef1f0bf1f8c531853b"
-dependencies = [
- "windows-targets",
-]
-
-[[package]]
-name = "windows-sys"
 version = "0.61.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
@@ -12003,7 +11693,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3f3fd376f71958b862e7afb20cfe5a22830e1963462f3a17f49d82a6c1d1f42d"
 dependencies = [
  "bitflags 2.13.2",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -12249,9 +11939,9 @@ dependencies = [
 
 [[package]]
 name = "zbus"
-version = "6.10.0"
+version = "6.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "864b30029321e952c93213b115aa6d5f66380f0ae60d2b754acabcf5917cec74"
+checksum = "fd203c4e2f4b1ab4d0f23aa334d6efccbddb6d2b749602c57cf8a851a8fdc28f"
 dependencies = [
  "async-trait",
  "bitflags 2.13.2",
@@ -12266,11 +11956,11 @@ dependencies = [
  "uuid",
  "windows-sys 0.101.0",
  "winnow",
- "zbus_macros 6.11.1",
+ "zbus_macros 6.12.0",
  "zbus_utils",
  "zcheapstr",
- "zocket 0.2.3",
- "zruntime",
+ "zocket",
+ "zruntime 0.3.1",
 ]
 
 [[package]]
@@ -12280,8 +11970,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4ccede190ba363386a24e8021c7f3848393976609ec9f5d1f8c6c09ef37075b4"
 dependencies = [
  "keyring-core",
- "secret-service",
+ "secret-service 5.1.0",
  "zbus 5.19.2",
+]
+
+[[package]]
+name = "zbus-secret-service-keyring-store"
+version = "2.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b33ee0cba39ef9d45fcdf9ef9377ae687799b521060dbb8cee0e2277a7430c9"
+dependencies = [
+ "futures-util",
+ "keyring-core",
+ "secret-service 6.0.0",
+ "zbus 6.12.0",
+ "zruntime 0.2.5",
 ]
 
 [[package]]
@@ -12301,9 +12004,9 @@ dependencies = [
 
 [[package]]
 name = "zbus_macros"
-version = "6.11.1"
+version = "6.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "681247bdd0bae41f81cf1de7e53b4560b9d561fc9e40864ddab890b4f2cf1ba4"
+checksum = "bb4adef236520c0d218d9fa3bb383b48298a1b7e4985adca4c1645abf30065c5"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -12324,9 +12027,9 @@ dependencies = [
 
 [[package]]
 name = "zbus_utils"
-version = "6.2.2"
+version = "6.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c5b2310dfa134c532b09cb7449ff9ffa9eae99b4bbfb405dc65d8a9e1dce0e9b"
+checksum = "3cdf7a966acbc1cdf6692f6c11bab4d3a014a0048f5c7bdd35cfe31a2be7c7b4"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -12462,22 +12165,25 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zocket"
-version = "0.2.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "23027b21d353bf1a7f8cad440bd361e40c1c408d240053e94aafb6fc44a45102"
-dependencies = [
- "libc",
- "windows-sys 0.101.0",
-]
-
-[[package]]
-name = "zocket"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be8eafa6d56f6eb4297814ce6df32f8a08a4f48a045e6afcc64704ef7c5cb291"
 dependencies = [
  "libc",
  "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "zruntime"
+version = "0.2.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "48c0667dd8e1db295f4b839a567215743351653ab1668026f47bf8ebc848eb23"
+dependencies = [
+ "futures-core",
+ "futures-io",
+ "libc",
+ "tracing",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -12490,7 +12196,7 @@ dependencies = [
  "futures-io",
  "libc",
  "windows-sys 0.101.0",
- "zocket 0.3.0",
+ "zocket",
 ]
 
 [[package]]

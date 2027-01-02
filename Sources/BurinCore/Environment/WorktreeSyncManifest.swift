@@ -319,16 +319,7 @@ public enum WorktreeSyncManifestStore {
         projectRoot: String,
         fileManager: FileManager = .default
     ) throws {
-        let manifestPath = path(projectRoot: projectRoot)
-        let parent = (manifestPath as NSString).deletingLastPathComponent
-        if !fileManager.fileExists(atPath: parent) {
-            try fileManager.createDirectory(atPath: parent, withIntermediateDirectories: true)
-        }
-        try serialize(manifest).write(
-            to: URL(fileURLWithPath: manifestPath),
-            atomically: true,
-            encoding: .utf8
-        )
+        try ProjectHousekeeping.write(Data(serialize(manifest).utf8), to: WorktreeSyncManifest.fileName, in: projectRoot)
     }
 
     public static func defaultManifest(

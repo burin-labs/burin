@@ -69,7 +69,7 @@ final class ChatHistoryReloadTests: XCTestCase {
         await settle()
 
         XCTAssertEqual(history.activeConversationId, second)
-        XCTAssertEqual(manager.savedConversationID, second)
+        XCTAssertEqual(manager.savedChatID, second)
         XCTAssertTrue(manager.entries.isEmpty, "the pane must show the selected chat")
         XCTAssertTrue(savedText(first).contains(Self.reply), "the reply belongs to the chat that asked")
         XCTAssertEqual(savedText(second), "")
@@ -134,6 +134,7 @@ final class ChatHistoryReloadTests: XCTestCase {
     func testRewindInASideChatNeverTargetsTheMainChat() async throws {
         try await open()
         let main = history.createConversation(title: "Main")
+        await settle()
         let row = try XCTUnwrap(history.conversations.firstIndex { $0.id == main })
         history.conversations[row].history = SavedConversationHistory(
             source: .harnProjection, harnSessionId: "main-session", workspaceRoot: project.path
@@ -363,7 +364,7 @@ final class ChatHistoryReloadTests: XCTestCase {
         await service.removeDeletedConversation(id: gone)
         XCTAssertEqual(service.conversations.map(\.history.harnSessionId), ["keep"])
         store.release()
-        await late.value
+        _ = await late.value
         XCTAssertEqual(service.conversations.map(\.history.harnSessionId), ["keep"], "a late read must not restore it")
         XCTAssertEqual(service.activeCanonicalSessionID(), "keep")
 
@@ -447,7 +448,7 @@ final class ChatHistoryReloadTests: XCTestCase {
             return XCTFail("\(label): no chat holds the reply", line: line)
         }
         XCTAssertTrue(savedText(selected).contains(Self.reply), "\(label): saved: \(savedText(selected))", line: line)
-        XCTAssertEqual(manager.savedConversationID, selected, label, line: line)
+        XCTAssertEqual(manager.savedChatID, selected, label, line: line)
         // The next message must continue this session, not start another.
         let session = try XCTUnwrap(manager.representedSessionID, label, line: line)
         XCTAssertEqual(history.activeCanonicalSessionID(), session, label, line: line)
@@ -717,7 +718,7 @@ private final class HeldStore: @unchecked Sendable {
             if holds { _ = gate.wait(timeout: .now() + 10) }
             if answer.fails { throw CocoaError(.fileReadCorruptFile) }
             return answer.sessions
-        }, retentionSweeper: { _ in throw CocoaError(.featureUnsupported) })
+        }, retentionSweeper: { _, _ in throw CocoaError(.featureUnsupported) })
         return service
     }
 }

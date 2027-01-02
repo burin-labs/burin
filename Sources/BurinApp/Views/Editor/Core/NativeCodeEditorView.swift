@@ -61,18 +61,23 @@ struct NativeCodeEditorView: NSViewRepresentable {
     var onBreakpointToggle: ((Int) -> Void)?
     var onBreakpointCommand: ((Int) -> Void)?
     var onEditorAction: ((EditorAction) -> Void)?
+    /// Whether this is the editor its window last used, which takes its commands.
+    var isFocusedPane = true
+    var onFocus: (() -> Void)?
     var gutterData: GutterData
     /// Set for the pane that files open in.
     var selection: SelectedFile?
-    /// The document's highlighter, shared with its minimap so one parse tree
-    /// serves both.
-    var highlighter = MultiLanguageHighlighter()
+    /// The document's syntax colors, shared with its other panes and its minimap.
+    var syntax = DocumentSyntax()
     /// Line starts of the open text. The coordinator maintains it; the views
     /// around the editor read it.
     var lineIndex = EditorLineIndex()
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(text: $text, gutterData: gutterData, highlighter: highlighter, lineIndex: lineIndex)
+        let coordinator = Coordinator(text: $text, gutterData: gutterData, syntax: syntax, lineIndex: lineIndex)
+        // By the time the view is on screen a small file is parsed.
+        syntax.prepare(text, language: language, viewer: coordinator)
+        return coordinator
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
@@ -167,6 +172,8 @@ struct NativeCodeEditorView: NSViewRepresentable {
         context.coordinator.diagnostics = diagnostics
         context.coordinator.diffHighlightLines = diffHighlightLines
         context.coordinator.editorActionHandler = onEditorAction
+        context.coordinator.isFocusedPane = isFocusedPane
+        context.coordinator.onFocus = onFocus
         context.coordinator.breakpointCommandHandler = onBreakpointCommand
         context.coordinator.enableGhostText = enableGhostText
         context.coordinator.applyGutterState(GutterStateParams(
@@ -224,6 +231,8 @@ struct NativeCodeEditorView: NSViewRepresentable {
         context.coordinator.diagnostics = diagnostics
         context.coordinator.diffHighlightLines = diffHighlightLines
         context.coordinator.editorActionHandler = onEditorAction
+        context.coordinator.isFocusedPane = isFocusedPane
+        context.coordinator.onFocus = onFocus
         context.coordinator.breakpointCommandHandler = onBreakpointCommand
         context.coordinator.enableGhostText = enableGhostText
 
@@ -235,6 +244,7 @@ struct NativeCodeEditorView: NSViewRepresentable {
         }
         textView.backgroundColor = backgroundColor
         textView.insertionPointColor = textColor
+        if didTextColorChange { textView.updateInsertionPointStateAndRestartTimer(false) }
         textView.typingAttributes = [
             .font: font,
             .foregroundColor: textColor
@@ -304,6 +314,7 @@ struct NativeCodeEditorView: NSViewRepresentable {
     /// gone by the time the text view leaves the window.
     static func dismantleNSView(_: NSScrollView, coordinator: Coordinator) {
         coordinator.closeFloatingViews()
+        coordinator.stopColoring()
         if let textView = coordinator.textView { coordinator.document?.lastSelection = textView.selectedRange() }
     }
 
@@ -354,7 +365,6 @@ final class NativeEditorTextView: NSTextView {
     /// the reader away from what is on screen.
     var isSizingToViewport = false
     private var focusTransitionVersion: UInt = 0
-    private var additionalInsertionPointRects: [NSRect] = []
     private var lastAccessibilitySelectionSummary: String?
     override var isFlipped: Bool { true }
 
@@ -363,7 +373,10 @@ final class NativeEditorTextView: NSTextView {
         preserveVisibleOriginForResponderTransition {
             didChangeResponder = super.becomeFirstResponder()
         }
-        if didChangeResponder { editorCoordinator?.postCaret(hasMoved: false) }
+        if didChangeResponder {
+            editorCoordinator?.onFocus?()
+            editorCoordinator?.postCaret(hasMoved: false)
+        }
         return didChangeResponder
     }
 
@@ -419,6 +432,23 @@ final class NativeEditorTextView: NSTextView {
             return
         }
         super.paste(sender)
+    }
+
+    /// AppKit would do these at the first caret and leave the others looking in use.
+    override func doCommand(by selector: Selector) {
+        let everywhere = [#selector(insertNewline(_:)), #selector(insertTab(_:)), #selector(deleteBackward(_:)), #selector(deleteForward(_:))]
+        if !everywhere.contains(selector) { editorCoordinator?.collapseExtraSelections(in: self) }
+        super.doCommand(by: selector)
+    }
+
+    override func insertNewline(_ sender: Any?) {
+        if editorCoordinator?.insertNewline(in: self) == true { return }
+        super.insertNewline(sender)
+    }
+
+    override func insertTab(_ sender: Any?) {
+        if editorCoordinator?.insertText("\t", replacementRange: NSRange(location: NSNotFound, length: 0), in: self) == true { return }
+        super.insertTab(sender)
     }
 
     override func deleteBackward(_ sender: Any?) {
@@ -477,8 +507,66 @@ final class NativeEditorTextView: NSTextView {
     }
 
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        // An input method composes in one place only.
+        editorCoordinator?.collapseExtraSelections(in: self)
         super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
         if !hasMarkedText() { editorCoordinator?.catchUpSoon() }
+    }
+
+    // MARK: - Several carets
+
+    /// Every selection, when one of several is empty. AppKit would forget it.
+    var selectionsWithCarets: [NSRange]?
+    /// Set while `setBurinSelectedRanges` runs. Any other new selection, such as
+    /// a click's or an arrow key's, leaves one caret.
+    private var nextSelectionsWithCarets: [NSRange]?
+    /// AppKit shows the first caret itself.
+    private(set) var extraCarets: [NSTextInsertionIndicator] = []
+
+    func select(_ ranges: [NSRange]) {
+        nextSelectionsWithCarets = ranges.count > 1 && ranges.contains { $0.length == 0 } ? ranges : nil
+        setSelectedRanges(ranges.map(NSValue.init(range:)), affinity: .downstream, stillSelecting: false)
+        nextSelectionsWithCarets = nil
+    }
+
+    override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
+        let hadCarets = selectionsWithCarets != nil
+        selectionsWithCarets = nextSelectionsWithCarets
+        super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
+        if hadCarets || selectionsWithCarets != nil { updateInsertionPointStateAndRestartTimer(true) }
+    }
+
+    /// AppKit calls this whenever its own caret moves, hides or starts to blink.
+    override func updateInsertionPointStateAndRestartTimer(_ restart: Bool) {
+        super.updateInsertionPointStateAndRestartTimer(restart)
+        guard selectionsWithCarets != nil || !extraCarets.isEmpty else { return }
+        let places = (selectionsWithCarets ?? []).filter { $0.length == 0 && $0 != selectedRange() }
+        while extraCarets.count > places.count { extraCarets.removeLast().removeFromSuperview() }
+        while extraCarets.count < places.count {
+            extraCarets.append(NSTextInsertionIndicator())
+            addSubview(extraCarets[extraCarets.count - 1])
+        }
+        let isShown = window?.isKeyWindow == true && window?.firstResponder === self
+        for (caret, place) in zip(extraCarets, places) {
+            if let rect = caretRect(at: place.location) { caret.frame = rect }
+            caret.color = insertionPointColor
+            if restart || !isShown { caret.displayMode = .hidden }
+            if isShown { caret.displayMode = .automatic }
+        }
+    }
+
+    /// Also for text that is off screen, where AppKit gives no place.
+    private func caretRect(at location: Int) -> NSRect? {
+        guard let layoutManager, let length = textStorage?.length, length > 0 else { return nil }
+        var rect = layoutManager.extraLineFragmentRect
+        if location < length || rect.height == 0 {
+            let character = min(location, length - 1)
+            let glyph = layoutManager.glyphIndexForCharacter(at: character)
+            rect = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            rect.origin.x += layoutManager.location(forGlyphAt: glyph).x
+            if location == length { rect.origin.x = layoutManager.lineFragmentUsedRect(forGlyphAt: glyph, effectiveRange: nil).maxX }
+        }
+        return NSRect(x: rect.minX + textContainerOrigin.x, y: rect.minY + textContainerOrigin.y, width: 0, height: rect.height)
     }
 
     override func scrollRangeToVisible(_ range: NSRange) {
@@ -506,41 +594,6 @@ final class NativeEditorTextView: NSTextView {
             pulse.color.withAlphaComponent(0.18).setFill()
             band.fill()
         }
-    }
-
-    override func drawInsertionPoint(in rect: NSRect, color: NSColor, turnedOn flag: Bool) {
-        super.drawInsertionPoint(in: rect, color: color, turnedOn: flag)
-        guard flag else {
-            for rect in additionalInsertionPointRects {
-                setNeedsDisplay(rect.insetBy(dx: -2, dy: -2))
-            }
-            additionalInsertionPointRects = []
-            return
-        }
-
-        let primary = selectedRange()
-        let extraCaretRanges = burinSelectedRanges
-            .filter { $0.length == 0 && $0 != primary }
-            .prefix(NativeEditorSelectionEngine.maximumSelectionCount)
-        guard !extraCaretRanges.isEmpty else { return }
-
-        color.setFill()
-        additionalInsertionPointRects = extraCaretRanges.compactMap { caretRange in
-            guard let caretRect = insertionPointRect(for: caretRange) else { return nil }
-            caretRect.fill()
-            return caretRect
-        }
-    }
-
-    private func insertionPointRect(for range: NSRange) -> NSRect? {
-        guard let window else { return nil }
-        var actualRange = NSRange(location: 0, length: 0)
-        let screenRect = firstRect(forCharacterRange: range, actualRange: &actualRange)
-        guard !screenRect.isEmpty else { return nil }
-        let windowRect = window.convertFromScreen(screenRect)
-        var localRect = convert(windowRect, from: nil)
-        localRect.size.width = max(1.5, localRect.size.width)
-        return localRect
     }
 
     /// Compute the full-row rect for a 1-based line number, in text-view
@@ -689,7 +742,10 @@ final class NativeEditorDocumentView: NSView {
     let minimumTextWidth: CGFloat = 240
     private var lastResolvedTextWidth: CGFloat = 0
     private var lastMeasuredContentHeight: CGFloat = 0
-    private var isFillingLayout = false
+    /// Until this is false again the document's height is partly a guess.
+    private(set) var isFillingLayout = false
+    /// When something other than a layout slice last kept the main thread busy.
+    private var lastOtherWork: TimeInterval = 0
     private var isPlacingText = false
     /// The line at the top of the view, kept there while layout is unfinished.
     /// Nil at the very top of the document.
@@ -776,6 +832,7 @@ final class NativeEditorDocumentView: NSView {
         textView.frame = NSRect(x: gutterWidth, y: 0, width: availableTextWidth, height: viewHeight)
 
         if isNewWidth { putHeldLineAtTop() }
+        if !textView.extraCarets.isEmpty { textView.updateInsertionPointStateAndRestartTimer(false) }
         synchronizeScrollViewChrome()
         clampScrollOffsetToDocumentBounds()
         isPlacingText = wasPlacingText
@@ -796,22 +853,43 @@ final class NativeEditorDocumentView: NSView {
         scheduleLayoutSlice()
     }
 
+    /// Slices follow each other at once only while nothing else wants the main
+    /// thread. Otherwise they stay short and leave time between them, for a
+    /// frame that is due, wherever in the app it is.
     private func scheduleLayoutSlice() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.004) { [weak self] in
-            self?.layOutSlice()
+        let sliceEnd = ProcessInfo.processInfo.systemUptime
+        // Anything else that was waiting, such as drawing, runs before this.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            if now - sliceEnd > 0.001 { self.lastOtherWork = now }
+            // No timer otherwise: macOS can hold one back for a tenth of a second
+            // or more in an app that is not in front.
+            guard self.isMainThreadShared else { return self.layOutSlice() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.004) { [weak self] in self?.layOutSlice() }
         }
     }
 
+    private var isMainThreadShared: Bool {
+        hasRecentInput || ProcessInfo.processInfo.systemUptime - lastOtherWork < 0.3
+    }
+
+    /// Whether someone typed, scrolled or moved the mouse here a moment ago.
+    private var hasRecentInput: Bool {
+        guard let event = NSApp.currentEvent else { return false }
+        return ProcessInfo.processInfo.systemUptime - event.timestamp < 0.3
+    }
+
     private func layOutSlice() {
+        let signpostState = EditorPerfSignposts.begin("LayOutSlice")
+        defer { EditorPerfSignposts.end("LayOutSlice", signpostState) }
         guard hasTextWithoutLayout else {
-            // Something else finished the layout; the reader may have moved on.
             isFillingLayout = false
-            heldLine = nil
-            return applyContentHeight(measuredTextContentHeight())
+            return useFinishedLayout()
         }
         var isAdvancing = false
         placeText {
-            isAdvancing = layOutText(within: 0.003)
+            isAdvancing = layOutText(within: isMainThreadShared ? 0.003 : 0.006)
             putHeldLineAtTop()
         }
         if isAdvancing, hasTextWithoutLayout {
@@ -820,6 +898,22 @@ final class NativeEditorDocumentView: NSView {
             isFillingLayout = false
             applyContentHeight(measuredTextContentHeight())
             heldLine = nil
+        }
+    }
+
+    /// TextKit, or a scroll, can lay out the last of the text before a slice
+    /// does. The reader may have moved on, so the held line is not put back, but
+    /// the end of the file stays on screen when its height turns out larger.
+    private func useFinishedLayout() {
+        heldLine = nil
+        guard let clipView = scrollView?.contentView else { return }
+        let isAtEnd = clipView.bounds.minY > 0 && clipView.bounds.maxY >= frame.height - 1
+        placeText {
+            applyContentHeight(measuredTextContentHeight())
+            if isAtEnd {
+                clipView.scroll(to: NSPoint(x: clipView.bounds.origin.x, y: max(0, frame.height - clipView.bounds.height)))
+                synchronizeScrollViewChrome()
+            }
         }
     }
 
@@ -912,7 +1006,25 @@ final class NativeEditorDocumentView: NSView {
         isPlacingText = true
         scroll()
         isPlacingText = wasPlacingText
-        if hasTextWithoutLayout { heldLine = topVisibleLine() }
+        if hasTextWithoutLayout {
+            closeGapBelowText()
+            heldLine = topVisibleLine()
+        }
+    }
+
+    /// Laying out the screen can show that the text ends higher than TextKit
+    /// guessed when it scrolled there.
+    private func closeGapBelowText() {
+        guard let clipView = scrollView?.contentView else { return }
+        placeText {
+            for _ in 0..<Self.maxCorrections {
+                layOutVisibleText()
+                let textEnd = ceil(textBottom() + textView.textContainerInset.height + 8)
+                let lowest = max(0, textEnd - clipView.bounds.height)
+                guard clipView.bounds.origin.y > lowest else { return }
+                clipView.scroll(to: NSPoint(x: clipView.bounds.origin.x, y: lowest))
+            }
+        }
     }
 
     /// Puts the held line back after something else moved the view. Returns
@@ -940,6 +1052,7 @@ final class NativeEditorDocumentView: NSView {
     /// text has no layout yet. The document already has its full height, but
     /// TextKit still guesses that the text ends well above that.
     func showTextAtScrollPosition() {
+        if isFillingLayout, !hasTextWithoutLayout, !isPlacingText { return useFinishedLayout() }
         guard !isPlacingText, !textView.isRestoringResponderState, hasTextWithoutLayout,
               let scrollView, let coordinator = textView.editorCoordinator
         else { return }
@@ -1198,18 +1311,31 @@ final class NativeEditorDocumentView: NSView {
     }
 
     private func measuredTextContentHeight() -> CGFloat {
-        guard let layoutManager = textView.layoutManager,
-              let textContainer = textView.textContainer
-        else {
-            return 400
-        }
+        guard let layoutManager = textView.layoutManager else { return 400 }
 
-        let nsText = textView.string as NSString
-        guard nsText.length > 0 else {
+        guard textLength > 0 else {
             let lineHeight = textView.font?.ascender.magnitude ?? 14
             return ceil(lineHeight + (textView.textContainerInset.height * 2) + 8)
         }
 
+        var contentBottom = textBottom()
+        if hasTextWithoutLayout, let coordinator = textView.editorCoordinator {
+            // TextKit's guess can be a third of the real height, which would
+            // stop scrolling there. No line outside a fold is shorter than this.
+            let rows = coordinator.foldedLineRanges.row(ofLine: coordinator.currentLineStarts.count)
+            contentBottom = max(contentBottom, CGFloat(rows) * defaultLineHeight(in: layoutManager))
+        }
+        return ceil(contentBottom + textView.textContainerInset.height + 8)
+    }
+
+    /// Where the last line ends. Without layout above it, that is a guess.
+    private func textBottom() -> CGFloat {
+        guard let layoutManager = textView.layoutManager,
+              let textContainer = textView.textContainer,
+              textLength > 0
+        else { return 0 }
+
+        let nsText = textView.string as NSString
         let tailRange = nsText.lineRange(for: NSRange(location: max(0, nsText.length - 1), length: 0))
         layoutManager.ensureLayout(forCharacterRange: tailRange)
 
@@ -1228,12 +1354,6 @@ final class NativeEditorDocumentView: NSView {
             )
             contentBottom = max(contentBottom, extraLineBottom)
         }
-        if hasTextWithoutLayout, let coordinator = textView.editorCoordinator {
-            // TextKit's guess can be a third of the real height, which would
-            // stop scrolling there. No line outside a fold is shorter than this.
-            let rows = coordinator.foldedLineRanges.row(ofLine: coordinator.currentLineStarts.count)
-            contentBottom = max(contentBottom, CGFloat(rows) * lineHeight)
-        }
-        return ceil(contentBottom + textView.textContainerInset.height + 8)
+        return contentBottom
     }
 }

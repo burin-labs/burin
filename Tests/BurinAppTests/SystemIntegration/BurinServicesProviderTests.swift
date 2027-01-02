@@ -4,19 +4,19 @@ import XCTest
 
 @MainActor
 final class BurinServicesProviderTests: XCTestCase {
-    private var previousProjectRoot: String?
+    private var previousProvider: (@MainActor () -> String?)?
 
     override func setUp() async throws {
         try await super.setUp()
-        previousProjectRoot = AssistiveCommandRouterProjectRoot.shared.path
-        AssistiveCommandRouterProjectRoot.shared.set(nil)
+        previousProvider = AssistiveCommandRouter.projectRootProvider
+        AssistiveCommandRouter.projectRootProvider = { nil }
         SystemIntegrationActionHandler.shared.unregister()
         _ = SystemIntegrationActionQueue.shared.drain()
     }
 
     override func tearDown() async throws {
-        AssistiveCommandRouterProjectRoot.shared.set(previousProjectRoot)
-        previousProjectRoot = nil
+        if let previousProvider { AssistiveCommandRouter.projectRootProvider = previousProvider }
+        previousProvider = nil
         SystemIntegrationActionHandler.shared.unregister()
         _ = SystemIntegrationActionQueue.shared.drain()
         try await super.tearDown()
@@ -73,6 +73,31 @@ final class BurinServicesProviderTests: XCTestCase {
         }
 
         XCTAssertEqual(handled, [.runAgentTask(prompt: "Explain this code", projectPath: nil)])
+    }
+
+    /// Another app is in front when its Services menu is used.
+    func testATaskFromAnotherAppGoesToTheProjectThatWasInFront() throws {
+        AssistiveCommandRouter.projectRootProvider = try XCTUnwrap(previousProvider)
+        var windows: [MountedEditorWindow] = []
+        defer { for window in windows.reversed() { window.close() } }
+        // One after the other: a window opens the project of the one made last.
+        for _ in 1...2 {
+            let window = try MountedEditorWindow()
+            windows.append(window)
+            XCTAssertTrue(window.wait(60) { window.services.conversation.projectRoot == window.directory.path }, "the project never opened")
+        }
+        windows[0].bringToFront()
+        NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApplication.shared)
+
+        var handled: [SystemIntegrationAction] = []
+        SystemIntegrationActionHandler.shared.register { handled.append($0) }
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name(UUID().uuidString))
+        pasteboard.clearContents()
+        pasteboard.setString("Explain this code", forType: .string)
+        var error: NSString?
+        BurinServicesProvider().runBurinTaskOnSelection(pasteboard, userData: nil, error: &error)
+        XCTAssertTrue(windows[0].wait(10) { !handled.isEmpty }, "the task never arrived")
+        XCTAssertEqual(handled, [.runAgentTask(prompt: "Explain this code", projectPath: windows[0].directory.path)])
     }
 
     private func performServiceCall(

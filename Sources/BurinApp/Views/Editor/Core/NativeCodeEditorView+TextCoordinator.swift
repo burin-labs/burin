@@ -146,8 +146,12 @@ extension NativeCodeEditorView {
         var foldedLines: Set<Int> = []
         var lastAppliedFoldedLines: Set<Int> = []
         var editorActionHandler: ((EditorAction) -> Void)?
+        var isFocusedPane = true
+        var onFocus: (() -> Void)?
         var breakpointCommandHandler: ((Int) -> Void)?
-        let highlighter: MultiLanguageHighlighter
+        let syntax: DocumentSyntax
+        /// Nil once the editor is gone.
+        private(set) var syntaxUpdates: AnyCancellable?
         var isHighlighting = false
         var highlightScheduleToken = UUID()
         var isViewportHighlightScheduled = false
@@ -213,13 +217,25 @@ extension NativeCodeEditorView {
         init(
             text: Binding<String>,
             gutterData: GutterData,
-            highlighter: MultiLanguageHighlighter = MultiLanguageHighlighter(),
+            syntax: DocumentSyntax = DocumentSyntax(),
             lineIndex: EditorLineIndex = EditorLineIndex()
         ) {
             self._text = text
             self.gutterData = gutterData
-            self.highlighter = highlighter
+            self.syntax = syntax
             self.lineIndex = lineIndex
+            super.init()
+            syntaxUpdates = syntax.didCatchUp.sink { [weak self] in
+                self?.invalidateHighlighting()
+                self?.applyHighlighting()
+            }
+        }
+
+        /// Something may still hold this after its view is gone. It must not ask
+        /// for colors then, or the syntax tree would stay for nobody.
+        func stopColoring() {
+            syntaxUpdates = nil
+            syntax.removeViewer(self)
         }
 
         var effectiveIndent: String {
