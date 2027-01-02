@@ -65,7 +65,7 @@ final class InlineEditService: ObservableObject {
 
     private var closings: AnyCancellable?
 
-    init(documents: OpenDocuments, split: EditorSplitState, write: @escaping Writer = InlineEditService.askModel) {
+    init(documents: OpenDocuments, split: EditorSplitState, write: @escaping Writer) {
         self.write = write
         // On the next turn: a renamed document is closed and opened again.
         closings = documents.changes.merge(with: split.$root.map { _ in })
@@ -141,19 +141,20 @@ final class InlineEditService: ObservableObject {
         edits[Place(pane: pane, document: ObjectIdentifier(document))] = nil
     }
 
-    private static func askModel(_ request: Request, filePath: String) async throws -> String {
-        let file = URL(fileURLWithPath: filePath)
-        let runner = LightweightPipelineRunner(
-            projectRoot: file.deletingLastPathComponent().path,
-            extraEnvironment: await HarnLLMEnvironment.build()
-        )
-        let answer = try await runner.run(
-            pipeline: "oneshot/inline-edit",
-            input: .dict([
-                "fileName": .string(file.lastPathComponent),
+    static func askModel(_ request: Request, filePath: String, openProject: String?) async throws -> String {
+        // The project's path rules count from its own folder.
+        let (folder, path) = openProject.flatMap { root in FileTreePath.spelled(filePath, from: root).map { (root, $0) } }
+            ?? ((filePath as NSString).deletingLastPathComponent, filePath)
+        let answer = try await LightweightPipelineRunner.ask(
+            "oneshot/inline-edit",
+            about: [
+                "fileName": .string((filePath as NSString).lastPathComponent),
+                "filePath": .string(path),
                 "instruction": .string(request.instruction),
                 "selectedCode": .string(request.code)
-            ])
+            ],
+            in: folder,
+            project: WorkspaceTrustStore.shared.trustedProject(containing: folder)
         )
         return answer ?? ""
     }

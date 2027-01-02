@@ -1,0 +1,228 @@
+import {
+  llm_calls,
+  llm_text,
+  with_capability_fixtures,
+  with_llm_script,
+  with_temp_dir,
+} from "std/testing"
+import { host_project_root_reset_cache } from "../../pipelines/lib/host/workspace"
+import { code_review } from "../../pipelines/oneshot/code-review"
+import { inline_edit } from "../../pipelines/oneshot/inline-edit"
+import { pair_review } from "../../pipelines/oneshot/pair-review"
+import { sh } from "./repository_commit_checks_test_helpers"
+
+fn changed(path: string, line: string) -> string {
+  return "diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-old\n+${line}\n"
+}
+
+/** A file that got another name, and a changed line. */
+fn renamed(old: string, new: string, line: string) -> string {
+  return "diff --git a/${old} b/${new}\nsimilarity index 50%\nrename from ${old}\nrename to ${new}\n--- a/${old}\n+++ b/${new}\n@@ -1 +1 @@\n-${line}\n+${line}\n"
+}
+
+/** What one run sent to the model, what it gave the host, and why it stopped. */
+fn attempt(harness: Harness, root: string, input: dict, run: any, answer: string) -> dict {
+  host_project_root_reset_cache()
+  const done = with_capability_fixtures(
+    harness.testing,
+    [
+      {
+        capability: "runtime",
+        method: "pipeline_input",
+        repeat: true,
+        result: input + {model: "mock-model"},
+      },
+      {
+        capability: "runtime",
+        method: "set_result",
+        unregistered_ok: true,
+        repeat: true,
+        result: true,
+      },
+      {capability: "project", method: "skills", unregistered_ok: true, repeat: true, result: []},
+      {capability: "workspace", method: "project_root", repeat: true, result: root},
+    ],
+    { _ ->
+      with_llm_script(
+        harness.llm,
+        [llm_text(answer)],
+        { _ ->
+          const end = try {
+            run(harness)
+          }
+          const results = harness.testing.calls().filter(
+            { call -> call?.operation == "set_result" },
+          )
+            .map({ call -> call?.params?.text })
+            .to_list()
+          return {
+            calls: llm_calls(harness.llm),
+            results: results,
+            error: is_err(end) ? to_string(unwrap_err(end)) : "",
+          }
+        },
+      )
+    },
+  )
+  host_project_root_reset_cache()
+  return done
+}
+
+/** What `run` asks the model for `input`. The host must get `answer` as the model gave it. */
+fn question(harness: Harness, root: string, input: dict, run: any, answer: string) -> dict {
+  const done = attempt(harness, root, {filePath: path_join(root, "open.txt")} + input, run, answer)
+  assert_eq(done.error, "", "it runs to its end")
+  assert_eq(done.results, [answer], "the host gets what the model said")
+  assert_eq(len(done.calls), 1, "one question")
+  return done.calls[0]
+}
+
+pipeline test_every_one_shot_question_carries_what_it_is_about(harness: Harness) {
+  const diff = changed("marker-open.txt", "marker-diff") + changed(".env", "marker-secret")
+    + renamed(".env.local", "marker-new.txt", "marker-secret")
+    + renamed("marker-old.txt", ".env.test", "marker-secret")
+    + renamed("one.txt", "two.txt", "marker-moved")
+  const cases = [
+    {
+      name: "inline edit",
+      run: inline_edit,
+      input: {
+        fileName: "marker-file.c",
+        instruction: "marker-request",
+        selectedCode: "marker-code",
+      },
+      markers: ["marker-file.c", "marker-request", "marker-code"],
+    },
+    {
+      name: "code review",
+      run: code_review,
+      input: {
+        diff: diff,
+        note: "marker-note",
+        branch: "marker-branch",
+        baseBranch: "marker-base",
+        commitsAhead: "2",
+      },
+      markers: [
+        "marker-branch",
+        "marker-base",
+        "marker-open.txt",
+        "marker-diff",
+        "marker-new.txt",
+        "marker-old.txt",
+        "marker-moved",
+        "marker-note",
+      ],
+    },
+    {
+      name: "pair review",
+      run: pair_review,
+      input: {diff: diff, note: "marker-note"},
+      markers: [
+        "marker-open.txt",
+        "marker-diff",
+        "marker-new.txt",
+        "marker-old.txt",
+        "marker-moved",
+        "marker-note",
+      ],
+    },
+  ]
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      let wrong: list<string> = []
+      for item in cases {
+        const sent = json_stringify(question(harness, root, item.input, item.run, "answer"))
+        for marker in item.markers {
+          if !sent.contains(marker) {
+            wrong = wrong + ["${item.name} misses ${marker}"]
+          }
+        }
+        if sent.contains("marker-secret") {
+          wrong = wrong + ["${item.name} sends a protected file"]
+        }
+        // No answer stays no answer. The host says so, and a review is never made up.
+        question(harness, root, item.input, item.run, "")
+      }
+      assert_eq(wrong, [], "each question carries its content and nothing protected")
+    },
+  )
+}
+
+pipeline test_an_inline_edit_sends_nothing_from_a_protected_file(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      for name in [".env", "open.txt"] {
+        harness.fs.write_text(path_join(root, name), "marker-code\n")
+      }
+      harness.fs.mkdir(path_join(root, "team"))
+      harness.fs.write_text(path_join(root, "team/plan.txt"), "marker-code\n")
+      sh(harness, root, "ln -s .env link.txt && ln -s open.txt open-link.txt")
+      const policy = {rules: [{id: "team", action: "deny", match: {path: "team/**"}}]}
+      for item in [
+        {file: ".env", says: "A path rule protects `.env`"},
+        {file: "link.txt", says: "A path rule protects `link.txt`"},
+        {file: "team/plan.txt", says: "A path rule protects `plan.txt`"},
+        {file: "", says: "couldn't be checked"},
+        {file: "open.txt", says: ""},
+        {file: "open-link.txt", says: ""},
+      ] {
+        const done = attempt(
+          harness,
+          root,
+          {
+            approval_policy: policy,
+            fileName: basename(item.file),
+            filePath: item.file == "" ? "" : path_join(root, item.file),
+            instruction: "change it",
+            selectedCode: "marker-code",
+          },
+          inline_edit,
+          "answer",
+        )
+        const open = item.says == ""
+        assert_eq(len(done.calls), open ? 1 : 0, "${item.file}: questions to the model")
+        assert_eq(done.results, open ? ["answer"] : [], "${item.file}: what the host gets")
+        assert(
+          open ? done.error == "" : done.error.contains(item.says),
+          "${item.file}: ${done.error}",
+        )
+      }
+    },
+  )
+}
+
+pipeline test_each_question_goes_out_with_the_whole_choice_of_model(harness: Harness) {
+  const choice = {
+    selected_model: "groq/openai/gpt-oss-120b",
+    selected_provider: "groq",
+    selected_reasoning_policy: "auto",
+    selected_tool_format: "native",
+    selected_top_p: 0.8,
+  }
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      // Someone waits at the cursor for an inline edit, so on automatic it thinks less.
+      for item in [
+        {run: inline_edit, automatic: "low"},
+        {run: code_review, automatic: "medium"},
+        {run: pair_review, automatic: "medium"},
+      ] {
+        const automatic = question(harness, root, choice, item.run, "answer")
+        assert_eq(automatic?.thinking?.level, item.automatic, "effort on automatic")
+        assert_eq(automatic?.top_p, 0.8, "top_p")
+        const chosen = question(
+          harness,
+          root,
+          choice + {selected_reasoning_effort: "high"},
+          item.run,
+          "answer",
+        )
+        assert_eq(chosen?.thinking?.level, "high", "an effort chosen by hand")
+      }
+    },
+  )
+}

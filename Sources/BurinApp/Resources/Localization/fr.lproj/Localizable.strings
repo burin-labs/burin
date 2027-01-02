@@ -4,6 +4,10 @@
 "Burin stopped this reply because the folder is no longer trusted." = "Burin a arrêté cette réponse, car le dossier n’est plus approuvé.";
 "The model returned no code for %@. Nothing was changed." = "Le modèle n’a renvoyé aucun code pour %@. Rien n’a été modifié.";
 "Burin could not edit %@. Nothing was changed." = "Burin n’a pas pu modifier %@. Rien n’a été modifié.";
+"The model gave no answer. Nothing was reviewed." = "Le modèle n’a donné aucune réponse. Rien n’a été relu.";
+"Burin could not review these changes." = "Burin n’a pas pu relire ces modifications.";
+"Burin reviews up to %lld characters at a time. Not reviewed, or only in part: %@" = "Burin relit jusqu’à %1$lld caractères à la fois. Non relu, ou seulement en partie : %2$@";
+"Burin stopped this review because the folder is no longer trusted." = "Burin a arrêté cette relecture, car le dossier n’est plus approuvé.";
 "Burin stopped this edit because the folder is no longer trusted." = "Burin a arrêté cette modification, car le dossier n’est plus approuvé.";
 "The code in %@ changed while Burin was working. Nothing was replaced." = "Le code de %@ a changé pendant que Burin travaillait. Rien n’a été remplacé.";
 "A server it started in the background may still be running." = "Un serveur lancé en arrière-plan est peut-être encore en cours d’exécution.";

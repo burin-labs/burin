@@ -9,7 +9,7 @@ import Foundation
 import BurinCore
 
 extension ConversationManager {
-    func applyModelSelectionMetadata(to payload: inout [String: HarnValue]) {
+    static func applyModelSelectionMetadata(to payload: inout [String: HarnValue]) {
         guard let selected = payload["selected_model"]?.asString.trimmedNonEmpty else { return }
         let registry = ProviderRegistry.shared
         let resolved = registry.resolve(modelID: selected)
@@ -71,7 +71,7 @@ extension ConversationManager {
         return model.effectiveContextWindow
     }
 
-    private func effectiveModelContextWindow(
+    private static func effectiveModelContextWindow(
         catalogEntry: ProviderRegistry.ModelEntry?,
         uiModel: LLMModel?,
         providerName: String?

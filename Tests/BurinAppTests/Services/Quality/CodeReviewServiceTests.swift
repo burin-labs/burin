@@ -273,13 +273,6 @@ final class CodeReviewServiceTests: XCTestCase {
         XCTAssertTrue(result.suggestions.isEmpty)
     }
 
-    func testParseEmptyResponseFallsBack() {
-        let service = CodeReviewService()
-        let result = service.parseReviewResponse("", branch: "feat", baseBranch: "main")
-        XCTAssertEqual(result.summary, "Review completed but no structured output was returned.")
-        XCTAssertTrue(result.suggestions.isEmpty)
-    }
-
     func testParseMalformedJSONFallsBack() {
         let service = CodeReviewService()
         let broken = "{\"summary\": \"incomplete"
@@ -322,62 +315,51 @@ final class CodeReviewServiceTests: XCTestCase {
         XCTAssertLessThanOrEqual(result.timestamp, after)
     }
 
-    // MARK: - truncateDiffAtFileBoundary
+    // MARK: - What one review takes
 
-    func testTruncateShortDiffUnchanged() {
-        let diff = "diff --git a/file.swift b/file.swift\n+added line\n"
-        let result = truncateDiffAtFileBoundary(diff, maxLength: 1000)
-        XCTAssertEqual(result, diff)
+    private func file(_ name: String, _ content: String = "+line\n") -> String {
+        "diff --git a/\(name) b/\(name)\n--- a/\(name)\n+++ b/\(name)\n\(content)"
     }
 
-    func testTruncateAtFileBoundary() {
-        let file1 = "diff --git a/a.swift b/a.swift\n--- a/a.swift\n+++ b/a.swift\n+line1\n+line2\n"
-        let file2 = "diff --git a/b.swift b/b.swift\n--- a/b.swift\n+++ b/b.swift\n+line3\n"
-        let diff = file1 + file2
-
-        // Set max length to include file1 fully but cut into file2
-        let maxLength = file1.count + 10
-        let result = truncateDiffAtFileBoundary(diff, maxLength: maxLength)
-
-        // Should truncate at the file2 boundary, keeping only file1
-        XCTAssertEqual(result, file1)
-        XCTAssertFalse(result.contains("b.swift"))
+    func testADiffUpToTheLimitGoesWholeAndWithoutANote() {
+        let diff = file("a.swift") + file("b.swift")
+        for limit in [diff.count, diff.count + 1] {
+            let review = DiffReview(diff, limit: limit)
+            XCTAssertEqual(review.diff, diff)
+            XCTAssertEqual(review.note, "")
+        }
+        XCTAssertEqual(DiffReview("").diff, "")
+        XCTAssertEqual(DiffReview("").note, "")
     }
 
-    func testTruncateWithSingleFileInRange() {
-        // A diff with only one file and very long content
-        let diff = "diff --git a/huge.swift b/huge.swift\n" + String(repeating: "+added line\n", count: 100)
-
-        let result = truncateDiffAtFileBoundary(diff, maxLength: 50)
-        // Only one "diff --git" at position 0, so falls back to prefix truncation
-        XCTAssertEqual(result.count, 50)
-        XCTAssertTrue(result.hasPrefix("diff --git"))
+    func testALargeFileIsLeftOutWholeAndNamedAndTheFilesAfterItStillGo() {
+        let small = file("a b.swift"), last = file("c.swift")
+        let diff = small + file("big.swift", String(repeating: "+added\n", count: 100)) + last
+        let review = DiffReview(diff, limit: small.count + last.count)
+        XCTAssertEqual(review.diff, small + last)
+        XCTAssertTrue(review.note.hasSuffix(": big.swift"), review.note)
     }
 
-    func testTruncateExactBoundary() {
-        let diff = "diff --git a/a.swift b/a.swift\n+line\n"
-        // maxLength exactly matches diff length
-        let result = truncateDiffAtFileBoundary(diff, maxLength: diff.count)
-        XCTAssertEqual(result, diff)
+    func testASingleFileThatIsTooLargeIsCutAfterAWholeLineAndNamed() {
+        let review = DiffReview(file("huge.swift", String(repeating: "+added line\n", count: 100)), limit: 100)
+        XCTAssertLessThanOrEqual(review.diff.count, 100)
+        XCTAssertTrue(review.diff.hasPrefix("diff --git a/huge.swift"))
+        XCTAssertTrue(review.diff.hasSuffix("+added line\n"), review.diff)
+        XCTAssertTrue(review.note.hasSuffix(": huge.swift"), review.note)
     }
 
-    func testTruncateEmptyDiff() {
-        let result = truncateDiffAtFileBoundary("", maxLength: 100)
-        XCTAssertEqual(result, "")
+    func testWindowsLineEndsAndADiffInsideAFileDoNotMoveTheBoundaries() {
+        let windows = file("a.swift", "+one\r\n+two\r\n"), quoted = file("b.md", "+diff --git a/x b/x\n")
+        let review = DiffReview(windows + quoted + file("c.swift"), limit: windows.unicodeScalars.count + quoted.count)
+        XCTAssertEqual(review.diff, windows + quoted)
+        XCTAssertTrue(review.note.hasSuffix(": c.swift"), review.note)
     }
 
-    func testTruncateMultipleFiles() {
-        let file1 = "diff --git a/a.swift b/a.swift\n+a\n"
-        let file2 = "diff --git a/b.swift b/b.swift\n+b\n"
-        let file3 = "diff --git a/c.swift b/c.swift\n+c with lots of extra content to push past the limit\n"
-        let diff = file1 + file2 + file3
-
-        // Max length that includes file1+file2 fully but cuts into file3
-        let maxLength = file1.count + file2.count + 10
-        let result = truncateDiffAtFileBoundary(diff, maxLength: maxLength)
-
-        XCTAssertTrue(result.contains("a.swift"))
-        XCTAssertTrue(result.contains("b.swift"))
-        XCTAssertFalse(result.contains("c.swift"))
+    func testManyLeftOutFilesAreCounted() {
+        let small = file("a.swift")
+        let others = (1...12).map { file("large\($0).swift", String(repeating: "+x\n", count: 50)) }.joined()
+        let review = DiffReview(small + others, limit: small.count)
+        XCTAssertEqual(review.diff, small)
+        XCTAssertTrue(review.note.hasSuffix("large10.swift, … (+2)"), review.note)
     }
 }
