@@ -57,6 +57,38 @@ final class SplitEditorFileTests: XCTestCase {
         XCTAssertEqual(Set(window.services.documents.all.keys), [window.path("b.txt"), window.path("c.txt")])
     }
 
+    func testClosingTheHalfInUseGoesOnWithTheOtherOne() throws {
+        try closeHalf(1, leaving: "a.txt", closing: "b.txt")
+    }
+
+    func testClosingTheOtherHalfChangesNothingInTheOneInUse() throws {
+        try closeHalf(0, leaving: "b.txt", closing: "a.txt")
+    }
+
+    /// With the button above that half, the left one being 0. The right one is in use.
+    private func closeHalf(_ index: Int, leaving left: String, closing closed: String) throws {
+        AccessibilityProbe.enable()
+        try openBoth()
+        let text = window.textViews[1 - index].string
+        let buttons = AccessibilityProbe.elements(L10n.SplitEditor.closePane, in: window.hosting)
+            .sorted { $0.accessibilityFrame().minX < $1.accessibilityFrame().minX }
+        XCTAssertEqual(buttons.count, 2)
+        XCTAssertTrue(buttons[index].accessibilityPerformPress())
+        XCTAssertTrue(window.wait { window.textViews.map(\.string) == [text] }, "\(window.textViews.map(\.string))")
+
+        XCTAssertEqual(window.services.selection.path, window.path(left), "the tab shown as selected")
+        XCTAssertEqual(window.services.conversation.activeFilePath, window.path(left))
+        let editor = try focus(window.textView)
+        XCTAssertEqual(editor.window?.title.contains(left), true, editor.window?.title ?? "no window")
+
+        editor.insertText("typed ", replacementRange: NSRange(location: 0, length: 0))
+        XCTAssertTrue(window.wait { window.services.documents[window.path(left)]?.content == "typed " + text })
+        MenuCommand.perform(.saveFile, keyWindow: editor.window)
+        window.settle(1)
+        XCTAssertEqual(try String(contentsOfFile: window.path(left), encoding: .utf8), "typed " + text)
+        XCTAssertEqual(try String(contentsOfFile: window.path(closed), encoding: .utf8), "\(closed.prefix(1))\n")
+    }
+
     func testMovingBetweenTheHalvesIsNoStepInTheHistory() throws {
         try openBoth()
         for _ in 0..<2 {
