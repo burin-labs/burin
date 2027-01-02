@@ -93,7 +93,7 @@ final class EditorWindowTitleTests: XCTestCase {
         open("one.txt")
         let title = "\(project.lastPathComponent) \u{2014} one.txt"
         expectTitle(title, in: window, "opening a file")
-        let split = opened[0].splitState
+        let split = opened[0].selection.splitState
         for step in ["splitting", "closing a half"] {
             if split.isSplit { split.closePane(split.focusedPane) } else { split.split(direction: .horizontal) }
             expectTitle(title, in: window, step)
