@@ -105,6 +105,8 @@ extension HarnVMBridge {
             // The response boundary requires Harn's matching insertion receipt
             // before it can resume this request successfully.
             return .inserted(messageId: messageId)
+        } catch HarnVMError.cancelled {
+            return .unavailable
         } catch HarnVMError.rpcError(let code, _, let data) where code == Self.requestCancelledCode {
             return .withdrawn(reason: data?.objectValue?["reason"]?.stringValue)
         }

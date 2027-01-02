@@ -28,9 +28,7 @@ final class ComposerState: ObservableObject {
 
     /// The draft as typed, without the contents of the files it mentions.
     var typedMessage: TypedMessage {
-        TypedMessage(
-            text: draft.text.trimmingCharacters(in: .whitespacesAndNewlines), mentions: mentions.attachedMentions
-        )
+        TypedMessage(text: draft.text, mentions: mentions.attachedMentions)
     }
 
     /// Takes back messages the agent never read, in front of the draft.
@@ -40,9 +38,9 @@ final class ComposerState: ObservableObject {
         conversation.returnedMessages = []
         let draftText = draft.text.isEmpty ? [] : [draft.text]
         draft.text = (messages.map(\.text) + draftText).joined(separator: "\n")
-        for mention in messages.flatMap(\.mentions) where !mentions.attachedMentions.contains(mention) {
-            mentions.attachedMentions.append(mention)
-        }
+        var seen = Set<String>()
+        let attachments = messages.flatMap(\.mentions) + mentions.attachedMentions
+        mentions.attachedMentions = attachments.filter { seen.insert($0.id).inserted }
     }
 }
 
