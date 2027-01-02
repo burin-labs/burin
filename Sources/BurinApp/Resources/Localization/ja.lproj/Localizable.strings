@@ -1548,7 +1548,7 @@
 "Instructions" = "指示";
 "Intent" = "意図";
 "Interaction" = "対話";
-"Interval" = "間隔";
+"Longest wait" = "最長待ち時間";
 "Invalid" = "無効";
 "Invalid GitHub API URL" = "無効なGitHub API URL";
 "Invalid HITL MCP response payload." = "無効なHITL MCPレスポンスペイロードです。";
@@ -2032,7 +2032,7 @@
 "Ollama performance" = "Ollama のパフォーマンス";
 "Omitted" = "省略";
 "On" = "オン";
-"On a timer" = "タイマーで";
+"While typing" = "入力中";
 "On another computer" = "別のコンピュータ上";
 "On this Mac" = "このMac上";
 "On this Mac only" = "この Mac のみ";

@@ -1548,7 +1548,7 @@
 "Instructions" = "说明";
 "Intent" = "意图";
 "Interaction" = "交互";
-"Interval" = "间隔";
+"Longest wait" = "最长等待时间";
 "Invalid" = "无效";
 "Invalid GitHub API URL" = "无效的 GitHub API URL";
 "Invalid HITL MCP response payload." = "无效的 HITL MCP 响应载荷。";
@@ -2032,7 +2032,7 @@
 "Ollama performance" = "Ollama 性能";
 "Omitted" = "已省略";
 "On" = "开";
-"On a timer" = "按定时器";
+"While typing" = "输入时";
 "On another computer" = "在另一台电脑上";
 "On this Mac" = "在此 Mac 上";
 "On this Mac only" = "仅在此 Mac 上";

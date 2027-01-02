@@ -2,8 +2,8 @@
 //  AutoSaveService.swift
 //  burin
 //
-//  Decides when CrashCopies copies unsaved text: on a timer, when Burin stops
-//  being the active app, or both. It never writes to the file itself.
+//  Decides when CrashCopies copies unsaved text: shortly after a change, when
+//  Burin stops being the active app, or both. It never writes to the file itself.
 //
 
 import Foundation
@@ -50,7 +50,7 @@ final class AutoSaveService: ObservableObject {
 
         var label: String {
             switch self {
-            case .interval: return String(localized: "On a timer")
+            case .interval: return String(localized: "While typing")
             case .focusLoss: return String(localized: "When leaving Burin")
             case .both: return String(localized: "Both")
             }
@@ -70,33 +70,29 @@ final class AutoSaveService: ObservableObject {
     @Published var isEnabled: Bool {
         didSet {
             UserDefaults.standard.set(isEnabled, forKey: Keys.isEnabled)
-            if isEnabled && isRunning {
-                startTimer()
-            } else if !isEnabled {
-                stopTimer()
-            }
-            UnsavedChangesManager.shared.updateCrashCopies()
+            copyNow()
         }
     }
 
+    /// The longest a change waits while the person keeps typing.
     @Published var interval: Interval {
         didSet {
             UserDefaults.standard.set(interval.rawValue, forKey: Keys.interval)
-            guard isRunning else { return }
-            restartTimerIfNeeded()
         }
     }
 
     @Published var saveMode: SaveMode {
         didSet {
             UserDefaults.standard.set(saveMode.rawValue, forKey: Keys.saveMode)
-            guard isRunning else { return }
-            restartTimerIfNeeded()
+            stopWaiting()
+            documentsChanged()
         }
     }
 
+    /// Runs only from a change until its copy is made.
     private var timer: Timer?
-    private var isRunning = false
+    private var firstChange = Date.distantPast
+    private var waits: (pause: TimeInterval, longest: TimeInterval?)?
 
     // MARK: - Init (load from UserDefaults)
 
@@ -105,9 +101,9 @@ final class AutoSaveService: ObservableObject {
 
         self.isEnabled = SettingsRegistry.bool(for: SettingsRegistry.recoveryCopies)
 
-        // interval: default .thirtySeconds
+        // interval: default .tenSeconds
         let storedInterval = defaults.double(forKey: Keys.interval)
-        self.interval = Interval(rawValue: storedInterval) ?? .thirtySeconds
+        self.interval = Interval(rawValue: storedInterval) ?? .tenSeconds
 
         // saveMode: default .both
         let storedMode = defaults.string(forKey: Keys.saveMode) ?? ""
@@ -116,52 +112,46 @@ final class AutoSaveService: ObservableObject {
 
     // MARK: - Lifecycle
 
-    /// Start the auto-save timer. Call when a project is opened.
-    func start() {
-        isRunning = true
-        guard isEnabled else { return }
-        startTimerIfIntervalBased()
+    /// Copies from now on `pause` after the last change, and no later than
+    /// `longest` after the first one. Without `longest`, the setting says.
+    func start(pause: TimeInterval = 2, longest: TimeInterval? = nil) {
+        waits = (pause, longest)
     }
 
-    /// Stop the auto-save timer. Call on app quit or project close.
     func stop() {
-        isRunning = false
-        stopTimer()
+        waits = nil
+        stopWaiting()
+    }
+
+    /// An open document's text has changed, or it was opened, saved or closed.
+    func documentsChanged() {
+        guard let waits, isEnabled, saveMode != .focusLoss else { return }
+        if timer == nil { firstChange = Date() }
+        let due = min(Date().addingTimeInterval(waits.pause), firstChange.addingTimeInterval(waits.longest ?? interval.rawValue))
+        if let timer {
+            timer.fireDate = due
+            return
+        }
+        let timer = Timer(fire: due, interval: 0, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.copyNow() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
     }
 
     /// Trigger an auto-save on application focus loss.
     func saveOnFocusLoss() {
         guard isEnabled, saveMode != .interval else { return }
-        performAutoSave()
+        copyNow()
     }
 
-    // MARK: - Timer management
-
-    private func startTimerIfIntervalBased() {
-        guard saveMode != .focusLoss else { return }
-        startTimer()
-    }
-
-    private func restartTimerIfNeeded() {
-        stopTimer()
-        startTimerIfIntervalBased()
-    }
-
-    private func startTimer() {
-        stopTimer()
-        guard saveMode != .focusLoss else { return }
-        timer = Timer.scheduledTimer(withTimeInterval: interval.rawValue, repeats: true) { [weak self] _ in
-            guard let self else { return }
-            Task { @MainActor [self] in self.performAutoSave() }
-        }
-    }
-
-    private func stopTimer() {
+    private func stopWaiting() {
         timer?.invalidate()
         timer = nil
     }
 
-    private func performAutoSave() {
+    private func copyNow() {
+        stopWaiting()
         UnsavedChangesManager.shared.updateCrashCopies()
     }
 }

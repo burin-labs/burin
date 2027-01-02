@@ -1548,7 +1548,7 @@
 "Instructions" = "Instructions";
 "Intent" = "Intent";
 "Interaction" = "Interaction";
-"Interval" = "Interval";
+"Longest wait" = "Longest wait";
 "Invalid" = "Invalid";
 "Invalid GitHub API URL" = "Invalid GitHub API URL";
 "Invalid HITL MCP response payload." = "Invalid HITL MCP response payload.";
@@ -2032,7 +2032,7 @@
 "Ollama performance" = "Ollama performance";
 "Omitted" = "Omitted";
 "On" = "On";
-"On a timer" = "On a timer";
+"While typing" = "While typing";
 "On another computer" = "On another computer";
 "On this Mac" = "On this Mac";
 "On this Mac only" = "On this Mac only";

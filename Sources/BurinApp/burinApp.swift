@@ -797,7 +797,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
             logger.info("Skipping UserNotifications setup because Burin is not running from an app bundle")
         }
 
-        // Start periodic auto-save
         AutoSaveService.shared.start()
 
         NSApplication.shared.servicesProvider = servicesProvider

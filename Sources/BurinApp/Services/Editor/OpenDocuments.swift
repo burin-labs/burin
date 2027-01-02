@@ -107,6 +107,7 @@ final class OpenDocuments {
         all[path] = document
         entries[path]?.document = document
         Self.record(self)
+        AutoSaveService.shared.documentsChanged()
         changes.send()
     }
 
