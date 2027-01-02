@@ -31,7 +31,7 @@ pub struct QueuedPrompt {
     pub mode: burin_tui_state::AgentMode,
 }
 
-pub(super) enum PromptQueueOrigin {
+pub(in crate::core) enum PromptQueueOrigin {
     New,
     Retry,
 }
@@ -77,7 +77,7 @@ impl App {
         id
     }
 
-    pub(super) fn enqueue_prompt(
+    pub(in crate::core) fn enqueue_prompt(
         &mut self,
         text: &str,
         blocks: Vec<Value>,

@@ -54,6 +54,7 @@ use super::overlay_data::{
     skill_catalog_pane, subagent_handoff_from_value, subagent_pane, FeedbackContext, OverlayData,
     PromptHistorySearchPane, SettingsRuntimeView, SubagentWorkerUpdate, TranscriptSearchPane,
 };
+pub(in crate::core) use queued_prompts::PromptQueueOrigin;
 pub use queued_prompts::QueuedPrompt;
 
 const DEFAULT_TOOL_RESULT_SPOOL_THRESHOLD_BYTES: usize = 32 * 1024;

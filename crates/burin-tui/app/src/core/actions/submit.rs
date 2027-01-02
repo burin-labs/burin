@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 
 use crate::commands::AppCommandContext;
 
-use crate::core::app::{App, PendingCredentialTarget};
+use crate::core::app::{App, PendingCredentialTarget, PromptQueueOrigin};
 use crate::core::background_update::{
     BackgroundUpdate, PendingCheckpointSubmission, PromptCheckpointOutcome, PromptSave,
 };
@@ -184,7 +184,16 @@ fn submit_prompt_with_checkpoint_policy(
         return app.submit_prompt_blocks(transport, &text, blocks);
     }
     if app.privacy_holds_message(transport) {
-        put_back_in_composer(app, None, &blocks);
+        // The Enter that found the change belongs to the next engine.
+        // Older queued messages have already gone back to the composer.
+        app.enqueue_prompt(
+            &text,
+            blocks,
+            None,
+            app.runtime.mode(),
+            PromptQueueOrigin::New,
+        );
+        app.scroll = FOLLOW_TRANSCRIPT_TAIL;
         return Ok(());
     }
     // The checkpoint must exist before the agent can touch the tree, so the
