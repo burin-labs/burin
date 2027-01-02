@@ -271,6 +271,22 @@ pub fn host_record_session_edit(agent: HarnessAgent, path: string) -> nil {
   }
 }
 
+/**
+ * Tell the app that the assistant is about to change `path` (`written: false`)
+ * or has just changed it (`written: true`), so that `/review` can put the file
+ * back. The app reads the file itself and keeps the text in memory. Only the
+ * path crosses here: a host call can be recorded, and a file's text must not be.
+ * `written: true` alone names a file that the review cannot take back. A host
+ * without a review does not serve this call.
+ */
+pub fn host_keep_for_review(workspace: HarnessWorkspace, path: string, written: bool) -> nil {
+  const _ = try {
+    workspace.keep_for_review({path: path, written: written})
+  } catch {
+    nil
+  }
+}
+
 /** The set of paths edited this session via the write/delete funnel. */
 pub fn host_session_edited_paths() -> list<string> {
   return keys(_session_path_ledger).map({ path -> to_string(path) }).to_list()
@@ -857,6 +873,7 @@ pub fn host_compare_swap_file(
     if !scope.success {
       return scope
     }
+    host_keep_for_review(harness.workspace, path, false)
   }
   const host_result = try {
     harness.workspace.compare_swap_text(
@@ -891,6 +908,7 @@ pub fn host_compare_swap_file(
   if result.success {
     if emit_marker && disposition == "applied" {
       host_record_session_edit(harness.agent, path)
+      host_keep_for_review(harness.workspace, path, true)
       host_emit_mutation_receipt(
         pick(harness, ["stdio", "env"]),
         host_write_receipt_text(path, len(content.split("\n"))),
@@ -975,6 +993,7 @@ pub fn host_write_file(
     if !scope.success {
       return scope
     }
+    host_keep_for_review(harness.workspace, path, false)
   }
   // Capture the created-vs-edited verdict BEFORE the write mutates the tree —
   // the only moment existence is still knowable. Gated on `emit_marker` so infra
@@ -1011,6 +1030,7 @@ pub fn host_write_file(
     // infrastructure writes don't masquerade as agent file edits.
     if emit_marker {
       host_record_session_edit(harness.agent, path)
+      host_keep_for_review(harness.workspace, path, true)
       // Register a NEW file so the verify-surface congruence check scopes its
       // narrow compile to created files only. No-op for an overwrite/edit.
       host_record_session_created(path, was_absent)
@@ -1045,6 +1065,7 @@ pub fn host_delete_file(
     if !scope.success {
       return scope
     }
+    host_keep_for_review(harness.workspace, path, false)
   }
   const host_result = if user_visible {
     try {
@@ -1080,6 +1101,7 @@ pub fn host_delete_file(
   if result.success {
     if user_visible {
       host_record_session_edit(harness.agent, path)
+      host_keep_for_review(harness.workspace, path, true)
       // A delete stays in the edited/changed projection but is no longer a live
       // CREATED file: drop the created bit so a gone path is never narrow-checked.
       _session_path_ledger_clear_created(path)

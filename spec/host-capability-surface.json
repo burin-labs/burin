@@ -722,6 +722,12 @@
           }
         },
         {
+          "name": "keep_for_review",
+          "headless": {
+            "supported": true
+          }
+        },
+        {
           "name": "metadata_summary",
           "headless": {
             "supported": false,

@@ -225,6 +225,7 @@
     "create_directory",
     "delete",
     "invalidate_caches",
+    "keep_for_review",
     "metadata_summary",
     "move",
     "project_root",

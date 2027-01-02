@@ -1,6 +1,7 @@
 import { ProcessExecutionResult, host_process_exec } from "../host/process"
 import {
   host_fs_cache_invalidate,
+  host_keep_for_review,
   host_project_root,
   host_resolve_workspace_path,
 } from "../host/workspace"
@@ -597,7 +598,9 @@ fn apply_formatter(
       requires_declaration: requires_declaration,
     }
   }
+  host_keep_for_review(harness.workspace, path, false)
   const apply = run_format(harness, formatter.apply, file_quoted, cwd)
+  host_keep_for_review(harness.workspace, path, true)
   // A formatter that exits non-zero may still have rewritten part of its target.
   host_fs_cache_invalidate(path)
   if formatter.scope == "module" && formatter.declared_by != nil {

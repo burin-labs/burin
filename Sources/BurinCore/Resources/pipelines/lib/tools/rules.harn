@@ -4,6 +4,7 @@ import { select_files_to_show } from "../host/file-access"
 import { withheld_precise_edit_refusal } from "../host/precise-edit-tools"
 import {
   host_fs_cache_invalidate_all,
+  host_keep_for_review,
   host_project_root,
   host_record_session_edit,
   host_resolve_workspace_path,
@@ -1172,6 +1173,7 @@ pub fn run_codemod_handler_result(harness: Harness, params: dict) -> ToolHandler
     host_fs_cache_invalidate_all()
     for path in paths {
       host_record_session_edit(harness.agent, path)
+      host_keep_for_review(harness.workspace, path, true)
     }
   }
   return if result.ok == true {

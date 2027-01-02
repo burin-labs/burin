@@ -28,7 +28,11 @@ import {
   host_codeindex_refactor_available,
 } from "../host/codeindex-refactor"
 import { withheld_precise_edit_refusal } from "../host/precise-edit-tools"
-import { host_fs_cache_invalidate_all, host_record_session_edit } from "../host/workspace"
+import {
+  host_fs_cache_invalidate_all,
+  host_keep_for_review,
+  host_record_session_edit,
+} from "../host/workspace"
 import { as_dict } from "../types/coerce"
 import {
   TOOL_HANDLER_OUTPUT_SCHEMA,
@@ -535,6 +539,7 @@ pub fn precise_refactor_handler_result(
     if len(paths) > 0 {
       for path in paths {
         host_record_session_edit(harness.agent, path)
+        host_keep_for_review(harness.workspace, path, true)
       }
       mutation = {mutation_status: "applied", changed_paths: paths}
     }
