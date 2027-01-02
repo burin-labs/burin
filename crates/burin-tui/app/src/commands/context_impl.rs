@@ -14,8 +14,8 @@ use burin_tui_util::{
 use serde_json::{Map, Value};
 
 use crate::core::{
-    apply_review_decisions, workspace_anchor_method, BackgroundUpdate, FsApplyMode,
-    PendingCommandResponse, SettingsSection,
+    apply_review_decisions, workspace_anchor_method, FsApplyMode, PendingCommandResponse,
+    SettingsSection,
 };
 
 use super::context_report::run_context_command;
