@@ -33,6 +33,7 @@ import {
   capability_role_catalog,
 } from "../../pipelines/lib/capabilities/roles"
 import { normalize_mode, tool_names_for_mode } from "../../pipelines/lib/runtime/agent-loop"
+import { mode_from_input } from "../../pipelines/lib/runtime/agent-tool-vocabulary"
 import { tool_annotations_registry } from "../../pipelines/lib/tools/annotations"
 import { select_tools, tool_contracts } from "../../pipelines/lib/tools/surface"
 
@@ -406,9 +407,8 @@ pipeline test_fixture_arg_constraint_schema_mismatch(harness: Harness, task: any
 // ─── Per-chat-mode tool allowlist (issue #812) ─────────────────────
 /**
  * `normalize_mode(...)` must collapse caller-selected mode aliases to
- * exactly the four canonical unified-loop modes. Anything unknown
- * (empty string, `null`, an unrelated word) falls back to `agent` so
- * the user isn't silently locked into a read-only surface by a typo.
+ * exactly the canonical unified-loop modes. No mode means `agent`. An
+ * unrelated word means `ask`, so a typo never lets a turn change files.
  */
 pipeline test_chat_mode_normalization_covers_canonical_modes(task: any) {
   assert(normalize_mode("agent") == "agent", "agent normalizes to agent")
@@ -420,7 +420,17 @@ pipeline test_chat_mode_normalization_covers_canonical_modes(task: any) {
     "architect normalization is case- and whitespace-insensitive",
   )
   assert(normalize_mode("") == "agent", "empty mode defaults to agent")
-  assert(normalize_mode("bogus") == "agent", "unknown modes default to agent")
+  assert(normalize_mode("bogus") == "ask", "an unknown mode changes nothing")
+}
+
+/** Each host names the turn's mode in its own field. */
+pipeline test_the_turn_runs_in_the_mode_the_host_chose(task: any) {
+  for mode in ["agent", "plan", "ask", "architect"] {
+    assert(mode_from_input({chat_mode: mode}) == mode, "the apps choose ${mode}")
+    assert(mode_from_input({selected_mode: mode}) == mode, "the command line chooses ${mode}")
+  }
+  assert(mode_from_input({plan_only: true, chat_mode: "agent"}) == "plan", "a plan-only run plans")
+  assert(mode_from_input({}) == "agent", "a host without modes gets the working agent")
 }
 
 /**

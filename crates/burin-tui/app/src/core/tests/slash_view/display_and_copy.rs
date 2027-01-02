@@ -206,9 +206,7 @@ fn slash_plan_requests_canonical_harn_document_in_plan_mode() {
         notice,
         "Creating a canonical collaborative plan; the workspace will open when Harn emits it."
     );
-    let mode = req_rx.try_recv().expect("mode request");
-    assert_eq!(mode["method"], json!("session/set_mode"));
-    assert_eq!(mode["params"]["modeId"], json!("plan"));
+    assert_eq!(app.host_session_controls.turn_mode(), Some("plan"));
     let prompt = req_rx.try_recv().expect("prompt request");
     assert_eq!(prompt["method"], json!("session/prompt"));
     assert_eq!(
@@ -232,8 +230,7 @@ fn slash_plan_review_flag_uses_the_same_canonical_document_path() {
         notice,
         "Creating a canonical collaborative plan; the workspace will open when Harn emits it."
     );
-    let mode = req_rx.try_recv().expect("mode request");
-    assert_eq!(mode["method"], json!("session/set_mode"));
+    assert_eq!(app.host_session_controls.turn_mode(), Some("plan"));
     let prompt = req_rx.try_recv().expect("prompt request");
     assert_eq!(
         prompt["params"]["prompt"][0]["text"],
