@@ -4,11 +4,12 @@
 //! What may be copied depends on the path rules. Text that was saved in an older
 //! format, or under other rules, is thrown away and built again when needed.
 
-use std::fs;
+use std::fs::{self, File};
 use std::io;
 use std::path::Path;
 
 use crate::paths::burin_home;
+use crate::private_state::open_private_lock;
 use crate::sha256::sha256_hex;
 use crate::workspace_trust::allows_project_programs;
 
@@ -24,15 +25,38 @@ const KEPT: [&str; 2] = ["learned_gotcha_cards", "structured_gotcha_cards_v1"];
 /// Throws saved text away that doesn't belong to this format and these rules.
 /// Every start of a Harn engine or process passes here.
 pub(crate) fn discard_outdated(project_root: &Path, state_dir: &Path) {
-    let current = format!("{FORMAT} {}", rules_digest(project_root));
     let stamp = state_dir.join(STAMP);
-    if fs::read_to_string(&stamp).is_ok_and(|saved| saved == current) {
+    let outdated = || {
+        let current = format!("{FORMAT} {}", rules_digest(project_root));
+        let kept = fs::read_to_string(&stamp).is_ok_and(|saved| saved == current);
+        (!kept).then_some(current)
+    };
+    if outdated().is_none() {
         return;
     }
-    // A failure leaves no stamp, so the next start tries again.
-    if discard(project_root, state_dir).is_ok() && state_dir.is_dir() {
-        let _ = burin_tui_durable_file::replace(&stamp, current.as_bytes());
+    // Programs that start together take turns, and the second finds the work
+    // done: the first may have saved new text by then. Where no lock can be
+    // taken, outdated text still goes.
+    let turn = take_turn(state_dir);
+    if let Some(current) = outdated() {
+        // A failure leaves no stamp, so the next start tries again.
+        if discard(project_root, state_dir).is_ok() && state_dir.is_dir() {
+            let _ = burin_tui_durable_file::replace(&stamp, current.as_bytes());
+        }
     }
+    if let Some(turn) = turn {
+        // Closing it is not enough while a program started meanwhile shares it.
+        let _ = turn.unlock();
+    }
+}
+
+fn take_turn(state_dir: &Path) -> Option<File> {
+    if state_dir.is_symlink() {
+        return None;
+    }
+    let lock = open_private_lock(&state_dir.join(format!("{STAMP}.lock"))).ok()?;
+    lock.lock().ok()?;
+    Some(lock)
 }
 
 fn discard(project_root: &Path, state_dir: &Path) -> io::Result<()> {
@@ -161,6 +185,46 @@ mod tests {
         discard_outdated(root, &state);
         assert_eq!(present(), 0, "changed rules don't");
         assert!(kept.iter().all(|path| path.exists()));
+    }
+
+    #[test]
+    fn a_program_that_waited_keeps_what_the_first_one_saved() {
+        let (home, project) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let environment = EnvGuard::new(&["BURIN_HOME"]);
+        environment.set("BURIN_HOME", home.path());
+        let (root, state) = (project.path(), project.path().join(".harn"));
+        let text = state.join("metadata/facts/entries.json");
+        write(&text, "old");
+
+        let first = take_turn(&state).unwrap();
+        std::thread::scope(|scope| {
+            let second = scope.spawn(|| discard_outdated(root, &state));
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            assert!(!second.is_finished(), "the second start waits");
+            let stamp = format!("{FORMAT} {}", rules_digest(root));
+            write(&state.join(STAMP), &stamp);
+            write(&text, "new");
+            first.unlock().unwrap();
+        });
+
+        assert_eq!(fs::read_to_string(&text).unwrap(), "new");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_place_of_the_lock_keeps_no_outdated_text() {
+        let (home, project) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let environment = EnvGuard::new(&["BURIN_HOME"]);
+        environment.set("BURIN_HOME", home.path());
+        let state = project.path().join(".harn");
+        let text = state.join("metadata/facts/entries.json");
+        write(&text, "old");
+        let other = home.path().join("other");
+        std::os::unix::fs::symlink(&other, state.join(format!("{STAMP}.lock"))).unwrap();
+
+        discard_outdated(project.path(), &state);
+
+        assert!(!text.exists() && !other.exists());
     }
 
     #[cfg(unix)]
