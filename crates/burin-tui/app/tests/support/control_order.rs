@@ -34,15 +34,6 @@ pub(super) fn has_accepted_goal(project: &Path, objective: &str) -> bool {
         })
 }
 
-pub(super) fn has_accepted_steer(project: &Path) -> bool {
-    read_events(&project.join(".harn/session-store.sqlite"))
-        .iter()
-        .any(|(_, row)| {
-            let control = &row["transcript_event"];
-            control["schema"] == "harn.session.control.v1" && control["action"] == "steer"
-        })
-}
-
 pub(super) fn accepted_stop_order(project: &Path, value: &Value) -> Value {
     let path = Path::new(
         value["conversation_artifacts"]["session_store"]

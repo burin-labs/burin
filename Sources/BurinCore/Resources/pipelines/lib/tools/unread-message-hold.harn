@@ -16,7 +16,7 @@ const READING_KINDS: list<string> = ["read", "search", "fetch", "think"]
 const THIS_TURN_MODES: list<string> = ["finish_step", "interrupt_immediate"]
 
 /** Whether a message the person sent for this turn has not reached the model yet. */
-pub fn unread_message_waits(pending: dict) -> bool {
+pub fn unread_message_waits(pending: dict?) -> bool {
   return (pending?.injections ?? []).any(
     { entry -> entry?.kind == "user" && THIS_TURN_MODES.contains(entry?.mode ?? "") },
   )
@@ -31,24 +31,22 @@ fn only_reads(call: dict) -> bool {
   return own?.side_effect_level == "read_only" || READING_KINDS.contains(own?.kind ?? "")
 }
 
-/** What the model reads instead of a result. A closure would look beside its caller for the file. */
+/**
+ * What the model reads instead of a result. A closure would look beside its caller for the file.
+ */
 fn held_message(fs: HarnessFs, action: string) -> string {
   return fs.render_prompt("prompts/unread-message/held.harn.prompt", {action: action}).trim()
 }
 
-/**
- * Hold back changes and commands while a message from the person waits to be read.
- */
+/** Hold back changes and commands while a message from the person waits to be read. */
 pub fn with_unread_message_hold(
   harness: Harness,
-  pending_injections: fn(string) -> dict = { session_id ->
-    agent_session_pending_injections(harness.agent, session_id)
-  },
+  pending: fn(string) -> dict? = { id -> agent_session_pending_injections(harness.agent, id) },
 ) {
   return { call, next ->
     const session_id = to_string(call?.turn?.session_id ?? "").trim()
     if session_id == "" || only_reads(call)
-      || !unread_message_waits(pending_injections(session_id)) {
+      || !unread_message_waits(pending(session_id)) {
       return next(call)
     }
     const tool_name = to_string(call?.tool_name ?? "")
