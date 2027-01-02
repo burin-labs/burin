@@ -73,12 +73,13 @@ pub fn folders_that_are_no_project(
     home: &Path,
     burin_home: &Path,
 ) -> Vec<PathBuf> {
-    let around = burin_home.parent().into_iter();
-    [temporary, burin_home]
+    // Walk the physical parent chain even when HOME names a link.
+    let home = canonical_project_root(home);
+    let burin_home = canonical_project_root(burin_home);
+    [canonical_project_root(temporary), burin_home.clone()]
         .into_iter()
-        .chain(around)
-        .chain(home.ancestors())
-        .map(|folder| std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf()))
+        .chain(burin_home.parent().map(Path::to_path_buf))
+        .chain(home.ancestors().map(Path::to_path_buf))
         .collect()
 }
 

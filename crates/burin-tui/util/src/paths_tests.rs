@@ -649,6 +649,20 @@ fn the_search_summary_names_real_locations() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_link_to_home_keeps_the_same_project_boundaries() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("people/me");
+    let alias = temp.path().join("link");
+    fs::create_dir_all(home.join(".burin")).unwrap();
+    std::os::unix::fs::symlink(&home, &alias).unwrap();
+    let boundaries =
+        |path: &Path| folders_that_are_no_project(temp.path(), path, &path.join(".burin"));
+    assert_eq!(boundaries(&home), boundaries(&alias));
+    assert!(boundaries(&alias).contains(&fs::canonicalize(temp.path().join("people")).unwrap()));
+}
+
 #[test]
 fn home_dir_prefers_home_over_userprofile() {
     let guard = EnvGuard::new(&["HOME", "USERPROFILE", "BURIN_HOME"]);

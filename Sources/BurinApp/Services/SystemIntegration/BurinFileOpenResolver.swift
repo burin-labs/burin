@@ -30,8 +30,6 @@ enum BurinFileOpenResolver {
         // Without a project around it, the file's own folder is the project, or
         // none where the search ends.
         let isTooWide = boundaries.map(canonicalPath).contains(canonicalPath(folder))
-            || URL(fileURLWithPath: canonicalPath(home)).pathComponents
-                .starts(with: URL(fileURLWithPath: canonicalPath(folder)).pathComponents)
         let projectPath = projectRoot(
             containingFile: URL(fileURLWithPath: standardizedPath), fileManager: fileManager, boundaries: boundaries
         ) ?? (isTooWide ? nil : folder)
