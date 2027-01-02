@@ -68,8 +68,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - code: main before the change
-            commit: e4176a2f
+          - code: the whole change
+            commit: 17978009
           - code: the first version of the change
             commit: 44bfd6ab16615b889e8b313b43276f05e350e89b
     steps:
@@ -112,9 +112,16 @@ jobs:
         run: make swift-packages
       - name: Build the package
         run: make -o host-core -o tui-binary swift-build ARGS=--build-tests
-      - name: Run the two test classes
+      - name: Run the two test classes six times
         env:
           BURIN_SKIP_KEYCHAIN: "1"
-        run: >-
-          make -o host-core -o tui-binary swift-test ARGS='--skip-build --parallel --verbose
-          --filter TaskLinkTests --filter MenuCommandTests'
+        run: |
+          failed=0
+          for round in 1 2 3 4 5 6; do
+            echo "SCRATCH round $round"
+            make -o host-core -o tui-binary swift-test \
+              ARGS='--skip-build --parallel --verbose --filter TaskLinkTests --filter MenuCommandTests' \
+              || failed=$((failed + 1))
+          done
+          echo "SCRATCH rounds with a failure: $failed of 6"
+          test "$failed" = 0

@@ -205,7 +205,15 @@ final class TaskLinkTests: XCTestCase {
             return view is NativeEditorTextView ? nil : view
         }
         XCTAssertTrue(window.wait(10) { field != nil }, "the message box never got the keyboard", line: line)
+        func note(_ when: String) {
+            let editor = field.map { "\(type(of: $0)) '\($0.string)' selected \($0.selectedRange())" } ?? "none"
+            print("SCRATCH line \(line) \(when): keyboard in \(editor), box \(boxTexts.filter { $0.count < 40 })")
+        }
+        note("before")
         if let text { field?.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0)) }
+        note("after")
+        window.settle(1)
+        note("one second later")
     }
 
     private func follow(_ link: String) throws {
