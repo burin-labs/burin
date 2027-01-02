@@ -708,11 +708,6 @@
     {
       "kind": "resource",
       "minBytes": 1,
-      "path": "pipelines/lib/context/primitives/path-evidence-resolution.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
       "path": "pipelines/lib/context/primitives/path-evidence.harn"
     },
     {

@@ -154,14 +154,6 @@
       "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_host_fact_result_contracts.harn"
     },
     {
-      "id": "Sources/BurinCore/Resources/pipelines/lib/host/context.harn#host_parallel_read:return",
-      "kind": "opaque_payload",
-      "returnType": "dict<string, unknown>",
-      "owner": "lib/host/context.harn",
-      "reason": "Parallel preread returns the same project-path keyed cache contract, with opaque per-path values owned by the session host.",
-      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_host_fact_result_contracts.harn"
-    },
-    {
       "id": "Sources/BurinCore/Resources/pipelines/lib/host/env-profile.harn#EnvironmentConcurrencyGuard.environment:field",
       "kind": "keyed_map",
       "returnType": "dict<string, string>",
@@ -216,14 +208,6 @@
       "owner": "lib/host/metadata-snapshot.harn",
       "reason": "This boundary returns either one independently authored metadata namespace or the namespace registry; neither dynamic key set belongs to Burin's cache layer.",
       "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_host_metadata_builtins_cutover.harn"
-    },
-    {
-      "id": "Sources/BurinCore/Resources/pipelines/lib/host/metadata.harn#ContextDigestArtifact.raw:field",
-      "kind": "opaque_payload",
-      "returnType": "dict<string, unknown>",
-      "owner": "lib/host/metadata.harn",
-      "reason": "Context digest producers may add independently versioned selection metadata; fixed fields are projected alongside the original producer payload for forward-compatible inspection.",
-      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_metadata_adapter_contracts.harn"
     },
     {
       "id": "Sources/BurinCore/Resources/pipelines/lib/host/metadata.harn#MetadataDirectoryContract.cross_file_conventions:field",

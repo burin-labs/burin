@@ -4,8 +4,6 @@
 // Swift should expose raw capabilities; this module turns them into prompt sections
 // and runtime artifacts for Burin pipelines.
 import "std/context"
-import { render_grounded_file_context } from "../tools/result-format"
-import { burin_artifact } from "../types/artifact"
 import { as_dict, parse_json_or_nil } from "../types/coerce"
 import "../types/host-adapter"
 import { host_pipelines_root } from "./pipelines-root"
@@ -584,58 +582,6 @@ pub fn record_run_metadata(raw_run: unknown, workflow_name: string) -> bool {
       }
   }
   return host_record_run(args) ?? false
-}
-
-@complexity(allow)
-/** Read workspace files by path and return normalized context artifacts. */
-pub fn host_context_artifacts(harness: Harness, paths: list) -> list<BurinArtifact> {
-  let artifacts: list<BurinArtifact> = []
-  let count: int = 0
-  for path in paths ?? [] {
-    if count >= 6 {
-      return artifacts
-    }
-    // `paths` routinely contains files that do not exist yet (e.g. a
-    // test target the agent is about to create). The native `read_file`
-    // builtin throws on ENOENT, so wrap it to skip cleanly instead of
-    // bubbling an uncaught error up through build_system_prompt.
-    const body = try {
-      harness.fs.read_text(path)
-    } catch {
-      nil
-    }
-    const text_body = body?.content ?? body
-    if !text_body || body?.is_error {
-      continue
-    }
-    const artifact_text = render_grounded_file_context(
-      harness,
-      path,
-      text_body,
-      "Attached workspace file",
-    )
-    const artifact_body = if artifact_text {
-      artifact_text
-    } else {
-      text_body
-    }
-    artifacts = artifacts
-      + [
-        burin_artifact(
-          {
-            kind: "workspace_file",
-            title: path,
-            text: artifact_body,
-            source: "workspace",
-            freshness: "live",
-            relevance: 0.9,
-            metadata: {path: path},
-          },
-        ),
-      ]
-    count = count + 1
-  }
-  return artifacts
 }
 
 /**
