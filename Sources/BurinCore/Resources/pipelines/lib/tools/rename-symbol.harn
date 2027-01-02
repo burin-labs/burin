@@ -29,6 +29,7 @@ import {
 import { withheld_precise_edit_refusal } from "../host/precise-edit-tools"
 import {
   host_fs_cache_invalidate_all,
+  host_keep_for_review,
   host_record_session_edit,
   host_resolve_workspace_path,
 } from "../host/workspace"
@@ -639,6 +640,7 @@ pub fn rename_symbol_handler_result(harness: Harness, params: dict) -> ToolHandl
       // The index writes outside the ordinary edit funnel; record authorship.
       for path in paths {
         host_record_session_edit(harness.agent, path)
+        host_keep_for_review(harness, path, true)
       }
       mutation = {mutation_status: "applied", changed_paths: paths}
     }

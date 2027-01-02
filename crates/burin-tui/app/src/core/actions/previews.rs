@@ -388,11 +388,9 @@ pub(in crate::core) fn record_tool_input_preview<F>(
         app.timeline.set_tool_purpose(tool_call_id, purpose);
     }
     if let Some(preview) = diff_preview_for_tool_input(tool_name, raw_input, read_file) {
-        // The same diff feeds the post-turn review pane (#2218): remember it
-        // as a candidate now; the terminal tool status promotes or drops it.
         app.overlay_data
             .review
-            .record_candidate(tool_call_id, preview.clone());
+            .record_running_edit(tool_call_id, &preview.path);
         app.timeline
             .set_tool_detail_preview(tool_call_id, preview.unified_diff);
     }
@@ -427,7 +425,7 @@ pub(in crate::core) fn record_permission_preview_on_tool_call(
     if let Some(preview) = request.diff_preview.as_deref() {
         app.overlay_data
             .review
-            .record_candidate(&fields.tool_call_id, preview.clone());
+            .record_running_edit(&fields.tool_call_id, &preview.path);
     }
 }
 

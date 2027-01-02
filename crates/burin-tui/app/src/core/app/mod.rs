@@ -1246,10 +1246,6 @@ impl App {
                 }
                 true
             }
-            PendingCommandResponse::ReviewRestore(request) => {
-                self.accept_review_restore(request, result);
-                true
-            }
             PendingCommandResponse::RewindRestore { code_only } => {
                 self.accept_rewind_restore(result, code_only);
                 true
@@ -1320,9 +1316,6 @@ impl App {
                 )));
             }
             PendingCommandResponse::RewindRestore { .. } => self.reject_rewind_restore(message),
-            PendingCommandResponse::ReviewRestore(request) => {
-                self.reject_review_restore(request, message);
-            }
             PendingCommandResponse::RewindFork { .. } => {
                 self.rewind_fork_failed(&format!("Could not fork the conversation: {message}."))
             }

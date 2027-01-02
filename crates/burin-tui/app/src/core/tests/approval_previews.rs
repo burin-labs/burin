@@ -94,7 +94,7 @@ fn approval_request_decodes_title_tool_name() {
 }
 
 #[test]
-fn overwrite_updates_keep_the_prewrite_diff_and_revert_contents() {
+fn overwrite_updates_keep_the_prewrite_diff() {
     use super::super::actions::{
         approval_request_from_params_with_reader, record_permission_preview_on_tool_call,
     };
@@ -136,22 +136,6 @@ fn overwrite_updates_keep_the_prewrite_diff_and_revert_contents() {
             detail.contains("+new"),
             "replacement contents were lost: {detail}"
         );
-        assert_eq!(app.overlay_data.review.staged_file_count(), 1);
-        app.overlay_data.review.toggle_focused_hunk();
-        let reverted = app
-            .overlay_data
-            .review
-            .patch_for_path(
-                "README.md",
-                Some("new\n"),
-                super::super::overlay_data::ReviewPatchDirection::RevertDiscarded,
-            )
-            .expect("revert projection");
-        assert_eq!(reverted.content, old);
-        assert!(
-            !reverted.delete_file,
-            "an overwrite must not become a file deletion"
-        );
 
         for width in [80, 120] {
             let mut terminal =
@@ -185,22 +169,12 @@ fn overwrite_without_a_baseline_does_not_invent_a_creation_diff() {
                 .is_none(),
             "{tool}"
         );
-        assert_eq!(
-            app.overlay_data.review.staged_file_count(),
-            0,
-            "unknown contents cannot support reverting a file"
-        );
     }
 
     let input = json!({"path":"README.md", "action":"create", "content":"new\n"});
     let mut app = super::App::new();
     super::apply_render_event(&mut app, &overwrite_event("edit", &input, false));
     super::apply_render_event(&mut app, &overwrite_event("edit", &input, true));
-    assert_eq!(
-        app.overlay_data.review.staged_file_count(),
-        1,
-        "a non-overwriting create has a known empty baseline"
-    );
     assert!(app
         .timeline
         .tool_call("overwrite")

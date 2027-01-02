@@ -159,10 +159,11 @@ fn native_branch_projects_the_declared_verifier_binding_before_validation() {
     );
 }
 
-/// A recorded run works in its own copy of the project, in Burin's folder. The
-/// file tools may use that copy, and the project itself stays as it was.
+/// A recorded run and its replay each work in their own copy of the project, in
+/// Burin's folder. The file tools may use that copy, the replay goes on after
+/// the recorded edit, and the project itself stays as it was.
 #[test]
-fn a_recorded_run_reads_and_edits_its_own_copy() {
+fn a_recorded_run_and_its_replay_edit_their_own_copies() {
     let _environment =
         reasoning_provider::isolate_provider_environment(&common::bundled_pipelines_dir());
     let provider = reasoning_provider::Provider::start_with_tools(vec![
@@ -179,38 +180,60 @@ fn a_recorded_run_reads_and_edits_its_own_copy() {
     let original = project.path().join("notes.txt");
     std::fs::write(&original, "before\n").unwrap();
     let config = provider.host_config(artifacts.path()).display().to_string();
+    let environment = environment(&provider, config, home.path(), project.path(), true);
+    let run = |arguments: &[&str]| -> Value {
+        let mut all = vec!["agent", "--print-json", "--trust-workspace"];
+        all.extend(["--timeout", common::AGENT_TEST_TIMEOUT_SECONDS]);
+        all.extend(arguments);
+        let (stdout, _) = common::run_headless_with_env(project.path(), &all, None, &environment);
+        serde_json::from_str(&stdout).unwrap_or_else(|error| panic!("{error}: {stdout}"))
+    };
+    let notes =
+        |report: &Value| std::fs::read_to_string(workspace(report).join("notes.txt")).unwrap();
+
     let recording = artifacts.path().join("recording");
-    let (stdout, _) = common::run_headless_with_env(
-        project.path(),
-        &[
-            "agent",
-            "--print-json",
-            "--model",
-            "groq/openai/gpt-oss-120b",
-            "--approve",
-            "auto",
-            "--trust-workspace",
-            "--no-web",
-            "--needs-link",
-            "false",
-            "--timeout",
-            common::AGENT_TEST_TIMEOUT_SECONDS,
-            "--record-tape",
-            recording.to_str().unwrap(),
-            "--task",
-            "Change before to after in notes.txt.",
-        ],
-        None,
-        &environment(&provider, config, home.path(), project.path(), true),
-    );
-    let report: Value = serde_json::from_str(&stdout).unwrap();
-    let calls = report["transcript"]["tool_calls"].as_array().unwrap();
+    let recorded = run(&[
+        "--model",
+        "groq/openai/gpt-oss-120b",
+        "--approve",
+        "auto",
+        "--no-web",
+        "--needs-link",
+        "false",
+        "--record-tape",
+        recording.to_str().unwrap(),
+        "--task",
+        "Change before to after in notes.txt.",
+    ]);
+    let calls = recorded["transcript"]["tool_calls"].as_array().unwrap();
     let looked = calls
         .iter()
         .any(|call| call["name"] == "look" && call["output"].to_string().contains("before"));
-    assert!(looked, "{report}");
-    let notes = std::fs::read_to_string(workspace(&report).join("notes.txt")).unwrap();
-    assert_eq!(notes, "after\n", "{report}");
+    assert!(looked, "{recorded}");
+    assert_eq!(notes(&recorded), "after\n", "{recorded}");
+
+    let served_calls = tape(&recording)
+        .iter()
+        .map(|record| &record["kind"])
+        .find(|kind| kind["tool"] == "edit")
+        .and_then(|edit| edit["after_calls"].as_u64())
+        .expect("the recording holds the edit");
+    assert!(served_calls >= 2, "the edit comes after the look");
+    let replayed = run(&[
+        "--branch-from",
+        recording.to_str().unwrap(),
+        "--live-after",
+        &served_calls.to_string(),
+        "--record-tape",
+        artifacts.path().join("replay").to_str().unwrap(),
+    ]);
+    let report = &replayed["studio"]["branch"];
+    assert!(report.is_object(), "{replayed}");
+    assert!(report["divergence"].is_null(), "{replayed}");
+    assert_eq!(report["served_calls"], served_calls, "{replayed}");
+    assert!(report["live_calls"].as_u64().unwrap() > 0, "{replayed}");
+    assert_ne!(workspace(&replayed), workspace(&recorded));
+    assert_eq!(notes(&replayed), "after\n", "{replayed}");
     assert_eq!(std::fs::read_to_string(original).unwrap(), "before\n");
 }
 
