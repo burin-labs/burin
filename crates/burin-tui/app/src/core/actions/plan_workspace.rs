@@ -188,13 +188,8 @@ pub(super) fn submit_comments_to_agent(
         ));
         return Ok(());
     }
-    let session_id = app.session_id.clone().unwrap_or_default();
-    transport.request(
-        burin_tui_protocol::method::SESSION_SET_MODE,
-        burin_tui_protocol::session_set_mode_params(&session_id, "plan"),
-    )?;
     app.runtime.set_mode(AgentMode::Plan);
-    app.submit_text(transport, &prompt)?;
+    app.send_as_burin(|app| app.submit_text(transport, &prompt))?;
     app.set_ui_notice(Some(
         "Submitted every unresolved comment against the exact canonical revision.".to_string(),
     ));

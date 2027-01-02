@@ -2,10 +2,8 @@
 //  TemplateDiscovery.swift
 //  BurinCore
 //
-//  Discovers and extracts file templates from a codebase.
-//  Two-tier approach:
-//    1. Deterministic extraction (tree-sitter + pattern matching) — fast, no LLM
-//    2. LLM-assisted discovery — finds additional patterns, snippets, and non-standard templates
+//  Discovers and extracts file templates from a codebase, by tree-sitter and
+//  pattern matching.
 //
 //  Templates are compile-validated before being added to the library.
 //
@@ -13,29 +11,16 @@
 import Foundation
 
 public class TemplateDiscovery {
-    public enum Mode {
-        case deterministicOnly
-        case full
-    }
-
     let projectRoot: String
-    private let provider: LLMProviderInfo?
     let validator: TemplateValidator
 
-    public init(projectRoot: String, provider: LLMProviderInfo? = nil) {
+    public init(projectRoot: String) {
         self.projectRoot = projectRoot
-        self.provider = provider
         self.validator = TemplateValidator(projectRoot: projectRoot)
     }
 
     /// Discover templates from the codebase and populate the library.
-    /// Phase 1: Deterministic extraction from test/source files (no LLM)
-    /// Phase 2: LLM-assisted discovery for additional patterns (optional)
-    public func discover(
-        scanResult: ScanResult,
-        library: TemplateLibrary,
-        mode: Mode = .full
-    ) async {
+    public func discover(scanResult: ScanResult, library: TemplateLibrary) {
         let metadataStore = DirectoryMetadataStore.load(from: projectRoot)
         let testDirs = findTestDirectories(scanResult: scanResult)
         let sourceDirs = findSourceDirectories(scanResult: scanResult)
@@ -72,15 +57,7 @@ public class TemplateDiscovery {
             library: library
         )
 
-        // Phase 2: LLM-assisted discovery (if provider available)
-        if mode == .full, let provider = provider {
-            await discoverWithLLM(
-                testDirs: testDirs, sourceDirs: sourceDirs,
-                scanResult: scanResult, library: library, provider: provider
-            )
-        }
-
-        // Phase 3: Compile-validate all file-scope templates
+        // Phase 2: Compile-validate all file-scope templates
         validateAllTemplates(library: library, scanResult: scanResult)
     }
 
@@ -585,6 +562,17 @@ extension TemplateDiscovery {
             )
             try? library.add(template: template, content: content)
         }
+    }
+
+    func extractPlaceholders(from content: String) -> [String] {
+        var placeholders: Set<String> = []
+        guard let regex = try? NSRegularExpression(pattern: #"\{(\w+)\}"#) else { return [] }
+        let nsContent = content as NSString
+        for match in regex.matches(in: content, range: NSRange(location: 0, length: nsContent.length)) {
+            guard match.numberOfRanges >= 2 else { continue }
+            placeholders.insert(nsContent.substring(with: match.range(at: 1)))
+        }
+        return Array(placeholders).sorted()
     }
 
     private func metadataBackedTestTemplate(

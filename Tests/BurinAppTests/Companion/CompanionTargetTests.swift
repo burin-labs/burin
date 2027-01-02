@@ -45,6 +45,29 @@ final class CompanionTargetTests: XCTestCase {
         XCTAssertEqual(receipts, [true, false])
     }
 
+    func testAnOverviewFromBeforeTheCurrentPathRulesIsNotSent() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("overview-\(UUID().uuidString)")
+        let home = ProcessInfo.processInfo.environment["BURIN_HOME"]
+        setenv("BURIN_HOME", root.appendingPathComponent("home").path, 1)
+        defer {
+            if let home { setenv("BURIN_HOME", home, 1) } else { unsetenv("BURIN_HOME") }
+            try? FileManager.default.removeItem(at: root)
+        }
+        let project = root.appendingPathComponent("project")
+        let overview = project.appendingPathComponent(".burin/architecture/atlas.json")
+        try FileManager.default.createDirectory(at: overview.deletingLastPathComponent(), withIntermediateDirectories: true)
+
+        try Data("{}".utf8).write(to: overview)
+        let outdated = await CompanionWorkspaces.atlasSnapshot(projectRoot: project.path)
+        XCTAssertEqual(outdated.detail, "This project has no atlas yet.")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: overview.path))
+
+        try Data("{}".utf8).write(to: overview)
+        let current = await CompanionWorkspaces.atlasSnapshot(projectRoot: project.path)
+        XCTAssertNotEqual(current.detail, outdated.detail, "an overview saved under these rules is read")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: overview.path))
+    }
+
     func testRequestIdentityBindsExactBytesAndTarget() throws {
         let id = UUID().uuidString
         let target = CompanionTarget(projectID: "/first", conversation: .draft(UUID()))

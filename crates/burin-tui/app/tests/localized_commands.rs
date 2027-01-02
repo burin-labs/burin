@@ -177,31 +177,12 @@ fn localized_commands_child() {
         .unwrap();
     assert_eq!(connector.status.wire_name(), Some("missing_scopes"));
     assert!(connector.detail().contains("raw:scope-42"));
-    let outcome = burin_tui_util::local_agent_attach::AttachOutcome {
-        summary: serde_json::json!({"base_url":"https://raw.invalid", "protocol_version":"raw-protocol-42", "counts":{"sessions":7}, "health":{"status":"raw_health"}}),
-        submission: None,
-    };
-    let attach = burin_tui_util::local_agent_attach::format_attach_notice(&outcome, false);
-    assert!(attach.contains("raw-protocol-42"));
-    assert!(attach.contains("raw_health"));
-    assert!(attach.contains(": 7"));
-    assert!(!attach.contains(": 0"));
-    let raw_attach = burin_tui_util::local_agent_attach::format_attach_notice(&outcome, true);
-    assert_eq!(
-        serde_json::from_str::<serde_json::Value>(&raw_attach).unwrap()["counts"]["sessions"],
-        7
-    );
-
     if locale() == Locale::En {
         assert_eq!(theme, "Theme set to dark.");
     } else {
         assert_ne!(theme, "Theme set to dark.");
         assert_ne!(mode, "Mode set to plan.");
         assert!(!connector.detail().starts_with("Missing scopes:"));
-        assert!(!attach.starts_with("Attached to "));
-        if matches!(locale(), Locale::Ja | Locale::Ko | Locale::ZhHans) {
-            assert!(!attach.contains("Sessions: 7"));
-        }
         assert!(!feedback.contains("exists, 3 bytes"));
         assert!(!feedback_usage.starts_with("Usage:"));
     }

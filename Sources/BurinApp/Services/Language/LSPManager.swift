@@ -63,7 +63,8 @@ class LSPManager: ObservableObject {
         projectRegistry: @escaping (String) -> LSPServerRegistry = { LSPServerRegistry.forProject($0) }
     ) {
         self.projectRegistry = projectRegistry
-        self.registry = registry ?? LSPServerRegistry()
+        // Without a project there is no folder a server may work in.
+        self.registry = registry ?? LSPServerRegistry(configs: [])
         projectDiscoveryEnabled = registry == nil
     }
 

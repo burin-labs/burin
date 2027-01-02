@@ -1,18 +1,18 @@
+"This link is for the local agent server, which Burin no longer has." = "此链接用于本地智能体服务器，Burin 已不再提供该服务器。";
 "Trust this folder to use Git here." = "信任此文件夹后才能在此使用 Git。";
 "Trust this folder to run its code." = "信任此文件夹后才能运行其中的代码。";
 "Burin stopped debugging because the folder is no longer trusted." = "由于该文件夹不再受信任，Burin 已停止调试。";
 "Burin stopped this reply because the folder is no longer trusted." = "由于此文件夹不再受信任，Burin 已停止此回复。";
 "The model returned no code for %@. Nothing was changed." = "模型没有为 %@ 返回代码。未做任何更改。";
 "Burin could not edit %@. Nothing was changed." = "Burin 无法编辑 %@。未做任何更改。";
+"The model gave no answer. Nothing was reviewed." = "模型没有给出回答。未审查任何内容。";
+"Burin could not review these changes." = "Burin 无法审查这些更改。";
+"Burin reviews up to %lld characters at a time. Not reviewed, or only in part: %@" = "Burin 每次最多审查 %1$lld 个字符。未审查或仅部分审查：%2$@";
+"Burin stopped this review because the folder is no longer trusted." = "由于此文件夹不再受信任，Burin 已停止此次审查。";
 "Burin stopped this edit because the folder is no longer trusted." = "由于此文件夹不再受信任，Burin 已停止此次编辑。";
 "The code in %@ changed while Burin was working. Nothing was replaced." = "Burin 工作期间，%@ 中的代码发生了变化。未替换任何内容。";
-"Open %@ to accept this edit. Nothing was replaced." = "打开 %@ 以接受此编辑。未替换任何内容。";
 "A server it started in the background may still be running." = "在后台启动的服务器可能仍在运行。";
 "Code intelligence is off until you trust it." = "信任此文件夹之前，代码智能处于关闭状态。";
-"local agent server" = "本地智能体服务器";
-"Using the token from %@. It is not saved." = "正在使用 %1$@ 中的令牌。它不会被保存。";
-"Burin could not check for a saved token. Nothing was changed." = "Burin 无法检查是否已保存令牌。未做任何更改。";
-"Remove saved token" = "移除已保存的令牌";
 "Replace your saved %@ key?" = "要替换已保存的 %1$@ 密钥吗？";
 "Burin could not check for a saved %@ key. Save this one anyway?" = "Burin 无法检查是否已保存 %1$@ 密钥。仍要保存此密钥吗？";
 "A replaced key cannot be recovered from Burin." = "被替换的密钥无法从 Burin 恢复。";
@@ -72,13 +72,11 @@
 "%@ GiB mounted at %@" = "挂载在 %2$@ 的 %1$@ GiB";
 "%@ advisory: %@" = "%1$@ 提示：%2$@";
 "%@ advisory: %@. %@" = "%1$@ 提示：%2$@。%3$@";
-"%@ could not start on this Mac, so this run uses %@. Start it and reselect %@ for the higher-quality local model." = "%1$@ 无法在这台 Mac 上启动，因此本次运行使用 %2$@。请启动它并重新选择 %3$@ 以使用更高质量的本地模型。";
 "%@ credential" = "%1$@ 凭证";
 "%@ hunk %lld of %lld" = "%1$@ 第 %2$lld 个块，共 %3$lld 个";
 "%@ in, %@ out" = "%1$@ 输入，%2$@ 输出";
 "%@ is a route its provider does not train on." = "%1$@ 是其提供方不会训练的路由。";
 "%@ is a route its provider trains on." = "%1$@ 是其提供方会训练的路由。";
-"%@ is not available on this Mac; using %@ instead." = "这台 Mac 上无法使用 %1$@；改用 %2$@。";
 "%@ is required for %@ deploys." = "部署到 %2$@ 需要 %1$@。";
 "%@ is required." = "需要 %1$@。";
 "%@ is retired and cannot be selected for new conversations." = "%1$@ 已停用，无法用于新对话。";
@@ -284,7 +282,6 @@
 "AI-assisted project creation" = "AI 辅助项目创建";
 "API key provider" = "API 密钥提供方";
 "API keys" = "API 密钥";
-"API token" = "API 令牌";
 "About" = "关于";
 "About Burin Code" = "关于 Burin Code";
 "Accept" = "接受";
@@ -430,9 +427,6 @@
 "Anthropic" = "Anthropic";
 "Anthropic API key" = "Anthropic API 密钥";
 "Any configured hosted model" = "任何已配置的托管模型";
-"Apache-2.0, ungated. Opt-in local encoder — fetched on install, never bundled." = "Apache-2.0，未设限。可选的本地编码器——安装时下载，绝不随包捆绑。";
-"Apache-2.0, ungated. Recommended default — no account or license gate." = "Apache-2.0，未设限。推荐默认值——无需账号或许可证门控。";
-"Apache-2.0, ungated. Recommended default; no account or license gate." = "Apache-2.0，未设限。推荐默认值；无需账号或许可证门控。";
 "App version" = "应用版本";
 "Appearance" = "外观";
 "Appearance mode" = "外观模式";
@@ -492,11 +486,6 @@
 "Atom A" = "Atom A";
 "Atom B" = "Atom B";
 "Attach an image or mention a file" = "附加图片或提及文件";
-"Attach session to conversation" = "将会话附加到对话";
-"Attach to Local Agent Server" = "连接到本地代理服务器";
-"Attach to Local Agent Server…" = "连接到本地代理服务器…";
-"Attach to a running burin serve instance to inspect sessions, events, and respond to permission requests as a peer client." = "连接到正在运行的 burin serve 实例，以作为同级客户端检查会话、事件，并响应权限请求。";
-"Attached session %@" = "已附加会话 %1$@";
 "Attachment" = "附件";
 "Attachments" = "附件";
 "Attempt" = "尝试";
@@ -819,12 +808,10 @@
 "Connect" = "连接";
 "Connect all" = "全部连接";
 "Connect or run an MCP server, then refresh the catalog." = "连接或运行 MCP 服务器，然后刷新目录。";
-"Connect to this Burin server?" = "连接到此 Burin 服务器？";
 "Connected" = "已连接";
 "Connected as %@" = "已作为 %1$@ 连接";
 "Connected locally" = "已本地连接";
 "Connecting..." = "正在连接...";
-"Connecting…" = "正在连接…";
 "Connector bindings" = "连接器绑定";
 "Connector health" = "连接器健康状态";
 "Connectors" = "连接器";
@@ -872,7 +859,6 @@
 "Copy as SVG" = "复制为 SVG";
 "Copy atom id" = "复制原子 ID";
 "Copy code" = "复制代码";
-"Copy event JSON" = "复制事件 JSON";
 "Copy file path" = "复制文件路径";
 "Copy file reference" = "复制文件引用";
 "Copy install command" = "复制安装命令";
@@ -881,7 +867,6 @@
 "Copy request ID %@" = "复制请求 ID %1$@";
 "Copy row" = "复制行";
 "Copy run as JSON Lines" = "复制运行为 JSON Lines";
-"Copy session ID" = "复制会话 ID";
 "Cost" = "成本";
 "Cost / 1,000" = "成本 / 1,000";
 "Cost budget" = "成本预算";
@@ -905,7 +890,6 @@
 "Could not read privacy choices. Model requests cannot start until the privacy settings are repaired." = "无法读取隐私选择。在修复隐私设置之前，模型请求无法启动。";
 "Could not read theme file: %@" = "无法读取主题文件：%1$@";
 "Could not read working copy of file." = "无法读取文件的工作副本。";
-"Could not remove this window’s inputs from the attached session. Close that session on its server to revoke them." = "无法将此窗口的输入从附加会话中移除。请在其服务器上关闭该会话以撤销它们。";
 "Could not rename to \"%@\". An item with that name may already exist, or the location is not writable." = "无法重命名为“%1$@”。可能已存在同名项目，或者该位置不可写。";
 "Could not resolve a GitHub origin repository for %@." = "无法为 %1$@ 解析 GitHub 源仓库。";
 "Could not save file caption settings. Check that your Burin settings file is writable." = "无法保存文件标题设置。请检查你的 Burin 设置文件是否可写。";
@@ -1193,7 +1177,7 @@
 "Event" = "事件";
 "Event %@" = "事件 %1$@";
 "Events" = "事件";
-"Everything in Spotlight, plus an on-device classifier that scores untrusted content for injection with a built-in heuristic. A flagged score also gates injection->write attacks." = "除了 Spotlight 的全部功能外，还包含一个设备端分类器，使用内置启发式方法评估不受信任内容的注入风险。被标记的分数也会阻止注入->写入攻击。";
+"Everything in Spotlight, plus a check that looks for suspicious wording in outside content. When it finds some, the agent must also ask before changing files. It only knows common phrases, so it can miss things." = "除了 Spotlight 的全部功能外，还会检查外部内容中的可疑措辞。发现可疑措辞时，代理在更改文件前也必须询问。它只认识常见说法，因此可能会有遗漏。";
 "Everything in Spotlight, plus per-line marking of untrusted content for the strongest framing." = "除了 Spotlight 外，还会对不受信任内容进行逐行标记，以获得最强的分帧效果。";
 "Evidence" = "证据";
 "Evidence gap, %@" = "证据缺口，%1$@";
@@ -1249,7 +1233,6 @@
 "Extend the column selection up" = "向上扩展列选择";
 "Extending" = "扩展中";
 "Extensions" = "扩展";
-"External (default)" = "外部（默认）";
 "External key" = "外部键";
 "Extra high" = "极高";
 "Failed" = "失败";
@@ -1339,7 +1322,6 @@
 "Focus the AI Chat sidebar; your next chat submission becomes the debug task" = "聚焦 AI 聊天侧边栏；你接下来提交的聊天将成为调试任务";
 "Focus the chat" = "聚焦聊天";
 "Focus this editor pane" = "聚焦此编辑器窗格";
-"Focused session" = "已聚焦会话";
 "Fold" = "折叠";
 "Fold %lld library frames" = "折叠 %1$lld 个库帧";
 "Fold lib/ and stdlib frames" = "折叠 lib/ 和 stdlib 帧";
@@ -1419,7 +1401,6 @@
 "Governed by project configuration; implicit context caching is on by default in the serving region." = "受项目配置约束；推送区域默认启用隐式上下文缓存。";
 "Graph diff" = "图形差异";
 "Grounded read-only investigation" = "有依据的只读调查";
-"Prompt-injection protection models" = "提示注入防护模型";
 "HEAD" = "HEAD";
 "HTML body" = "HTML 正文";
 "HTTP" = "HTTP";
@@ -1444,7 +1425,6 @@
 "Harn probe did not emit a JSON result: %@" = "Harn 探测未输出 JSON 结果：%1$@";
 "Harn probe emitted an invalid JSON result: %@" = "Harn 探测输出了无效的 JSON 结果：%1$@";
 "Harn probe failed with exit code %d: %@" = "Harn 探测失败，退出代码 %1$d：%2$@";
-"Harn runtime" = "Harn 运行时";
 "Harn sessions live / total" = "Harn 会话在线 / 总计";
 "Harn skills" = "Harn 技能";
 "Harn tests" = "Harn 测试";
@@ -1467,8 +1447,6 @@
 "Hide the inline diff preview" = "隐藏行内差异预览";
 "Hide the replacement field" = "隐藏替换字段";
 "High" = "高";
-"Higher recall, but GATED — needs Hugging Face access + HF_TOKEN." = "召回率更高，但为受限版本——需要 Hugging Face 访问权限和 HF_TOKEN。";
-"Higher recall, gated by Hugging Face access and HF_TOKEN." = "召回率更高，受 Hugging Face 访问权限和 HF_TOKEN 限制。";
 "Hints" = "提示";
 "Home" = "主页";
 "Home / panel" = "主页 / 面板";
@@ -1511,7 +1489,6 @@
 "Imported from" = "导入自";
 "In" = "在";
 "In merge queue" = "在合并队列中";
-"In-process" = "处理中";
 "Inactive" = "非活动";
 "Inbox" = "收件箱";
 "Include a screenshot of this window" = "包含此窗口的截图";
@@ -1622,12 +1599,10 @@
 "Last 24h" = "最近 24 小时";
 "Last 7 days" = "最近 7 天";
 "Last hour" = "最近 1 小时";
-"Last refreshed" = "上次刷新";
 "Last scanned: %@" = "上次扫描：%1$@";
 "Latest file" = "最新文件";
 "Launch" = "启动";
 "Launch %@ debug session" = "启动 %1$@ 调试会话";
-"Launch harn serve api for the current project. The server survives IDE quit so long-running agent loops keep making progress." = "为当前项目启动 harn serve api。即使退出 IDE，服务器也会继续运行，因此长期执行的代理循环仍能持续推进。";
 "Launch: scripts/local-mlx-qwen36-27b.sh start (port 8002). Set BURIN_AUTO_START_MLX=1 to auto-launch on first chat." = "启动：scripts/local-mlx-qwen36-27b.sh start（端口 8002）。设置 BURIN_AUTO_START_MLX=1 可在首次聊天时自动启动。";
 "Layered Context Stack" = "分层上下文栈";
 "Layers:" = "图层：";
@@ -1669,7 +1644,6 @@
 "Loading execution evidence…" = "正在加载执行证据…";
 "Loading fixes..." = "正在加载修复...";
 "Loading folder contents" = "正在加载文件夹内容";
-"Loading guard catalog" = "正在加载守卫目录";
 "Loading marketplace…" = "正在加载市场…";
 "Loading models…" = "正在加载模型…";
 "Loading pull requests..." = "正在加载拉取请求...";
@@ -1679,7 +1653,7 @@
 "Loading widget..." = "正在加载小组件...";
 "Loading…" = "正在加载…";
 "Local" = "本地";
-"Local ML" = "本地 ML";
+"Word check" = "措辞检查";
 "Local bundle" = "本地捆绑包";
 "Local endpoint. The API documents no retention or training control because no third party receives the request." = "本地端点。API 文档未说明保留或训练控制，因为请求不会发送给任何第三方。";
 "Local history" = "本地历史记录";
@@ -1702,7 +1676,6 @@
 "Manage Worktrees" = "管理工作树";
 "Manage Worktrees..." = "管理工作树...";
 "Manage personas..." = "管理人格...";
-"Chats don't use these models yet, so none can be installed here." = "聊天尚未使用这些模型，因此无法在此安装。";
 "Manifest" = "清单";
 "Manifest default (%@)" = "清单默认值（%1$@）";
 "Manifest file" = "清单文件";
@@ -1815,7 +1788,6 @@
 "Needs setup" = "需要设置";
 "Needs setup." = "需要设置。";
 "Never" = "从不";
-"Never refreshed" = "从未刷新";
 "New" = "新建";
 "New Canvas" = "新建画布";
 "New commits arrived. Check that your line comments are still on the right lines." = "有新的提交。请检查行评论是否仍在正确的行上。";
@@ -1840,7 +1812,6 @@
 "Next" = "下一步";
 "Next Tab" = "下一个标签页";
 "Next match" = "下一个匹配项";
-"Next response variant" = "下一个响应变体";
 "Next tab" = "下一个标签页";
 "Nitpick" = "挑刺";
 "No" = "否";
@@ -1936,7 +1907,6 @@
 "No pending changes" = "无待处理更改";
 "No pending fragments" = "没有待处理的片段";
 "No pending handoffs" = "无待处理交接";
-"No pending permission requests." = "暂无待处理的权限请求。";
 "No pending requests" = "无待处理请求";
 "No personas available" = "没有可用的角色";
 "No problems found" = "未发现问题";
@@ -1947,7 +1917,6 @@
 "No protected details saved" = "未保存受保护详情";
 "No pull requests" = "没有拉取请求";
 "No queued keys" = "没有排队的键";
-"No recent events." = "暂无最近事件。";
 "No recorded model calls in this run." = "本次运行中没有记录的模型调用。";
 "No recorded retry attempts." = "没有记录的重试尝试。";
 "No recorded runs" = "没有记录的运行";
@@ -1964,7 +1933,6 @@
 "No saved inputs" = "没有已保存的输入";
 "No secrets in this conversation" = "此对话中没有秘密";
 "No sessions yet" = "暂无会话";
-"No sessions yet. Use burin attach or send a task from another client." = "暂无会话。请使用 burin attach 或从其他客户端发送任务。";
 "No settings found" = "未找到设置";
 "No skills resolved. Install one above, or add a SKILL.md under .burin/skills/<name>/." = "未解析出技能。请在上方安装一个，或在 .burin/skills/<name>/ 下添加一个 SKILL.md。";
 "No slices to review" = "没有可供审查的切片";
@@ -2009,6 +1977,7 @@
 "Not selected" = "未选择";
 "Not selected for restore" = "未选择恢复项";
 "Not sent" = "未发送";
+"No answer" = "未回答";
 "Not set" = "未设置";
 "Notebook cell" = "笔记本单元";
 "Notes" = "笔记";
@@ -2084,7 +2053,6 @@
 "Open a side by side comparison for this conflict" = "为此冲突打开并排比较";
 "Open a workspace before deploying." = "部署前请先打开工作区。";
 "Open a workspace to see project-scoped rules." = "打开一个工作区以查看项目范围的规则。";
-"Open agent attach…" = "打开代理挂接…";
 "Open agent pane from here" = "从这里打开代理面板";
 "Open all search results in a multibuffer for batch editing" = "在多缓冲区中打开所有搜索结果以进行批量编辑";
 "Open another terminal tab" = "打开另一个终端标签页";
@@ -2177,7 +2145,6 @@
 "Opted out" = "已选择退出";
 "Optional" = "可选";
 "Optional JSON input" = "可选 JSON 输入";
-"Optional bearer token" = "可选 bearer 令牌";
 "Optional label" = "可选标签";
 "Optional lists" = "可选列表";
 "Optional reason — recorded in the worker's instruction history." = "可选原因 — 会记录在 worker 的指令历史中。";
@@ -2253,7 +2220,6 @@
 "Pending approval requests" = "待审批请求";
 "Pending changes: %lld" = "待处理更改：%1$lld";
 "Pending comments: %lld" = "待处理评论：%1$lld";
-"Pending permission requests" = "待处理的权限请求";
 "Pending review" = "待审核";
 "Per-model breakdown" = "按模型拆分";
 "Per-run audit" = "每次运行审计";
@@ -2306,7 +2272,6 @@
 "Preview unavailable." = "预览不可用。";
 "Previous Tab" = "上一个标签页";
 "Previous match" = "上一个匹配项";
-"Previous response variant" = "上一个响应变体";
 "Previous tab" = "上一个标签页";
 "Priority" = "优先级";
 "Privacy" = "隐私";
@@ -2342,7 +2307,6 @@
 "Prompts" = "提示";
 "Proposed" = "已提议";
 "Protected personal details" = "受保护的个人信息";
-"Protocol" = "协议";
 "Provenance" = "来源";
 "Provider" = "提供方";
 "Provider credential is available." = "提供商凭据可用。";
@@ -2408,7 +2372,6 @@
 "Receipt (redacted)" = "收据（已隐藏）";
 "Receipts" = "收据";
 "Recent Projects" = "最近项目";
-"Recent events" = "最近事件";
 "Recent files" = "最近文件";
 "Recent projects" = "最近项目";
 "Recently opened" = "最近打开";
@@ -2839,7 +2802,6 @@
 "Send the selection to chat" = "将选中内容发送到聊天";
 "Send this diagnostic to the AI assistant for a fix suggestion" = "将此诊断发送给 AI 助手以获取修复建议";
 "Send this suggested prompt to the agent" = "将此建议提示发送给代理";
-"Server" = "服务器";
 "Servers and toggles are saved to mcp.json." = "服务器和开关会保存到 mcp.json。";
 "Service command" = "服务命令";
 "Service commands" = "服务命令";
@@ -3022,7 +2984,6 @@
 "Start debugging" = "开始调试";
 "Start fresh" = "重新开始";
 "Start local server" = "启动本地服务器";
-"Start local server…" = "启动本地服务器…";
 "Start on-device dictation" = "开始设备端听写";
 "Start the local runtime for %@, then choose this model." = "先为 %1$@ 启动本地运行时，然后选择此模型。";
 "Start the orchestrator or load a workspace with registered manifest triggers." = "启动编排器，或加载一个已注册清单触发器的工作区。";
@@ -3045,10 +3006,8 @@
 "Steps" = "步骤";
 "Steps: %lld" = "步骤：%1$lld";
 "Stop" = "停止";
-"Stop %@. Active sessions will be terminated." = "停止 %1$@。活动会话将被终止。";
 "Stop Generation" = "停止生成";
 "Stop highlighting this failure" = "停止高亮显示此失败";
-"Stop local server" = "停止本地服务器";
 "Stop on entry" = "进入时停止";
 "Stop on-device dictation" = "停止设备端听写";
 "Stop the current agent operation" = "停止当前代理操作";
@@ -3567,7 +3526,6 @@
 "hint=%@" = "提示=%1$@";
 "host" = "主机";
 "http://127.0.0.1:8000" = "http://127.0.0.1:8000";
-"http://127.0.0.1:8787" = "http://127.0.0.1:8787";
 "http://localhost:4318" = "http://localhost:4318";
 "iPad companion" = "iPad 配套应用";
 "id: %@" = "ID：%1$@";
@@ -3577,8 +3535,6 @@
 "info" = "信息";
 "install from lockfile" = "从锁文件安装";
 "installed" = "已安装";
-"installed, failed verification" = "已安装，验证失败";
-"installed, verified" = "已安装，已验证";
 "instructions from %@" = "来自 %1$@ 的指令";
 "isolate per worktree" = "按工作树隔离";
 "kept" = "已保留";
@@ -3610,7 +3566,6 @@
 "needs key" = "需要密钥";
 "new value" = "新值";
 "not available" = "不可用";
-"not installed" = "未安装";
 "note" = "备注";
 "note: %@" = "注：%1$@";
 "nothing new for %@" = "%1$@ 没有新内容";
@@ -3691,7 +3646,6 @@
 "via %@, %@" = "通过 %1$@，%2$@";
 "waiting for remote graph…" = "正在等待远程图谱…";
 "warning" = "警告";
-"workspace, %@" = "工作区，%1$@";
 "|" = "|";
 "~%lld min" = "~%1$lld 分钟";
 "~/.harn/keys/release-signer.pem.pub or signer fingerprint" = "~/.harn/keys/release-signer.pem.pub 或签名者指纹";

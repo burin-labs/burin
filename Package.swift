@@ -245,7 +245,6 @@ let package = Package(
         // On macOS, os.Logger is used directly and swift-log is dead weight
         // (no call sites), so there is no runtime cost.
         .package(url: "https://github.com/apple/swift-log.git", from: "1.6.0"),
-        .package(url: "https://github.com/swift-server/async-http-client.git", .upToNextMinor(from: "1.36.0")),
 
         // HELD at 4.5.0: 4.5.1 was published 2026-07-16, inside the 7-day
         // dependabot cooldown in .github/dependabot.yml. Eligible 2026-07-23.
@@ -286,7 +285,6 @@ let package = Package(
                 "CSQLite",
                 "CBurinConfigFile",
                 "BurinHostCoreBindings",
-                .product(name: "AsyncHTTPClient", package: "async-http-client"),
                 .product(name: "Crypto", package: "swift-crypto"),
                 .product(name: "Yams", package: "Yams"),
                 .product(name: "TOMLDecoder", package: "TOMLDecoder"),

@@ -13,7 +13,6 @@ final class SessionInputsController: ObservableObject {
     @Published var requestedName: String?
     var synchronize: ((HostSessionInputs) async throws -> Void)?
     var onWindowClose: (() -> Void)?
-    var onReset: ((HostSessionInputs) -> Void)?
     private var generation = UUID()
     private var windowID: ObjectIdentifier?
     private var windowCloseSubscription: AnyCancellable?
@@ -87,7 +86,6 @@ final class SessionInputsController: ObservableObject {
         generation = UUID()
         isSaving = false
         storage.close()
-        onReset?(storage)
         storage = HostSessionInputs(mayOpenSavedCredentials: !SystemCredentialAccessPolicy.isDisabled())
         notice = nil
         requestedName = nil

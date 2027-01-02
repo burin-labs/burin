@@ -76,7 +76,7 @@ if ! CORE_BUNDLE_BIN="$(harn_bundle_resolve_multicall_bin \
   "${ROOT_DIR}/Sources/BurinCore/Resources/bin")"; then
   exit 1
 fi
-harn_bundle_stage_multicall_bin "$CORE_BUNDLE_BIN" "$APP_BIN" "../../Helpers/${burin_cli_helper_name}"
+harn_bundle_stage_multicall_bin "$APP_BIN" "../../Helpers/${burin_cli_helper_name}"
 rm -rf "$CORE_BUNDLE_BIN"
 # A helper built before it carried Harn answers as Burin.
 harn_bundle_smoke_multicall_dispatch "$APP_BIN"

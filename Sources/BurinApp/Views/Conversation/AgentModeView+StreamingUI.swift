@@ -13,6 +13,8 @@ import BurinCore
 struct AgentMessageBubble: View {
     let entry: ChatEntry
     var onRetryUnsent: (() -> Void)?
+    /// Set on the row of a stopped run that can be retried.
+    var retries: ConversationManager?
 
     var body: some View {
         switch entry.kind {
@@ -124,7 +126,7 @@ struct AgentMessageBubble: View {
                     .accessibilityLabel(
                         L10n.Chat.noticeAccessibility(String(NoticeLinkText.attributed(entry.text).characters))
                     )
-                NoticeActions(entry: entry)
+                NoticeActions(entry: entry, retries: retries)
             }
             .frame(maxWidth: 700, alignment: .leading)
 
@@ -135,19 +137,26 @@ struct AgentMessageBubble: View {
     }
 }
 
-/// The next step under a failed turn: the setting that fixes it.
+/// The next steps under a stopped turn.
 struct NoticeActions: View {
     let entry: ChatEntry
+    var retries: ConversationManager?
 
     var body: some View {
-        switch entry.notice?.remedy {
-        case .providerKeys:
-            settingsButton(L10n.Settings.modelsAndKeys, opens: .apiKeys)
-                .accessibilityHint("Open model and API key settings")
-        case .spendingLimit:
-            settingsButton(L10n.Settings.changeSpendingLimit, opens: .spendingLimit)
-        case nil:
-            EmptyView()
+        let remedies = entry.notice?.remedies ?? []
+        if retries != nil || remedies.contains(where: { $0 != .otherModel }) {
+            HStack(spacing: BurinSpacing.sm) {
+                if remedies.contains(.providerKeys) {
+                    settingsButton(L10n.Settings.modelsAndKeys, opens: .apiKeys)
+                        .accessibilityHint("Open model and API key settings")
+                }
+                if remedies.contains(.spendingLimit) {
+                    settingsButton(L10n.Settings.changeSpendingLimit, opens: .spendingLimit)
+                }
+                if let retries, let stoppedModel = entry.stoppedModel {
+                    OtherModelButton(conversation: retries, stoppedModel: stoppedModel)
+                }
+            }
         }
     }
 
@@ -155,6 +164,36 @@ struct NoticeActions: View {
         BurinActionButton(title: title, isCompact: true) {
             NotificationCenter.default.post(name: .openSettings, object: destination)
         }
+    }
+}
+
+/// Opens the model picker, then offers the stopped run again on the new model.
+/// An unsent message has its own button for that, so this one only goes away.
+struct OtherModelButton: View {
+    let conversation: ConversationManager
+    let stoppedModel: LLMModel
+    @ObservedObject private var registry = ModelRegistry.shared
+    @State private var isChoosing = false
+
+    var body: some View {
+        let isSameModel = registry.selectedModelId == stoppedModel.id && registry.selectedProvider == stoppedModel.provider
+        let isUnsent = conversation.entries.last { $0.kind == .userMessage }?.isUnsent == true
+        let title = isSameModel ? L10n.Chat.chooseModel : L10n.Chat.sendAgain
+        VStack {
+            if isSameModel || !isUnsent {
+                BurinActionButton(title: title, isCompact: true) {
+                    if isSameModel { isChoosing = true } else { conversation.retryLastResponse() }
+                }
+                .popover(isPresented: $isChoosing, arrowEdge: .bottom) {
+                    CatalogModelPickerContent(
+                        modelRegistry: registry, projectRoot: conversation.projectRoot,
+                        onSelection: { _ in isChoosing = false }
+                    )
+                    .frame(width: 590, height: 540)
+                }
+            }
+        }
+        .onChange(of: title) { AccessibilityNotification.Announcement(title).post() }
     }
 }
 

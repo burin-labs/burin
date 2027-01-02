@@ -1,18 +1,18 @@
+"This link is for the local agent server, which Burin no longer has." = "This link is for the local agent server, which Burin no longer has.";
 "Trust this folder to use Git here." = "Trust this folder to use Git here.";
 "Trust this folder to run its code." = "Trust this folder to run its code.";
 "Burin stopped debugging because the folder is no longer trusted." = "Burin stopped debugging because the folder is no longer trusted.";
 "Burin stopped this reply because the folder is no longer trusted." = "Burin stopped this reply because the folder is no longer trusted.";
 "The model returned no code for %@. Nothing was changed." = "The model returned no code for %@. Nothing was changed.";
 "Burin could not edit %@. Nothing was changed." = "Burin could not edit %@. Nothing was changed.";
+"The model gave no answer. Nothing was reviewed." = "The model gave no answer. Nothing was reviewed.";
+"Burin could not review these changes." = "Burin could not review these changes.";
+"Burin reviews up to %lld characters at a time. Not reviewed, or only in part: %@" = "Burin reviews up to %1$lld characters at a time. Not reviewed, or only in part: %2$@";
+"Burin stopped this review because the folder is no longer trusted." = "Burin stopped this review because the folder is no longer trusted.";
 "Burin stopped this edit because the folder is no longer trusted." = "Burin stopped this edit because the folder is no longer trusted.";
 "The code in %@ changed while Burin was working. Nothing was replaced." = "The code in %@ changed while Burin was working. Nothing was replaced.";
-"Open %@ to accept this edit. Nothing was replaced." = "Open %@ to accept this edit. Nothing was replaced.";
 "A server it started in the background may still be running." = "A server it started in the background may still be running.";
 "Code intelligence is off until you trust it." = "Code intelligence is off until you trust it.";
-"local agent server" = "local agent server";
-"Using the token from %@. It is not saved." = "Using the token from %1$@. It is not saved.";
-"Burin could not check for a saved token. Nothing was changed." = "Burin could not check for a saved token. Nothing was changed.";
-"Remove saved token" = "Remove saved token";
 "Replace your saved %@ key?" = "Replace your saved %1$@ key?";
 "Burin could not check for a saved %@ key. Save this one anyway?" = "Burin could not check for a saved %1$@ key. Save this one anyway?";
 "A replaced key cannot be recovered from Burin." = "A replaced key cannot be recovered from Burin.";
@@ -72,13 +72,11 @@
 "%@ GiB mounted at %@" = "%1$@ GiB mounted at %2$@";
 "%@ advisory: %@" = "%1$@ advisory: %2$@";
 "%@ advisory: %@. %@" = "%1$@ advisory: %2$@. %3$@";
-"%@ could not start on this Mac, so this run uses %@. Start it and reselect %@ for the higher-quality local model." = "%1$@ could not start on this Mac, so this run uses %2$@. Start it and reselect %3$@ for the higher-quality local model.";
 "%@ credential" = "%1$@ credential";
 "%@ hunk %lld of %lld" = "%1$@ hunk %2$lld of %3$lld";
 "%@ in, %@ out" = "%1$@ in, %2$@ out";
 "%@ is a route its provider does not train on." = "%1$@ is a route its provider does not train on.";
 "%@ is a route its provider trains on." = "%1$@ is a route its provider trains on.";
-"%@ is not available on this Mac; using %@ instead." = "%1$@ is not available on this Mac; using %2$@ instead.";
 "%@ is required for %@ deploys." = "%1$@ is required for %2$@ deploys.";
 "%@ is required." = "%1$@ is required.";
 "%@ is retired and cannot be selected for new conversations." = "%1$@ is retired and cannot be selected for new conversations.";
@@ -284,7 +282,6 @@
 "AI-assisted project creation" = "AI-assisted project creation";
 "API key provider" = "API key provider";
 "API keys" = "API keys";
-"API token" = "API token";
 "About" = "About";
 "About Burin Code" = "About Burin Code";
 "Accept" = "Accept";
@@ -430,9 +427,6 @@
 "Anthropic" = "Anthropic";
 "Anthropic API key" = "Anthropic API key";
 "Any configured hosted model" = "Any configured hosted model";
-"Apache-2.0, ungated. Opt-in local encoder — fetched on install, never bundled." = "Apache-2.0, ungated. Opt-in local encoder — fetched on install, never bundled.";
-"Apache-2.0, ungated. Recommended default — no account or license gate." = "Apache-2.0, ungated. Recommended default — no account or license gate.";
-"Apache-2.0, ungated. Recommended default; no account or license gate." = "Apache-2.0, ungated. Recommended default; no account or license gate.";
 "App version" = "App version";
 "Appearance" = "Appearance";
 "Appearance mode" = "Appearance mode";
@@ -492,11 +486,6 @@
 "Atom A" = "Atom A";
 "Atom B" = "Atom B";
 "Attach an image or mention a file" = "Attach an image or mention a file";
-"Attach session to conversation" = "Attach session to conversation";
-"Attach to Local Agent Server" = "Attach to Local Agent Server";
-"Attach to Local Agent Server…" = "Attach to Local Agent Server…";
-"Attach to a running burin serve instance to inspect sessions, events, and respond to permission requests as a peer client." = "Attach to a running burin serve instance to inspect sessions, events, and respond to permission requests as a peer client.";
-"Attached session %@" = "Attached session %1$@";
 "Attachment" = "Attachment";
 "Attachments" = "Attachments";
 "Attempt" = "Attempt";
@@ -819,12 +808,10 @@
 "Connect" = "Connect";
 "Connect all" = "Connect all";
 "Connect or run an MCP server, then refresh the catalog." = "Connect or run an MCP server, then refresh the catalog.";
-"Connect to this Burin server?" = "Connect to this Burin server?";
 "Connected" = "Connected";
 "Connected as %@" = "Connected as %1$@";
 "Connected locally" = "Connected locally";
 "Connecting..." = "Connecting...";
-"Connecting…" = "Connecting…";
 "Connector bindings" = "Connector bindings";
 "Connector health" = "Connector health";
 "Connectors" = "Connectors";
@@ -872,7 +859,6 @@
 "Copy as SVG" = "Copy as SVG";
 "Copy atom id" = "Copy atom id";
 "Copy code" = "Copy code";
-"Copy event JSON" = "Copy event JSON";
 "Copy file path" = "Copy file path";
 "Copy file reference" = "Copy file reference";
 "Copy install command" = "Copy install command";
@@ -881,7 +867,6 @@
 "Copy request ID %@" = "Copy request ID %1$@";
 "Copy row" = "Copy row";
 "Copy run as JSON Lines" = "Copy run as JSON Lines";
-"Copy session ID" = "Copy session ID";
 "Cost" = "Cost";
 "Cost / 1,000" = "Cost / 1,000";
 "Cost budget" = "Cost budget";
@@ -905,7 +890,6 @@
 "Could not read privacy choices. Model requests cannot start until the privacy settings are repaired." = "Could not read privacy choices. Model requests cannot start until the privacy settings are repaired.";
 "Could not read theme file: %@" = "Could not read theme file: %1$@";
 "Could not read working copy of file." = "Could not read working copy of file.";
-"Could not remove this window’s inputs from the attached session. Close that session on its server to revoke them." = "Could not remove this window’s inputs from the attached session. Close that session on its server to revoke them.";
 "Could not rename to \"%@\". An item with that name may already exist, or the location is not writable." = "Could not rename to \"%1$@\". An item with that name may already exist, or the location is not writable.";
 "Could not resolve a GitHub origin repository for %@." = "Could not resolve a GitHub origin repository for %1$@.";
 "Could not save file caption settings. Check that your Burin settings file is writable." = "Could not save file caption settings. Check that your Burin settings file is writable.";
@@ -1193,7 +1177,7 @@
 "Event" = "Event";
 "Event %@" = "Event %1$@";
 "Events" = "Events";
-"Everything in Spotlight, plus an on-device classifier that scores untrusted content for injection with a built-in heuristic. A flagged score also gates injection->write attacks." = "Everything in Spotlight, plus an on-device classifier that scores untrusted content for injection with a built-in heuristic. A flagged score also gates injection->write attacks.";
+"Everything in Spotlight, plus a check that looks for suspicious wording in outside content. When it finds some, the agent must also ask before changing files. It only knows common phrases, so it can miss things." = "Everything in Spotlight, plus a check that looks for suspicious wording in outside content. When it finds some, the agent must also ask before changing files. It only knows common phrases, so it can miss things.";
 "Everything in Spotlight, plus per-line marking of untrusted content for the strongest framing." = "Everything in Spotlight, plus per-line marking of untrusted content for the strongest framing.";
 "Evidence" = "Evidence";
 "Evidence gap, %@" = "Evidence gap, %1$@";
@@ -1249,7 +1233,6 @@
 "Extend the column selection up" = "Extend the column selection up";
 "Extending" = "Extending";
 "Extensions" = "Extensions";
-"External (default)" = "External (default)";
 "External key" = "External key";
 "Extra high" = "Extra high";
 "Failed" = "Failed";
@@ -1339,7 +1322,6 @@
 "Focus the AI Chat sidebar; your next chat submission becomes the debug task" = "Focus the AI Chat sidebar; your next chat submission becomes the debug task";
 "Focus the chat" = "Focus the chat";
 "Focus this editor pane" = "Focus this editor pane";
-"Focused session" = "Focused session";
 "Fold" = "Fold";
 "Fold %lld library frames" = "Fold %1$lld library frames";
 "Fold lib/ and stdlib frames" = "Fold lib/ and stdlib frames";
@@ -1419,7 +1401,6 @@
 "Governed by project configuration; implicit context caching is on by default in the serving region." = "Governed by project configuration; implicit context caching is on by default in the serving region.";
 "Graph diff" = "Graph diff";
 "Grounded read-only investigation" = "Grounded read-only investigation";
-"Prompt-injection protection models" = "Prompt-injection protection models";
 "HEAD" = "HEAD";
 "HTML body" = "HTML body";
 "HTTP" = "HTTP";
@@ -1444,7 +1425,6 @@
 "Harn probe did not emit a JSON result: %@" = "Harn probe did not emit a JSON result: %1$@";
 "Harn probe emitted an invalid JSON result: %@" = "Harn probe emitted an invalid JSON result: %1$@";
 "Harn probe failed with exit code %d: %@" = "Harn probe failed with exit code %1$d: %2$@";
-"Harn runtime" = "Harn runtime";
 "Harn sessions live / total" = "Harn sessions live / total";
 "Harn skills" = "Harn skills";
 "Harn tests" = "Harn tests";
@@ -1467,8 +1447,6 @@
 "Hide the inline diff preview" = "Hide the inline diff preview";
 "Hide the replacement field" = "Hide the replacement field";
 "High" = "High";
-"Higher recall, but GATED — needs Hugging Face access + HF_TOKEN." = "Higher recall, but GATED — needs Hugging Face access + HF_TOKEN.";
-"Higher recall, gated by Hugging Face access and HF_TOKEN." = "Higher recall, gated by Hugging Face access and HF_TOKEN.";
 "Hints" = "Hints";
 "Home" = "Home";
 "Home / panel" = "Home / panel";
@@ -1511,7 +1489,6 @@
 "Imported from" = "Imported from";
 "In" = "In";
 "In merge queue" = "In merge queue";
-"In-process" = "In-process";
 "Inactive" = "Inactive";
 "Inbox" = "Inbox";
 "Include a screenshot of this window" = "Include a screenshot of this window";
@@ -1622,12 +1599,10 @@
 "Last 24h" = "Last 24h";
 "Last 7 days" = "Last 7 days";
 "Last hour" = "Last hour";
-"Last refreshed" = "Last refreshed";
 "Last scanned: %@" = "Last scanned: %1$@";
 "Latest file" = "Latest file";
 "Launch" = "Launch";
 "Launch %@ debug session" = "Launch %1$@ debug session";
-"Launch harn serve api for the current project. The server survives IDE quit so long-running agent loops keep making progress." = "Launch harn serve api for the current project. The server survives IDE quit so long-running agent loops keep making progress.";
 "Launch: scripts/local-mlx-qwen36-27b.sh start (port 8002). Set BURIN_AUTO_START_MLX=1 to auto-launch on first chat." = "Launch: scripts/local-mlx-qwen36-27b.sh start (port 8002). Set BURIN_AUTO_START_MLX=1 to auto-launch on first chat.";
 "Layered Context Stack" = "Layered Context Stack";
 "Layers:" = "Layers:";
@@ -1669,7 +1644,6 @@
 "Loading execution evidence…" = "Loading execution evidence…";
 "Loading fixes..." = "Loading fixes...";
 "Loading folder contents" = "Loading folder contents";
-"Loading guard catalog" = "Loading guard catalog";
 "Loading marketplace…" = "Loading marketplace…";
 "Loading models…" = "Loading models…";
 "Loading pull requests..." = "Loading pull requests...";
@@ -1679,7 +1653,7 @@
 "Loading widget..." = "Loading widget...";
 "Loading…" = "Loading…";
 "Local" = "Local";
-"Local ML" = "Local ML";
+"Word check" = "Word check";
 "Local bundle" = "Local bundle";
 "Local endpoint. The API documents no retention or training control because no third party receives the request." = "Local endpoint. The API documents no retention or training control because no third party receives the request.";
 "Local history" = "Local history";
@@ -1702,7 +1676,6 @@
 "Manage Worktrees" = "Manage Worktrees";
 "Manage Worktrees..." = "Manage Worktrees...";
 "Manage personas..." = "Manage personas...";
-"Chats don't use these models yet, so none can be installed here." = "Chats don't use these models yet, so none can be installed here.";
 "Manifest" = "Manifest";
 "Manifest default (%@)" = "Manifest default (%1$@)";
 "Manifest file" = "Manifest file";
@@ -1815,7 +1788,6 @@
 "Needs setup" = "Needs setup";
 "Needs setup." = "Needs setup.";
 "Never" = "Never";
-"Never refreshed" = "Never refreshed";
 "New" = "New";
 "New Canvas" = "New Canvas";
 "New commits arrived. Check that your line comments are still on the right lines." = "New commits arrived. Check that your line comments are still on the right lines.";
@@ -1840,7 +1812,6 @@
 "Next" = "Next";
 "Next Tab" = "Next Tab";
 "Next match" = "Next match";
-"Next response variant" = "Next response variant";
 "Next tab" = "Next tab";
 "Nitpick" = "Nitpick";
 "No" = "No";
@@ -1936,7 +1907,6 @@
 "No pending changes" = "No pending changes";
 "No pending fragments" = "No pending fragments";
 "No pending handoffs" = "No pending handoffs";
-"No pending permission requests." = "No pending permission requests.";
 "No pending requests" = "No pending requests";
 "No personas available" = "No personas available";
 "No problems found" = "No problems found";
@@ -1947,7 +1917,6 @@
 "No protected details saved" = "No protected details saved";
 "No pull requests" = "No pull requests";
 "No queued keys" = "No queued keys";
-"No recent events." = "No recent events.";
 "No recorded model calls in this run." = "No recorded model calls in this run.";
 "No recorded retry attempts." = "No recorded retry attempts.";
 "No recorded runs" = "No recorded runs";
@@ -1964,7 +1933,6 @@
 "No saved inputs" = "No saved inputs";
 "No secrets in this conversation" = "No secrets in this conversation";
 "No sessions yet" = "No sessions yet";
-"No sessions yet. Use burin attach or send a task from another client." = "No sessions yet. Use burin attach or send a task from another client.";
 "No settings found" = "No settings found";
 "No skills resolved. Install one above, or add a SKILL.md under .burin/skills/<name>/." = "No skills resolved. Install one above, or add a SKILL.md under .burin/skills/<name>/.";
 "No slices to review" = "No slices to review";
@@ -2009,6 +1977,7 @@
 "Not selected" = "Not selected";
 "Not selected for restore" = "Not selected for restore";
 "Not sent" = "Not sent";
+"No answer" = "No answer";
 "Not set" = "Not set";
 "Notebook cell" = "Notebook cell";
 "Notes" = "Notes";
@@ -2084,7 +2053,6 @@
 "Open a side by side comparison for this conflict" = "Open a side by side comparison for this conflict";
 "Open a workspace before deploying." = "Open a workspace before deploying.";
 "Open a workspace to see project-scoped rules." = "Open a workspace to see project-scoped rules.";
-"Open agent attach…" = "Open agent attach…";
 "Open agent pane from here" = "Open agent pane from here";
 "Open all search results in a multibuffer for batch editing" = "Open all search results in a multibuffer for batch editing";
 "Open another terminal tab" = "Open another terminal tab";
@@ -2177,7 +2145,6 @@
 "Opted out" = "Opted out";
 "Optional" = "Optional";
 "Optional JSON input" = "Optional JSON input";
-"Optional bearer token" = "Optional bearer token";
 "Optional label" = "Optional label";
 "Optional lists" = "Optional lists";
 "Optional reason — recorded in the worker's instruction history." = "Optional reason — recorded in the worker's instruction history.";
@@ -2253,7 +2220,6 @@
 "Pending approval requests" = "Pending approval requests";
 "Pending changes: %lld" = "Pending changes: %1$lld";
 "Pending comments: %lld" = "Pending comments: %1$lld";
-"Pending permission requests" = "Pending permission requests";
 "Pending review" = "Pending review";
 "Per-model breakdown" = "Per-model breakdown";
 "Per-run audit" = "Per-run audit";
@@ -2306,7 +2272,6 @@
 "Preview unavailable." = "Preview unavailable.";
 "Previous Tab" = "Previous Tab";
 "Previous match" = "Previous match";
-"Previous response variant" = "Previous response variant";
 "Previous tab" = "Previous tab";
 "Priority" = "Priority";
 "Privacy" = "Privacy";
@@ -2342,7 +2307,6 @@
 "Prompts" = "Prompts";
 "Proposed" = "Proposed";
 "Protected personal details" = "Protected personal details";
-"Protocol" = "Protocol";
 "Provenance" = "Provenance";
 "Provider" = "Provider";
 "Provider credential is available." = "Provider credential is available.";
@@ -2408,7 +2372,6 @@
 "Receipt (redacted)" = "Receipt (redacted)";
 "Receipts" = "Receipts";
 "Recent Projects" = "Recent Projects";
-"Recent events" = "Recent events";
 "Recent files" = "Recent files";
 "Recent projects" = "Recent projects";
 "Recently opened" = "Recently opened";
@@ -2839,7 +2802,6 @@
 "Send the selection to chat" = "Send the selection to chat";
 "Send this diagnostic to the AI assistant for a fix suggestion" = "Send this diagnostic to the AI assistant for a fix suggestion";
 "Send this suggested prompt to the agent" = "Send this suggested prompt to the agent";
-"Server" = "Server";
 "Servers and toggles are saved to mcp.json." = "Servers and toggles are saved to mcp.json.";
 "Service command" = "Service command";
 "Service commands" = "Service commands";
@@ -3022,7 +2984,6 @@
 "Start debugging" = "Start debugging";
 "Start fresh" = "Start fresh";
 "Start local server" = "Start local server";
-"Start local server…" = "Start local server…";
 "Start on-device dictation" = "Start on-device dictation";
 "Start the local runtime for %@, then choose this model." = "Start the local runtime for %1$@, then choose this model.";
 "Start the orchestrator or load a workspace with registered manifest triggers." = "Start the orchestrator or load a workspace with registered manifest triggers.";
@@ -3045,10 +3006,8 @@
 "Steps" = "Steps";
 "Steps: %lld" = "Steps: %1$lld";
 "Stop" = "Stop";
-"Stop %@. Active sessions will be terminated." = "Stop %1$@. Active sessions will be terminated.";
 "Stop Generation" = "Stop Generation";
 "Stop highlighting this failure" = "Stop highlighting this failure";
-"Stop local server" = "Stop local server";
 "Stop on entry" = "Stop on entry";
 "Stop on-device dictation" = "Stop on-device dictation";
 "Stop the current agent operation" = "Stop the current agent operation";
@@ -3567,7 +3526,6 @@
 "hint=%@" = "hint=%1$@";
 "host" = "host";
 "http://127.0.0.1:8000" = "http://127.0.0.1:8000";
-"http://127.0.0.1:8787" = "http://127.0.0.1:8787";
 "http://localhost:4318" = "http://localhost:4318";
 "iPad companion" = "iPad companion";
 "id: %@" = "id: %1$@";
@@ -3577,8 +3535,6 @@
 "info" = "info";
 "install from lockfile" = "install from lockfile";
 "installed" = "installed";
-"installed, failed verification" = "installed, failed verification";
-"installed, verified" = "installed, verified";
 "instructions from %@" = "instructions from %1$@";
 "isolate per worktree" = "isolate per worktree";
 "kept" = "kept";
@@ -3610,7 +3566,6 @@
 "needs key" = "needs key";
 "new value" = "new value";
 "not available" = "not available";
-"not installed" = "not installed";
 "note" = "note";
 "note: %@" = "note: %1$@";
 "nothing new for %@" = "nothing new for %1$@";
@@ -3691,7 +3646,6 @@
 "via %@, %@" = "via %1$@, %2$@";
 "waiting for remote graph…" = "waiting for remote graph…";
 "warning" = "warning";
-"workspace, %@" = "workspace, %1$@";
 "|" = "|";
 "~%lld min" = "~%1$lld min";
 "~/.harn/keys/release-signer.pem.pub or signer fingerprint" = "~/.harn/keys/release-signer.pem.pub or signer fingerprint";

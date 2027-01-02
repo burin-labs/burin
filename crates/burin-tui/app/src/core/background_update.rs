@@ -53,14 +53,15 @@ pub struct PendingCheckpointSubmission {
     /// The prompt text as it will be sent (an images-only turn carries its
     /// generated label here).
     pub text: String,
-    /// The ACP content blocks built from the composer's chips and images.
+    /// The ACP content blocks built from the composer's chips and images. They
+    /// go back to the composer if the checkpoint fails or the user cancels, so
+    /// a failure never eats their prompt.
     pub blocks: Vec<serde_json::Value>,
-    /// The raw line the user typed, restored to the composer if the checkpoint
-    /// fails or the user cancels, so a failure never eats their prompt.
-    pub typed_prompt: String,
     /// The transcript bubble echoed on Enter, retracted if the turn never
     /// starts.
     pub echoed_message_id: String,
+    /// The mode shown when it was sent.
+    pub mode: burin_tui_state::AgentMode,
     /// Which checkpoint worker this submission waits on. Unique per submit.
     pub ticket: u64,
 }

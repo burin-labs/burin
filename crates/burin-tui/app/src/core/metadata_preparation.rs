@@ -35,7 +35,7 @@ fn host_call_name(params: &Value) -> &str {
 /// Whether the interactive loop answers this host request itself rather than
 /// through the responder.
 ///
-/// These are questions the loop puts on a card, so they
+/// These are questions the loop puts on a card, or asks it about its cards, so they
 /// are decided on the loop by construction and never reach a worker. Every
 /// other host request is host *work*, and host work does not belong on the
 /// input/render thread.
@@ -47,7 +47,7 @@ fn loop_owned_request(interactive: bool, method: &str, params: &Value) -> bool {
         || (method == "host/call"
             && matches!(
                 host_call_name(params),
-                "permission.request" | "interaction.ask"
+                "permission.request" | "permission.shows_card" | "interaction.ask"
             ))
 }
 
@@ -121,7 +121,10 @@ mod tests {
     use tokio::time::{timeout, Duration};
 
     use super::*;
-    use crate::core::{run_core, App, AppInput};
+    use crate::core::{run_core_with_mode, App, AppInput};
+
+    /// How long a held host call waits before it reports the loop as stuck.
+    const STUCK_LOOP_LIMIT: Duration = Duration::from_secs(5);
 
     struct BlockingHostProbe {
         started: Notify,
@@ -140,13 +143,16 @@ mod tests {
 
         fn block_until_released(&self) {
             self.started.notify_one();
-            let mut released = self.released.lock().expect("host probe mutex poisoned");
-            while !*released {
-                released = self
-                    .release_ready
-                    .wait(released)
-                    .expect("host probe mutex poisoned");
-            }
+            let released = self.released.lock().expect("host probe mutex poisoned");
+            let (released, wait) = self
+                .release_ready
+                .wait_timeout_while(released, STUCK_LOOP_LIMIT, |released| !*released)
+                .expect("host probe mutex poisoned");
+            drop(released);
+            assert!(
+                !wait.timed_out(),
+                "the host call held the input and render loop"
+            );
         }
 
         async fn wait_until_started(&self) {
@@ -159,7 +165,6 @@ mod tests {
         }
     }
 
-    #[derive(Clone)]
     struct BlockingHostResponder {
         probe: Arc<BlockingHostProbe>,
         blocking_call: &'static str,
@@ -176,15 +181,20 @@ mod tests {
     }
 
     /// A host call that takes a long time must not take the keyboard and the
-    /// screen with it.
+    /// screen with it, in the terminal app or in a run without a keyboard.
     ///
+    /// `project.skills` (a walk over skill folders) stands in for every host
+    /// call that is not the one snapshot request the loop used to special-case.
+    async fn blocking_host_call_does_not_hold_the_input_render_loop(blocking_call: &'static str) {
+        for interactive in [true, false] {
+            drive_during_blocked_host_call(blocking_call, interactive).await;
+        }
+    }
+
     /// The probe blocks inside `respond` until this test releases it. If the
     /// loop answers the request inline, the `Resize` input below is never read
-    /// and no frame is drawn, so the `render_rx.recv()` never resolves and the
-    /// two-second timeout fires. `project.skills` (a walk over skill folders)
-    /// stands in for every host call that is not the one snapshot request the
-    /// loop used to special-case.
-    async fn blocking_host_call_does_not_hold_the_input_render_loop(blocking_call: &'static str) {
+    /// and no frame is drawn, so the probe is never released and fails the test.
+    async fn drive_during_blocked_host_call(blocking_call: &'static str, interactive: bool) {
         let (transport, mut request_rx) = ChannelTransport::for_test();
         let probe = Arc::new(BlockingHostProbe::new());
         let responder = BlockingHostResponder {
@@ -192,7 +202,7 @@ mod tests {
             blocking_call,
         };
         let keymap = KeyMap::defaults();
-        let (key_tx, key_rx) = mpsc::unbounded_channel();
+        let (key_tx, mut key_rx) = mpsc::unbounded_channel();
         let (frame_tx, mut frame_rx) = mpsc::unbounded_channel();
         let (render_tx, mut render_rx) = mpsc::unbounded_channel();
         let mut app = App::new();
@@ -231,13 +241,14 @@ mod tests {
             drop(key_tx);
         };
 
-        let run = run_core(
+        let run = run_core_with_mode(
             &mut app,
             &transport,
-            key_rx,
+            &mut key_rx,
             &mut frame_rx,
             &keymap,
-            &responder,
+            Arc::new(responder),
+            interactive,
             |_| {
                 let _ = render_tx.send(());
                 Ok(())

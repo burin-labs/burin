@@ -28,8 +28,7 @@ public enum ProjectArtifactStore {
     /// onto it and append product artifacts (review decisions, corrections) into
     /// a shared `.burin` that is scratch, never a user project. Two guards keep
     /// the walk off scratch, both fully portable with no hardcoded paths:
-    ///   - it stops at `FileManager.temporaryDirectory` (matching
-    ///     `BurinFileOpenResolver`'s #4378 fix), and
+    ///   - it stops where `BurinFileOpenResolver` does, and
     ///   - it rejects any marker-bearing candidate whose directory is
     ///     world-writable + sticky (`+t`) — the defining mode of `/tmp`,
     ///     `/private/tmp`, `/var/tmp`, `/dev/shm` — which the boundary alone
@@ -39,15 +38,15 @@ public enum ProjectArtifactStore {
     static func resolveProjectRoot(
         forFile filePath: String,
         fileManager: FileManager = .default,
-        boundaryDirectory: URL? = nil
+        boundaries: [String] = BurinPlatformPaths.projectSearchBoundaries()
     ) -> String? {
-        let stopPath = canonicalPath((boundaryDirectory ?? fileManager.temporaryDirectory).path)
+        let stopPaths = Set(boundaries.map(canonicalPath))
         var currentURL = URL(fileURLWithPath: filePath).deletingLastPathComponent()
         while currentURL.path != "/" {
             // Compare canonically so the macOS `/tmp` -> `/private/tmp` (and
             // `/var` -> `/private/var`) symlink divergence cannot let the walk
             // step past the boundary undetected.
-            if canonicalPath(currentURL.path) == stopPath {
+            if stopPaths.contains(canonicalPath(currentURL.path)) {
                 return nil
             }
             let hasMarker = fileManager.fileExists(atPath: currentURL.appendingPathComponent(".burin").path)

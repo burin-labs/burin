@@ -191,7 +191,6 @@ final class NativeRewindAcceptanceTests: XCTestCase {
             XCTAssertEqual(git.terminationStatus, 0, "git \(arguments)")
         }
         addTeardownBlock {
-            try? await ExternalHarnRuntime().shutdown(workspaceRoot: root.path)
             try? FileManager.default.removeItem(at: root)
         }
         return root

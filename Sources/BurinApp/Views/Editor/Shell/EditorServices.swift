@@ -16,7 +16,6 @@ final class EditorServices: ObservableObject {
     let sessionReadiness: BurinSessionReadiness
     let terminalTabManager = TerminalTabManager()
     let ambientAdvisor = AmbientAdvisorController()
-    let splitState = EditorSplitState()
     let harnSidebarStore = HarnOrchestratorSidebarStore()
     let workflowProposalStore = WorkflowProposalSidebarStore()
     let crystallizationInboxStore = CrystallizationInboxStore()
@@ -63,29 +62,69 @@ final class EditorServices: ObservableObject {
         let count = commandViews[name, default: 0] + change
         commandViews[name] = count > 0 ? count : nil
         ProjectWindows.shared.updateCommands()
-        if name == .focusAIChatInput { insertWaitingTexts() }
+        if name == .focusAIChatInput { updateMessageBox() }
     }
 
-    /// Texts for the message box, which may not be on screen yet.
-    private var textsForMessageBox: [String] = []
+    /// What the message box gets with the keyboard. It may not be on screen yet.
+    private var waitingForMessageBox: (texts: [String], start: String, asked: Date)?
 
     static let buildRequest = "Run the build command for this project and report any errors."
 
     /// Opens the chat and adds to what is in its message box. Only the person sends it.
     func fillMessageBox(_ text: String) {
-        textsForMessageBox.append(text)
+        waitingForMessageBox = ((waitingForMessageBox?.texts ?? []) + [text], "", .now)
         NotificationCenter.default.post(name: .focusAIChat, object: self)
-        insertWaitingTexts()
+        updateMessageBox()
     }
 
-    private func insertWaitingTexts() {
+    /// Gives the message box the keyboard. `start` goes only into an empty one.
+    func focusMessageBox(start: String = "") {
+        waitingForMessageBox = (waitingForMessageBox?.texts ?? [], start, .now)
+        updateMessageBox()
+    }
+
+    private func updateMessageBox() {
         DispatchQueue.main.async { [self] in
-            guard commandViews[.focusAIChatInput] != nil, !textsForMessageBox.isEmpty else { return }
-            let text = textsForMessageBox.joined(separator: "\n")
-            textsForMessageBox = []
+            guard commandViews[.focusAIChatInput] != nil, let (texts, start, asked) = waitingForMessageBox else { return }
+            waitingForMessageBox = nil
+            // A box that comes much later must not take the keyboard. Texts stay.
+            guard !texts.isEmpty || asked.timeIntervalSinceNow > -5 else { return }
+            let text = texts.isEmpty ? start : texts.joined(separator: "\n")
+            putCaretAtEndOfMessageBox()
             NotificationCenter.default.post(
-                name: .focusAIChatInput, object: conversation, userInfo: [AssistiveCommandUserInfoKey.insertText: text]
+                name: .focusAIChatInput, object: text.isEmpty ? self : conversation,
+                userInfo: [
+                    AssistiveCommandUserInfoKey.insertText: text,
+                    AssistiveCommandUserInfoKey.onlyIfEmpty: texts.isEmpty
+                ]
             )
+        }
+    }
+
+    private var messageBoxCaret: AnyCancellable?
+
+    /// A text field selects its text when it gets the keyboard, and the first
+    /// key would replace it all. Nothing to do if the box has the keyboard already.
+    /// The selecting is over one turn after the change, or when a key or click comes.
+    func putCaretAtEndOfMessageBox() {
+        var field: NSTextView?
+        let finish = { [weak self] in
+            field?.moveToEndOfDocument(nil)
+            self?.messageBoxCaret = nil
+        }
+        let caret = window?.publisher(for: \.firstResponder, options: .new)
+            .compactMap { ($0 as? NSTextView).flatMap { $0.isFieldEditor ? $0 : nil } }
+            .first()
+            .handleEvents(receiveOutput: { field = $0 })
+            .receive(on: DispatchQueue.main)
+            .sink { _ in finish() }
+        let input = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown]) { event in
+            finish()
+            return event
+        }
+        messageBoxCaret = AnyCancellable {
+            caret?.cancel()
+            if let input { NSEvent.removeMonitor(input) }
         }
     }
 
@@ -142,6 +181,10 @@ final class EditorServices: ObservableObject {
     let documents = OpenDocuments()
     let selection = SelectedFile()
     let caret = EditorCaret()
+    let codeDestination = CodeDestination()
+    private(set) lazy var inlineEdits = InlineEditService(documents: documents, split: selection.splitState) { [weak self] in
+        try await InlineEditService.askModel($0, filePath: $1, openProject: self?.projectPath)
+    }
     let paneSizes = WorkbenchPaneSizes(LayoutPreference.load())
     let windowButtonSpace = WindowButtonSpace()
 
@@ -210,7 +253,7 @@ extension EditorView {
     var gitHubService: GitHubService { services.gitHubService }
     var terminalTabManager: TerminalTabManager { services.terminalTabManager }
     var ambientAdvisor: AmbientAdvisorController { services.ambientAdvisor }
-    var splitState: EditorSplitState { services.splitState }
+    var splitState: EditorSplitState { services.selection.splitState }
     var harnSidebarStore: HarnOrchestratorSidebarStore { services.harnSidebarStore }
     var workflowProposalStore: WorkflowProposalSidebarStore { services.workflowProposalStore }
     var crystallizationInboxStore: CrystallizationInboxStore { services.crystallizationInboxStore }

@@ -27,7 +27,8 @@ extension AgentModeView {
         } else {
             AgentMessageBubble(
                 entry: entry,
-                onRetryUnsent: conversation.canRetry(entry) ? { conversation.retryLastResponse() } : nil
+                onRetryUnsent: conversation.canRetry(entry) ? { conversation.retryLastResponse() } : nil,
+                retries: conversation.offersRetry(at: entry) ? conversation : nil
             )
         }
     }

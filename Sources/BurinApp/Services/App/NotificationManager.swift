@@ -297,7 +297,8 @@ typealias NotificationSummarizing = @MainActor (
     _ projectRoot: String,
     _ sessionTitle: String,
     _ detail: String,
-    _ model: String
+    _ model: String,
+    _ sessionRoute: SessionTitleService.SessionRoute?
 ) async -> NotificationSummaryOutcome?
 
 @MainActor
@@ -342,13 +343,14 @@ class NotificationManager: ObservableObject {
         defaults: UserDefaults = .standard,
         localNotificationDeliverer: LocalNotificationDelivering = UserNotificationDeliverer(),
         settingsPath: String = NotificationSettings.configPath(),
-        summarize: @escaping NotificationSummarizing = { event, projectRoot, sessionTitle, detail, model in
+        summarize: @escaping NotificationSummarizing = { event, projectRoot, sessionTitle, detail, model, sessionRoute in
             await NotificationSummaryService.summarize(
                 event: event,
                 projectRoot: projectRoot,
                 sessionTitle: sessionTitle,
                 detail: detail,
-                model: model
+                model: model,
+                sessionRoute: sessionRoute
             )
         }
     ) {
@@ -494,6 +496,9 @@ class NotificationManager: ObservableObject {
     /// `passes_min_turn`): a sub-threshold turn is suppressed. `nil` means the
     /// duration is unknown (e.g. a session whose end time was never stamped) —
     /// the floor is skipped rather than suppressing on missing data.
+    ///
+    /// `sessionRoute` is the model the turn ran on, which the picker may have
+    /// left since. The summary goes to no other provider.
     func notifyAgentOutcome(
         outcome: AgentRunOutcome,
         isActive: Bool,
@@ -501,6 +506,7 @@ class NotificationManager: ObservableObject {
         body: String,
         detail: String? = nil,
         elapsedSeconds: Int? = nil,
+        sessionRoute: SessionTitleService.SessionRoute? = nil,
         userInfo: [String: String]
     ) {
         guard let event = outcome.notificationEvent else { return }
@@ -510,7 +516,10 @@ class NotificationManager: ObservableObject {
         if let elapsedSeconds, !settings.passesMinTurn(event: event, elapsedSeconds: elapsedSeconds) {
             return
         }
-        deliverToast(event: event, title: title, body: body, detail: detail, userInfo: userInfo, settings: settings)
+        deliverToast(
+            event: event, title: title, body: body, detail: detail, sessionRoute: sessionRoute,
+            userInfo: userInfo, settings: settings
+        )
     }
 
     /// Post a desktop notification when a session is waiting for the user
@@ -525,12 +534,16 @@ class NotificationManager: ObservableObject {
         title: String,
         body: String,
         detail: String? = nil,
+        sessionRoute: SessionTitleService.SessionRoute? = nil,
         userInfo: [String: String]
     ) {
         let settings = notificationSettings
         guard settings.channels.desktop else { return }
         guard settings.shouldNotify(event: .needsInput, isActive: NSApplication.shared.isActive) else { return }
-        deliverToast(event: .needsInput, title: title, body: body, detail: detail, userInfo: userInfo, settings: settings)
+        deliverToast(
+            event: .needsInput, title: title, body: body, detail: detail, sessionRoute: sessionRoute,
+            userInfo: userInfo, settings: settings
+        )
     }
 
     /// Deliver a turn-lifecycle toast, optionally replacing the plain body with a
@@ -546,6 +559,7 @@ class NotificationManager: ObservableObject {
         title: String,
         body: String,
         detail: String? = nil,
+        sessionRoute: SessionTitleService.SessionRoute? = nil,
         userInfo: [String: String],
         settings: NotificationSettings
     ) {
@@ -575,7 +589,8 @@ class NotificationManager: ObservableObject {
                 projectRoot,
                 body,
                 detail ?? "",
-                model
+                model,
+                sessionRoute
             )
             let urgency = baseUrgency.escalated(by: .from(outcome?.urgency))
             self.localNotificationDeliverer.deliver(

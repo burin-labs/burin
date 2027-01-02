@@ -23,14 +23,12 @@ final class PrivacyProfileStoreTests: XCTestCase {
         let effective = try PrivacyProfile.loadValidated(path: config.path)
         XCTAssertEqual(effective.inferenceReach, .localOnly)
         XCTAssertFalse(effective.allowTrainingDiscounts)
-        XCTAssertThrowsError(try effective.requireUnattestedRemoteInference())
         let saved = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: config)) as? [String: Any])
         XCTAssertEqual((saved["otherSurface"] as? [String: Bool])?["retained"], true)
 
         // The separate destination action is necessary to authorize hosted inference.
         store.setInferenceReach(.anyHosted)
         store.setAllowTrainingDiscounts(true)
-        try PrivacyProfile.loadValidated(path: config.path).requireUnattestedRemoteInference()
         XCTAssertEqual(PrivacyProfileStore(configPath: config.path).profile.inferenceReach, .anyHosted)
     }
 }

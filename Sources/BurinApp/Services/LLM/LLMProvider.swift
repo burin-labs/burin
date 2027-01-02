@@ -484,8 +484,7 @@ class ModelRegistry: ObservableObject {
         NotificationCenter.default.post(name: .modelChanged, object: nil)
     }
 
-    /// Start each turn from the persisted preference so a prior transient
-    /// preflight fallback never becomes the user's new choice.
+    /// Start each turn from the persisted preference.
     @discardableResult
     func beginTurnResolution() async -> Bool {
         if lastResolvedCatalog != providerRegistry.defaultSelectionIdentity || catalogSelectionError != nil {
@@ -496,15 +495,6 @@ class ModelRegistry: ObservableObject {
         repairSelectionIfNeeded()
         selectionRefusal = retirementRefusal(for: selectedModel)
         return selectionRefusal == nil
-    }
-
-    /// Change only the effective route. The preferred selection remains
-    /// persisted and will be retried on the next turn.
-    func applyFallback(_ model: LLMModel, reason: String) {
-        selectedProvider = model.provider
-        selectedModelId = model.id
-        selectionFallbackReason = reason
-        NotificationCenter.default.post(name: .modelChanged, object: nil)
     }
 
     var selectionOriginLabel: String {

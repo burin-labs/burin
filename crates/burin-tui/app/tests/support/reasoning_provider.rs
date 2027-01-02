@@ -121,14 +121,20 @@ impl Provider {
     #[allow(dead_code)]
     pub fn start_with_runs(commands: &[&str]) -> Self {
         assert!(commands.iter().all(|command| !command.is_empty()));
-        let commands = commands.iter().map(|command| command.to_string()).collect();
-        Self::start_with_dispatch(false, REPORTED_TOKENS, commands)
+        let run = |command: &&str| ("run", json!({"command": command}));
+        Self::start_with_tools(commands.iter().map(run).collect())
+    }
+
+    /// Ask for these tools, one per reply, then answer.
+    #[allow(dead_code)]
+    pub fn start_with_tools(calls: Vec<(&'static str, Value)>) -> Self {
+        Self::start_with_dispatch(false, REPORTED_TOKENS, calls)
     }
 
     fn start_with_dispatch(
         invalid_classifier: bool,
         tokens: Option<(usize, usize)>,
-        dispatch: Vec<String>,
+        calls: Vec<(&'static str, Value)>,
     ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -154,7 +160,7 @@ impl Provider {
                         &request,
                         invalid.load(Ordering::Acquire),
                         tokens,
-                        &dispatch,
+                        &calls,
                     )
                 } else {
                     (
@@ -263,23 +269,18 @@ fn reply(
     request: &Value,
     invalid_classifier: bool,
     tokens: Option<(usize, usize)>,
-    dispatch: &[String],
+    calls: &[(&str, Value)],
 ) -> (&'static str, String) {
     let schema = request
         .pointer("/response_format/json_schema/schema")
         .or_else(|| request.pointer("/response_format/schema"));
     let properties = schema.and_then(|schema| schema.get("properties"));
-    let done = request["messages"]
-        .as_array()
-        .into_iter()
-        .flatten()
+    let listed = |field: &str| request[field].as_array().into_iter().flatten();
+    let answered = listed("messages")
         .filter(|message| message["role"] == "tool")
         .count();
-    let run = dispatch.get(done).filter(|_| {
-        properties.is_none()
-            && request["tools"]
-                .as_array()
-                .is_some_and(|tools| tools.iter().any(|tool| tool["function"]["name"] == "run"))
+    let call = calls.get(answered).filter(|(name, _)| {
+        properties.is_none() && listed("tools").any(|tool| tool["function"]["name"] == *name)
     });
     let text = if properties.is_some_and(|properties| properties.get("deliverable").is_some()) {
         if invalid_classifier {
@@ -308,7 +309,11 @@ fn reply(
         verdict.to_string()
     } else if properties.is_some_and(|properties| properties.get("risk").is_some()) {
         let asked = request["messages"].to_string();
-        let refused = dispatch.iter().skip(1).any(|later| asked.contains(later));
+        let refused = calls
+            .iter()
+            .skip(1)
+            .filter_map(|(_, arguments)| arguments["command"].as_str())
+            .any(|later| asked.contains(later));
         let (risk, authorization) = if refused {
             ("high", "low")
         } else {
@@ -318,10 +323,10 @@ fn reply(
     } else {
         "<user_response>ready</user_response><done>##DONE##</done>".to_string()
     };
-    let native_call = run.map(|command| {
+    let native_call = call.map(|(name, arguments)| {
         json!({
-            "id": format!("studio-run-{done}"), "type": "function",
-            "function": {"name": "run", "arguments": json!({"command": command}).to_string()}
+            "id": format!("call-{answered}"), "type": "function",
+            "function": {"name": name, "arguments": arguments.to_string()}
         })
     });
     let finish_reason = if native_call.is_some() {

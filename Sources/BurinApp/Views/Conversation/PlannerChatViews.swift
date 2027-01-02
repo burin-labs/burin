@@ -73,7 +73,9 @@ struct PlannerQuestionBubbleView: View {
                             .foregroundColor(.secondary)
                         }
                     }
-                } else if let answer = entry.toolResult, !answer.isEmpty {
+                } else {
+                    // Nothing is stored when the person stopped instead.
+                    let answer = entry.toolResult ?? L10n.Chat.noAnswer
                     HStack(spacing: 6) {
                         if request?.yesOptions.contains(answer) == true {
                             Image(systemName: "checkmark.circle.fill")

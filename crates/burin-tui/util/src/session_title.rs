@@ -195,6 +195,15 @@ pub fn sibling_titles(project_root: &str, session_id: &str) -> Vec<String> {
     names
 }
 
+/// Tell a pipeline what the chat runs on. Without it, and without a local
+/// model, the pipeline asks nobody; see `auto-model-ladder.harn`.
+pub(crate) fn insert_session_route(extra: &mut Map<String, Value>, route: Option<(&str, &str)>) {
+    if let Some((provider, model)) = route {
+        extra.insert("session_provider".to_string(), json!(provider));
+        extra.insert("session_model".to_string(), json!(model));
+    }
+}
+
 /// Ask the shared pipeline for a name. Returns `None` on any failure, on an
 /// `ok:false` envelope, or when the configured mode does not generate names.
 ///
@@ -227,12 +236,7 @@ pub fn generate_title(
     if let Some(recon) = recon.map(str::trim).filter(|value| !value.is_empty()) {
         extra.insert("recon".to_string(), json!(recon));
     }
-    // The session's own provider and model lead the namer's route ladder when
-    // that provider is keyed; see `auto-model-ladder.harn`.
-    if let Some((provider, model)) = session_route {
-        extra.insert("session_provider".to_string(), json!(provider));
-        extra.insert("session_model".to_string(), json!(model));
-    }
+    insert_session_route(&mut extra, session_route);
 
     let args = ["--json".to_string()];
     let value = crate::harn_driver::run_model_pipeline(

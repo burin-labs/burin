@@ -344,58 +344,37 @@ struct LLMPanelView: View {
                     refreshDispatcherSummaryIfNeeded()
                 },
                 streamingMessage: conversation.tree.streamingMessage(for:),
-                welcomeContent: {
-                    WelcomeView(accentColor: conversation.chatMode.accentColor) { prompt, mode in
-                        switchMode(to: mode)
-                        inputText = prompt
-                        isInputFocused = true
+                content: { block in
+                    switch block {
+                    case .welcome:
+                        WelcomeView(accentColor: conversation.chatMode.accentColor) { prompt, mode in
+                            switchMode(to: mode)
+                            inputText = prompt
+                            isInputFocused = true
+                        }
+                    case .entry(let entry):
+                        panelMessageView(entry)
+                    case .toolCallGroup(_, let ids, let forcesDetail):
+                        AgentToolCallGroupView(
+                            store: transcriptStore,
+                            ids: ids,
+                            projectRoot: conversation.projectRoot,
+                            expansion: conversation.runtimeState.toolCallExpansion,
+                            forceSingleCallDetail: forcesDetail,
+                            onApplyCodemodPreview: codemodTranscriptApplyHandler,
+                            undoFileChanges: { conversation.undoFileChanges(of: $0) },
+                            onCancelCommand: { conversation.cancelToolCall(toolCallId: $0, handleID: $1) }
+                        )
+                    case .reminder(let reminder):
+                        panelReminderRow(reminder)
+                    case .progress:
+                        AgentProgressView(progress: runtime.agentProgress)
+                    case .activity(let trace):
+                        PipelineTraceView(trace: trace, transcriptStore: transcriptStore, runUsage: runtime.pipelineRunUsage?.text(for: trace))
+                            .padding(.horizontal, 8)
+                    default:
+                        TranscriptEventCard(block: block)
                     }
-                },
-                messageContent: { entry in
-                    panelMessageView(entry)
-                },
-                toolCallGroupContent: { ids, forcesDetail in
-                    AgentToolCallGroupView(
-                        store: transcriptStore,
-                        ids: ids,
-                        projectRoot: conversation.projectRoot,
-                        expansion: conversation.runtimeState.toolCallExpansion,
-                        forceSingleCallDetail: forcesDetail,
-                        onApplyCodemodPreview: codemodTranscriptApplyHandler,
-                        undoFileChanges: { conversation.undoFileChanges(of: $0) },
-                        onCancelCommand: { conversation.cancelToolCall(toolCallId: $0, handleID: $1) }
-                    )
-                },
-                compositionRunContent: CompositionRunView.init(run:),
-                supervisionEventContent: SupervisionEventView.init(event:),
-                handoffEventContent: HandoffEventView.init(event:),
-                subagentSuspensionContent: { entry in
-                    SubagentSuspensionView(entry: entry)
-                },
-                channelEmitContent: { entry in
-                    ChannelEmitCardView(entry: entry)
-                },
-                channelMatchContent: { entry in
-                    ChannelMatchCardView(entry: entry)
-                },
-                drainDecisionContent: { entry in
-                    DrainDecisionCardView(entry: entry)
-                },
-                projectionContent: { entry in
-                    TranscriptProjectionCardView(entry: entry)
-                },
-                compactionContent: { entry in
-                    TranscriptCompactionCardView(entry: entry)
-                },
-                reminderContent: { reminder in
-                    panelReminderRow(reminder)
-                },
-                progressContent: {
-                    AgentProgressView(progress: runtime.agentProgress)
-                },
-                activityContent: { trace in
-                    PipelineTraceView(trace: trace, transcriptStore: transcriptStore, runUsage: runtime.pipelineRunUsage?.text(for: trace))
-                        .padding(.horizontal, 8)
                 }
             )
             .overlay(alignment: .top) {
@@ -581,10 +560,9 @@ struct LLMPanelView: View {
         let canSteer = conversation.activeVMBridge?.promptDeliveryCapability.supportsSteer == true
         ChatEntryView(
             entry: entry,
-            branchInfo: conversation.branchCount(for: entry.id),
             projectRoot: conversation.projectRoot,
             onRetry: conversation.canRetry(entry) ? { conversation.retryLastResponse() } : nil,
-            onSwitchBranch: { idx in conversation.switchBranch(nodeId: entry.id, childIndex: idx) },
+            retries: conversation.offersRetry(at: entry) ? conversation : nil,
             onStartSideChat: showsSideChatWorkspace && entry.historyAnchor != nil ? { startSideChat(from: entry.id) } : nil,
             onReplacePendingInject: canSteer ? { id, replacement in
                 conversation.replacePendingUserMessage(entryId: id, content: replacement)

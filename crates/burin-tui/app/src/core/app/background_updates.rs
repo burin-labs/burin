@@ -35,13 +35,8 @@ impl App {
             // arrives here instead, return the unsent message to the composer.
             BackgroundUpdate::PromptCheckpointReady { ticket, .. } => {
                 if self.pending_checkpoint_submission.as_ref().is_some_and(|pending| pending.ticket == ticket) {
-                    if let Some(cancelled) = super::super::actions::cancel_pending_checkpoint_submission(self) {
-                        let notice = match cancelled.deferred_command {
-                            Some(command) => burin_tui_util::localized_format!("Message was not sent; please try again. Discarded queued {command}.", command = command),
-                            None => burin_tui_util::localization::translate("Message was not sent; please try again.").to_string(),
-                        };
-                        self.set_notice(notice);
-                    }
+                    super::super::actions::cancel_pending_checkpoint_submission(self);
+                    self.set_notice(burin_tui_util::localization::translate("Message was not sent; please try again."));
                 }
             }
         }

@@ -88,8 +88,6 @@ inside the project folder. The check does not verify installed packages.
 burin headless agent --task "Explain the test failure"
 burin headless diagnose
 burin headless diagnose imports
-burin headless serve --json
-burin headless attach http://127.0.0.1:8787
 burin headless import opencode --dry-run
 burin headless keys list
 ```
@@ -245,10 +243,10 @@ checkpoint metadata. A failed restore records which paths changed and which did
 not. A path discovered after writing has an explicitly unknown before-state.
 Preview and refused confirmations write no receipt.
 
-A served ACP session has a separate remote lifecycle. Its controller can run
+A session on an ACP server has a separate remote lifecycle. Its controller can run
 `burin headless session resume <session-id> --acp-url <ws-url>`; that command
 fails unless `session/load` names the durable checkpoint it restored. See
-[Control a served ACP session](local-agent-server.md#control-a-served-acp-session).
+[Control a session on an ACP server](#control-a-session-on-an-acp-server).
 
 ## Sessions
 
@@ -398,26 +396,37 @@ burin headless subagents inspect <handle>
 `subagents/*.harn` pipelines as the TUI modal, so TUI and headless callers
 share the `__host_worker_*` bridge primitives.
 
-## Local agent server
+## Control a session on an ACP server
 
-`serve` starts Harn's local Agents API for Burin's default pipeline. The Rust
-headless path is API-only today (`web_url: null`). `attach` inspects an
-existing server through the same OpenAPI resources and returns the shared
-session, event, permission, tool, and capability counts as a headless envelope.
-Add `--task` to submit a structured user message into the current project
-workspace, and `--wait` to poll the task until Harn reports a terminal status.
+Burin starts no server of its own. `burin headless session` and `burin --acp-url`
+connect to an ACP server over WebSocket, for example one started with
+`harn serve acp --transport websocket`.
+
+Start a session and its first turn. The command stays attached as the session's
+owner until that turn settles, and then reports the prompt result.
 
 ```sh
-burin headless serve --dry-run
-burin headless serve --json
-burin headless attach http://127.0.0.1:8787
-burin headless attach http://127.0.0.1:8787 --task "smoke" --wait
+burin headless session start \
+  --acp-url ws://127.0.0.1:8789/acp \
+  --task "Implement the parser change"
 ```
 
-Loopback serves may run without a token. Non-loopback binds require
-`--api-key` or `HARN_SERVE_API_KEY`; see
-[`local-agent-server.md`](local-agent-server.md) for LAN binding and shutdown
-behavior.
+Use a second terminal to inspect or control the same session while it runs:
+
+```sh
+burin headless session status <session-id> --acp-url ws://127.0.0.1:8789/acp
+burin headless session steer <session-id> --acp-url ws://127.0.0.1:8789/acp \
+  --text "Keep the public API unchanged"
+burin headless session stop <session-id> --acp-url ws://127.0.0.1:8789/acp
+burin headless session resume <session-id> --acp-url ws://127.0.0.1:8789/acp
+```
+
+`steer` and `stop` first attach that connection as a controller of the named
+session. A stop receipt says `delivery: "sent"`; acceptance is visible on the
+owner command when its prompt result reports `stopReason: "cancelled"`.
+`resume` refuses to report success unless `session/load` names the durable
+checkpoint it restored. Pass `--api-key` to every command when the server
+requires authentication.
 
 ## Permissions
 

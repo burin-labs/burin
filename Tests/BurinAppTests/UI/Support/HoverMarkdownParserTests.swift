@@ -459,5 +459,17 @@ final class HoverMarkdownParserTests: XCTestCase {
         Throws
         when none is left
         """)
+
+        let zoom = BurinZoom.shared
+        let (defaults, step) = (zoom.defaults, zoom[.ui])
+        zoom.defaults = nil
+        defer { (zoom[.ui], zoom.defaults) = (step, defaults) }
+        zoom[.ui] = 6
+        let large = content.text(isDark: false)
+        large.enumerateAttribute(.font, in: NSRange(location: 0, length: large.length)) { font, range, _ in
+            let part = (large.string as NSString).substring(with: range)
+            guard part != "\n" else { return }
+            XCTAssertGreaterThanOrEqual((font as? NSFont)?.pointSize ?? 0, BurinFontSize.caption * 1.6, part)
+        }
     }
 }

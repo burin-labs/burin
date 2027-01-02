@@ -188,7 +188,7 @@ final class TwoProjectsTests: XCTestCase {
         XCTAssertTrue(ProjectServices.existing(at: first.folder.path) === first.manager.project)
         second.manager.isInWindow = true
         XCTAssertTrue(first.history === second.history)
-        _ = try await beta.history.canonicalSessionClient().listSessions(limit: 1)
+        try await beta.history.canonicalSessionClient().openStore()
     }
 
     func testQuittingWithBothWindowsOpenKeepsBothChats() async throws {

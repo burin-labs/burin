@@ -1,0 +1,1 @@
+- Helper agents read and change files under the same path rules as the chat.

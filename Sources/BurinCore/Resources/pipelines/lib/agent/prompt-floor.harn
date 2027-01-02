@@ -430,7 +430,7 @@ fn prompt_floor_includes_deliverable(lane_kind: string, surface: dict) -> bool {
  * owner while its served bytes stay identical. A blob interface would have
  * forced a byte change on the meter-frozen cache prefix.
  *
- * `opts`: `{footer_lane?: string, input?: dict, read_only?: bool}`. Scope and clarification
+ * `opts`: `{footer_lane?: string, input?: dict, mode?: string}`. Scope and clarification
  * posture are lane facts resolved here, not caller-provided booleans.
  */
 pub fn prompt_floor_segments(
@@ -455,7 +455,7 @@ pub fn prompt_floor_segments(
         workspace.project_tools_enabled,
         // The gate's own predicate: the floor's tool list is the mode's
         // static surface, which never carries the host-gated worker tools.
-        assistant_offers_workers(harness.runtime, input, opts?.read_only ?? false),
+        assistant_offers_workers(harness.runtime, input, opts?.mode ?? "agent"),
       )
     } else {
       unified_loop_persona_header()

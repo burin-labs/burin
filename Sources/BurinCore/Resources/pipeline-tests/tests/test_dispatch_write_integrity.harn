@@ -146,7 +146,7 @@ pipeline test_format_report_downgrades_no_write_child(harness: Harness) {
   )
   assert(report.contains("verify:"), "the report must tell the parent to verify the empty child")
   assert(
-    report.contains("nothing was changed") && !report.contains("Do NOT redo"),
+    report.contains("No unit completed.") && !report.contains("Do NOT redo"),
     "a batch with no completed unit must not claim work was done: ${report}",
   )
 }

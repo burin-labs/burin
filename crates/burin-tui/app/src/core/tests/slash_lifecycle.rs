@@ -380,16 +380,20 @@ fn pending_goal_reset_holds_messages_and_failure_requires_retry() {
 }
 
 #[test]
-fn stop_discards_message_waiting_for_goal_reset() {
+fn stop_puts_back_messages_waiting_for_goal_reset() {
     use crate::core::SessionGoalClearState;
     let (transport, mut requests) = ChannelTransport::for_test();
     let mut app = App::new();
     app.session_id = Some("sess-1".into());
     app.session_goal_clears
         .insert("sess-1".into(), SessionGoalClearState::Running);
-    app.submit_text(&transport, "Never send this").unwrap();
+    app.submit_text(&transport, "one").unwrap();
+    app.submit_text(&transport, "two").unwrap();
+    app.composer.set_text("draft");
     apply_action(&mut app, &transport, Action::CancelTurn).unwrap();
     assert!(app.queued_prompts.is_empty());
+    assert_eq!(app.composer.text(), "one\n\ntwo\n\ndraft");
+    assert_eq!(app.timeline.messages().count(), 0);
     app.apply_background_update(BackgroundUpdate::SessionGoalCleared {
         session_id: "sess-1".into(),
         result: Ok(()),

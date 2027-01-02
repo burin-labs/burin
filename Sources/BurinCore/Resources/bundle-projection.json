@@ -1078,6 +1078,11 @@
     {
       "kind": "resource",
       "minBytes": 1,
+      "path": "pipelines/lib/host/folder-trust.harn"
+    },
+    {
+      "kind": "resource",
+      "minBytes": 1,
       "path": "pipelines/lib/host/look-inspection-format.harn"
     },
     {
@@ -4129,26 +4134,6 @@
       "kind": "resource",
       "minBytes": 1,
       "path": "pipelines/oneshot/pair-review.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/oneshot/summarize.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/oneshot/summarizer-system.harn.prompt"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/oneshot/template-discovery.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/oneshot/template-extraction-system.harn.prompt"
     },
     {
       "kind": "resource",

@@ -321,8 +321,8 @@
         "harn": ["Sources/BurinCore/Resources/pipelines/lib/host/codeindex.harn"],
         "rust": ["crates/burin-tui/engine/src/lib.rs"],
         "swift": [
-          "Sources/BurinCore/Harn/ExternalHarnRuntime.swift",
-          "Sources/BurinCore/Harn/HarnVMBridge+RuntimePaths.swift"
+          "Sources/BurinCore/Harn/HarnVMBridge+RuntimePaths.swift",
+          "Sources/BurinCore/Harn/ProjectSessionServerStartup.swift"
         ]
       }
     },

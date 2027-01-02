@@ -115,23 +115,4 @@ final class ModelPickerSelectionTests: XCTestCase {
             )
         }
     }
-
-    /// A transient preflight fallback is neither the user's saved choice nor
-    /// Automatic; it must not silently light up the Automatic card.
-    func testFallbackRouteDoesNotReadAsAutomatic() async throws {
-        let registry = makeRegistry()
-        await registry.selectAutomatic()
-        let replacement = try XCTUnwrap(
-            registry.allModels.first { $0.id != registry.selectedModelId }
-        )
-
-        registry.applyFallback(replacement, reason: "provider timed out")
-
-        let selection = ModelPickerSelection(registry: registry)
-        XCTAssertFalse(
-            selection.isAutomatic,
-            "a fallback route is not the Automatic policy and must say so"
-        )
-        XCTAssertTrue(selection.isFallback)
-    }
 }

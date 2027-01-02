@@ -1255,6 +1255,8 @@ mod tests {
 
     #[test]
     fn doctor_reports_latest_receipts_without_creating_missing_plan() {
+        let _environment =
+            crate::test_env::EnvGuard::new(&[crate::workspace_authority::WORKSPACE_AUTHORITY_ENV]);
         let temp = tempfile::tempdir().expect("tempdir");
         let root = temp.path();
         crate::workspace_trust::declare_trusted_for_run(&root.to_string_lossy());
@@ -1294,6 +1296,8 @@ mod tests {
 
     #[test]
     fn lifecycle_command_value_exposes_structured_receipts() {
+        let _environment =
+            crate::test_env::EnvGuard::new(&[crate::workspace_authority::WORKSPACE_AUTHORITY_ENV]);
         let temp = tempfile::tempdir().expect("tempdir");
         let root = temp.path();
         crate::workspace_trust::declare_trusted_for_run(&root.to_string_lossy());
@@ -1324,6 +1328,8 @@ mod tests {
 
     #[test]
     fn run_setup_stops_after_failed_command() {
+        let _environment =
+            crate::test_env::EnvGuard::new(&[crate::workspace_authority::WORKSPACE_AUTHORITY_ENV]);
         let temp = tempfile::tempdir().expect("tempdir");
         let root = temp.path();
         crate::workspace_trust::declare_trusted_for_run(&root.to_string_lossy());

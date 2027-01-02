@@ -82,6 +82,12 @@ extension ConversationManager {
         return stops
     }
 
+    func appendConversationSystemEntry(_ text: String, level: TranscriptNoticeLevel = .info) {
+        let entry = ChatEntry.turnOutcomeNotice(text, level: level)
+        tree.append(entry: entry, parentId: nil)
+        appendConversationLogEntry(entry)
+    }
+
     /// Read once when a reply starts. The watcher sees a change from then on,
     /// and the reply looks once more when it runs.
     func trustForReply() -> ReplyTrust {

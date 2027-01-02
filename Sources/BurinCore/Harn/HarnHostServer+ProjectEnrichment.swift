@@ -53,17 +53,8 @@ extension HarnHostServer {
         }
 
         let library = TemplateLibrary(projectRoot: environment.projectRoot)
-        let discovery = TemplateDiscovery(
-            projectRoot: environment.projectRoot,
-            provider: environment.provider
-        )
-        await discovery.discover(
-            scanResult: scanResult,
-            library: library,
-            mode: environment.provider == nil ? .deterministicOnly : .full
-        )
+        TemplateDiscovery(projectRoot: environment.projectRoot).discover(scanResult: scanResult, library: library)
         try? library.save()
-        context.templateLibrary = library
         return .int(library.manifest.templates.count)
     }
 
@@ -108,12 +99,9 @@ extension HarnHostServer {
         let childContext = AgentContext(
             projectRoot: context.projectRoot,
             task: context.task,
-            taskType: context.taskType,
             startTime: context.startTime
         )
         childContext.scanResult = context.scanResult
-        childContext.templateLibrary = context.templateLibrary
-        childContext.structuralHints = context.structuralHints
         childContext.directoryMetadata = context.directoryMetadata
         childContext.metadataManager = context.metadataManager
         childContext.config = context.config

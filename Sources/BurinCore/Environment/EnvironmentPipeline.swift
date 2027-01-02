@@ -20,7 +20,7 @@ public enum EnvironmentPipeline {
     /// bundled pipeline cannot be found or the run fails; callers treat that
     /// as "no profile" rather than falling back to a second implementation.
     public static func deriveProfile(projectRoot: String) -> RepoEnvironmentProfile? {
-        guard let data = runEnvPipeline(
+        guard let data = try? runEnvPipeline(
             projectRoot: projectRoot,
             action: "profile",
             extraArgs: [],
@@ -43,7 +43,7 @@ public enum EnvironmentPipeline {
     ) -> [DetectedTool]? {
         // Some tools pick their version from files in the folder they start in.
         let trusted = WorkspaceTrustStore.shared.allowsProjectPrograms(in: projectRoot)
-        guard let data = runEnvPipeline(
+        guard let data = try? runEnvPipeline(
             projectRoot: trusted ? projectRoot : NSTemporaryDirectory(),
             action: "scan",
             extraArgs: [],
@@ -60,25 +60,19 @@ public enum EnvironmentPipeline {
 
     /// Inspect the repo environment profile (disk mode) through the shared
     /// Harn `doctor` action: validate `.burin/environment-profile.json` when
-    /// present, else the derived profile. Returns nil when the pipeline cannot
+    /// present, else the derived profile. Throws when the pipeline cannot
     /// be run; callers fall back to a minimal report rather than a second
     /// native validator (the validation contract lives only in Harn now).
     public static func doctorInspection(
         projectRoot: String
-    ) -> RepoEnvironmentProfileDoctorInspection? {
-        guard let data = runEnvPipeline(
-            projectRoot: projectRoot,
-            action: "doctor",
-            extraArgs: [],
-            extraInput: [:]
-        ) else {
-            return nil
-        }
-        return decodeDoctorInspection(
+    ) throws -> RepoEnvironmentProfileDoctorInspection {
+        let data = try runEnvPipeline(projectRoot: projectRoot, action: "doctor", extraArgs: [], extraInput: [:])
+        guard let inspection = decodeDoctorInspection(
             data,
             fallbackProfile: EnvironmentPipeline.deriveProfile(projectRoot: projectRoot)
                 ?? RepoEnvironmentProfile()
-        )
+        ) else { throw EnvironmentPipelineFailure.noAnswer }
+        return inspection
     }
 
     /// Decode the typed host projection of the shared Harn doctor envelope.
@@ -117,31 +111,22 @@ public enum EnvironmentPipeline {
 
     /// Validate a specific (possibly not-yet-saved) profile through the shared
     /// Harn `doctor` action (inline mode) and return its report. Backs the
-    /// IDE's "validate before save" path. Returns nil on pipeline failure.
+    /// IDE's "validate before save" path.
     public static func doctorReport(
         profile: RepoEnvironmentProfile,
         projectRoot: String,
         source: String,
         profileExists: Bool
-    ) -> RepoEnvironmentProfileDoctorReport? {
-        guard let profileData = try? JSONEncoder().encode(profile),
-              let profileObject = try? JSONSerialization.jsonObject(with: profileData) else {
-            return nil
-        }
+    ) throws -> RepoEnvironmentProfileDoctorReport {
+        let profileObject = try JSONSerialization.jsonObject(with: JSONEncoder().encode(profile))
         let input: [String: Any] = [
             "profile": profileObject,
             "source": source,
             "profile_exists": profileExists
         ]
-        guard let data = runEnvPipeline(
-            projectRoot: projectRoot,
-            action: "doctor",
-            extraArgs: [],
-            extraInput: input
-        ) else {
-            return nil
-        }
-        return decodeDoctorReport(data)
+        let data = try runEnvPipeline(projectRoot: projectRoot, action: "doctor", extraArgs: [], extraInput: input)
+        guard let report = decodeDoctorReport(data) else { throw EnvironmentPipelineFailure.noAnswer }
+        return report
     }
 
     /// Decode just the report projection used by the validate-before-save
@@ -177,7 +162,7 @@ public enum EnvironmentPipeline {
     /// typed model would drop any key this host does not know.
     @discardableResult
     public static func recordRepoChecks(projectRoot: String) -> Bool {
-        guard let data = runEnvPipeline(
+        guard let data = try? runEnvPipeline(
             projectRoot: projectRoot,
             action: "profile",
             extraArgs: [],
@@ -217,7 +202,7 @@ public enum EnvironmentPipeline {
         action: String,
         extraArgs: [String],
         extraInput: [String: Any]
-    ) -> Data? {
+    ) throws -> Data {
         // Resolve symlinks (/var -> /private/var on macOS) so the sandbox's
         // workspace root and the pipeline's root string agree; a mismatch
         // makes `harness.fs` writes under the root look out-of-workspace.
@@ -235,14 +220,14 @@ public enum EnvironmentPipeline {
               let resolved = HarnVMBridge.resolvePipeline(
                   named: "workspace/env-readonly",
                   projectRoot: projectRoot
-              ),
-              // A bundled pipeline runs from the process's staged package, as
-              // every other bridge launch does. Run in place, its host imports
-              // compiled only when the bundle happened to sit inside a project
-              // whose manifest granted them, which the shipped app never does.
-              let stage = try? HarnBundledRuntimePackage.shared.stage(pipelineAt: resolved) else {
-            return nil
+              ) else {
+            throw EnvironmentPipelineFailure.harnMissing
         }
+        // A bundled pipeline runs from the process's staged package, as
+        // every other bridge launch does. Run in place, its host imports
+        // compiled only when the bundle happened to sit inside a project
+        // whose manifest granted them, which the shipped app never does.
+        let stage = try HarnBundledRuntimePackage.shared.stage(pipelineAt: resolved)
         let pipeline = stage.pipelinePath
         let packageRoots = stage.packageRoot.map { ["--read-only-root", $0.path] } ?? []
 
@@ -266,10 +251,7 @@ public enum EnvironmentPipeline {
         for (key, value) in extraInput {
             input[key] = value
         }
-        guard let inputData = try? JSONSerialization.data(withJSONObject: input),
-              let inputJSON = String(data: inputData, encoding: .utf8) else {
-            return nil
-        }
+        let inputJSON = String(decoding: try JSONSerialization.data(withJSONObject: input), as: UTF8.self)
 
         let arguments = [
             "run",
@@ -289,7 +271,7 @@ public enum EnvironmentPipeline {
         environment["BURIN_PIPELINE_INPUT_JSON"] = inputJSON
         environment["HARN_PROJECT_ROOT"] = projectRoot
         environment["TERM"] = "dumb"
-        guard let result = try? SubprocessDrain.run(
+        let result = try SubprocessDrain.run(
             executable: binary,
             arguments: arguments,
             currentDirectory: projectRoot,
@@ -297,18 +279,30 @@ public enum EnvironmentPipeline {
             // Harn stops itself after `--timeout`. One that does not answer at all
             // would stay for as long as Burin runs, so it is ended a little later.
             timeout: config.timeoutSeconds + 5,
-            standardInput: .inherit,
-            outputMode: .discardStderr
-        ), result.exitCode == 0, !result.stdoutData.isEmpty else {
-            return nil
+            standardInput: .inherit
+        )
+        guard result.exitCode == 0 else {
+            // Harn's last line says why it stopped.
+            let reason = result.stderr.split(whereSeparator: \.isNewline).last.map(String.init)
+            throw EnvironmentPipelineFailure.stopped(reason ?? "exit code \(result.exitCode)")
         }
         let data = result.stdoutData
         // The pipeline prints one JSON value on stdout for --json actions;
         // tolerate any leading non-JSON noise by scanning to the first brace.
-        if let start = data.firstIndex(of: UInt8(ascii: "{")) {
-            return data.suffix(from: start)
+        guard let start = data.firstIndex(of: UInt8(ascii: "{")) else { throw EnvironmentPipelineFailure.noAnswer }
+        return data.suffix(from: start)
+    }
+}
+
+enum EnvironmentPipelineFailure: LocalizedError {
+    case harnMissing, noAnswer, stopped(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .harnMissing: "Harn is missing from this copy of Burin."
+        case .noAnswer: "Harn gave no readable answer."
+        case .stopped(let reason): reason
         }
-        return nil
     }
 }
 

@@ -64,7 +64,7 @@ extension GitService {
         message: String,
         mode: AuthorMode
     ) async -> CommitAuthorshipPlan {
-        let config = AuthorModeConfigStore.load(projectRoot: projectRoot).with(mode: mode)
+        let config = AuthorModeConfigStore.forCommit(projectRoot: projectRoot).with(mode: mode)
         let chain = await authorChain(config: config)
         let fallbackPrincipals = chain.principals
 
