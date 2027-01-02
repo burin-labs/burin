@@ -61,7 +61,7 @@ extension SettingsView {
     private var assistiveCommandHelp: String {
         """
         Use burin://assistive/focus-chat, burin://assistive/dictate?text=Run%20tests, \
-        or burin://assistive/open-file?path=/tmp/App.swift&line=12 from Voice Control, \
+        or burin://assistive/open-file?path=Sources/App.swift&line=12 from Voice Control, \
         Shortcuts, switch control, or gaze tools.
         """
     }

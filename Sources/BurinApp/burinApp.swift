@@ -129,13 +129,15 @@ struct BurinCodeApp: App {
                     .error("Could not open handoff link", detail: error.localizedDescription)
                 )
             }
-        case .open, .file, .openFile, .task, .run, .agent, .conversation:
+        case .file, .openFile:
+            FileLink.open(url)
+        case .open, .task, .run, .agent, .conversation:
             if let action = SystemIntegrationURLRouter.action(for: url) {
                 SystemIntegrationActionDispatcher.dispatch(action)
             }
         case .session, .attach:
-            guard let locator = LocalAgentSessionLocator(url: url) else { return }
-            if !LocalAgentSessionLocatorTrustGate.requiresConfirmation(locator)
+            if let locator = LocalAgentSessionLocator(url: url),
+               !LocalAgentSessionLocatorTrustGate.requiresConfirmation(locator)
                 || LocalAgentSessionLocatorTrustGate.confirm(locator: locator) {
                 LocalAgentAttachWindow.open(with: locator)
             }

@@ -184,8 +184,9 @@ public final class HarnHostServer: Sendable {
         }
     }
 
-    /// `crates/burin-tui/protocol/src/method.rs` owns this name.
+    /// `crates/burin-tui/protocol/src/method.rs` owns these names.
     static let gitHubLoginQuestionMethod = "burin/githubLoginQuestion"
+    public static let gitHubLoginUsedMethod = "$/githubLoginUsed"
 
     // MARK: - Request Dispatch
 
