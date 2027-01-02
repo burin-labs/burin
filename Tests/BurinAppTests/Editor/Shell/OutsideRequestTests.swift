@@ -218,6 +218,22 @@ final class OutsideRequestTests: XCTestCase {
         for name in ["notes.txt", "more.txt"] { expect(name, in: window) }
     }
 
+    func testARequestKeepsWaitingWhileAnotherProjectIsAskedFor() throws {
+        let one = try open(isHeld: true)
+        ask("notes.txt", of: one)
+        let question = LeaveProjectQuestion.ask
+        defer { LeaveProjectQuestion.ask = question }
+        LeaveProjectQuestion.ask = { _, _ in
+            XCTFail("asked to leave the project that is opening")
+            return .cancel
+        }
+        let two = try makeFolder()
+        BurinCodeApp.open(two)
+        expectProjects([one.directory, two], front: two, "while the first is opening")
+        gate.letGo()
+        expect("notes.txt", in: one)
+    }
+
     func testARequestOfAClosingWindowGoesToTheOtherOneWithItsProject() throws {
         let one = try open()
         let two = try open(beside: one, isHeld: true)
