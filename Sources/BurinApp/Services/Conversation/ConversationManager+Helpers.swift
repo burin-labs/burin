@@ -16,8 +16,8 @@ extension ConversationManager {
     /// Where the assistant may write, and so where its edits are taken back.
     var editableRoots: [String] { toolExecutor?.writableRoots ?? [projectRoot] }
 
-    func fullPath(_ path: String) -> String {
-        path.hasPrefix("/") ? path : (projectRoot as NSString).appendingPathComponent(path)
+    func fullPath(_ path: String, in root: String? = nil) -> String {
+        path.hasPrefix("/") ? path : ((root ?? projectRoot) as NSString).appendingPathComponent(path)
     }
 
     func undoLastEdits() {

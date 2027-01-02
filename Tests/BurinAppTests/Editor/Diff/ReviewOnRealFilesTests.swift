@@ -110,6 +110,29 @@ final class ReviewOnRealFilesTests: XCTestCase {
         XCTAssertEqual(left.pendingHunkCount, left.hunkStatuses.count)
     }
 
+    /// The run was stopped, and the pane shows another chat or project before it has ended.
+    func testAStoppedRunsChangesStayWithTheirProject() throws {
+        try write(text)
+        try agentEdits("line 3\n", to: "three\n")
+        chat.finalizeAgentRun()
+        try agentEdits("line 10\n", to: "ten\n")
+        let (run, root, owner) = (chat.toolExecutor, chat.projectRoot, chat.draftConversationID)
+        let other = folder + "/other"
+        try FileManager.default.createDirectory(atPath: other, withIntermediateDirectories: true)
+        try text.write(toFile: other + "/a.txt", atomically: true, encoding: .utf8)
+        chat.leaveChat()
+        chat.projectRoot = other
+        chat.toolExecutor = ToolExecutor(projectRoot: other)
+        let rows = chat.entries.count
+        chat.reviewLeftovers(of: run, in: root, chat: owner)
+        XCTAssertEqual(review.pendingEdits.map(\.filePath), [folder + "/a.txt"])
+        XCTAssertTrue(chat.lastEditBatch.isEmpty)
+        XCTAssertEqual(chat.entries.count, rows)
+        review.rejectAll()
+        XCTAssertEqual(file, text)
+        XCTAssertEqual(try String(contentsOfFile: other + "/a.txt", encoding: .utf8), text)
+    }
+
     /// Accepting means leaving it as it is, with the person's own edit in it.
     func testAcceptingAFileChangedSinceNeedsNoWarning() throws {
         try write(text)
