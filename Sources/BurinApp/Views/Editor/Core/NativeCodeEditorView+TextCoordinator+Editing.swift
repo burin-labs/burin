@@ -24,6 +24,27 @@ extension NativeCodeEditorView.Coordinator {
         return replaceSelections(in: textView, replacements: [string])
     }
 
+    func insertNewline(in textView: NSTextView) -> Bool {
+        guard !textView.hasMarkedText(), let text = textView.textStorage?.mutableString else { return false }
+        let lines = textView.burinSelectedRanges.map { newLine(at: $0, in: text) }
+        return replaceSelections(in: textView, replacements: lines.map { $0.before + $0.after }, caretsBeforeEnd: lines.map(\.after.utf16.count))
+    }
+
+    /// A new line starts where its line does, or a step further after an opening
+    /// bracket. `after` puts the closing one on a line of its own.
+    private func newLine(at selection: NSRange, in text: NSString) -> (before: String, after: String) {
+        let start = text.lineRange(for: NSRange(location: selection.location, length: 0)).location
+        let line = text.substring(with: NSRange(location: start, length: selection.location - start))
+        let same = "\n" + line.prefix { $0 == " " || $0 == "\t" }
+        let language = filePath.map(ProjectStateManager.shared.effectiveLanguageId(forPath:)) ?? "plaintext"
+        guard !["plaintext", "markdown"].contains(language), let last = line.last(where: { !$0.isWhitespace }) else { return (same, "") }
+        if last == ":", language == "python" { return (same + effectiveIndent, "") }
+        guard let close = ["(": ")", "[": "]", "{": "}"][last] else { return (same, "") }
+        let end = NSMaxRange(selection)
+        let isBetween = end < text.length && text.substring(with: NSRange(location: end, length: 1)) == close
+        return (same + effectiveIndent, isBetween ? same : "")
+    }
+
     @discardableResult
     func pasteAtSelections(in textView: NSTextView, from pasteboard: NSPasteboard = .general) -> Bool {
         let selections = textView.burinSelectedRanges
@@ -83,13 +104,15 @@ extension NativeCodeEditorView.Coordinator {
     private func replaceSelections(
         in textView: NSTextView,
         selections: [NSRange]? = nil,
-        replacements: [String]
+        replacements: [String],
+        caretsBeforeEnd: [Int] = []
     ) -> Bool {
         let selectionRanges = selections ?? textView.burinSelectedRanges
         guard let plan = NativeEditorSelectionEngine.replacementPlan(
-            in: textView.string,
+            textLength: textView.textStorage?.length ?? 0,
             selections: selectionRanges,
-            replacements: replacements
+            replacements: replacements,
+            caretsBeforeEnd: caretsBeforeEnd
         ) else { return false }
 
         textView.undoManager?.beginUndoGrouping()

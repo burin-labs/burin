@@ -439,7 +439,7 @@ final class NativeEditorTextView: NSTextView {
     }
 
     override func insertNewline(_ sender: Any?) {
-        if editorCoordinator?.insertText("\n", replacementRange: NSRange(location: NSNotFound, length: 0), in: self) == true { return }
+        if editorCoordinator?.insertNewline(in: self) == true { return }
         super.insertNewline(sender)
     }
 
