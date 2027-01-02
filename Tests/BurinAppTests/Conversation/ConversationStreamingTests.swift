@@ -191,6 +191,80 @@ final class ConversationStreamingTests: XCTestCase {
         XCTAssertLessThan(abs(try pane.distanceFromEnd()), 2)
     }
 
+    /// SCRATCH. What is drawn after going back to the end, in three ways of getting away from it.
+    func testWhatIsDrawnAtTheEnd() throws {
+        let environment = ProcessInfo.processInfo.environment
+        let way = environment["BURIN_JUMP"] ?? "probe"
+        if way == "probe" { AccessibilityProbe.enable() }
+        let pane = try MountedAssistantPane(messageCount: 300)
+        defer { pane.close() }
+        var pictures = 0
+        func look(_ name: String, wants: Int? = nil) throws -> Bool {
+            let list = try pane.scrollView()
+            let png = try pane.transcriptImage()
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(data: png))
+            let ground = bitmap.colorAt(x: 2, y: 2)
+            var drawn = 0, all = 0
+            for x in stride(from: 0, to: bitmap.pixelsWide - 20, by: 3) {
+                for y in stride(from: 0, to: bitmap.pixelsHigh, by: 3) {
+                    all += 1
+                    if bitmap.colorAt(x: x, y: y) != ground { drawn += 1 }
+                }
+            }
+            let words = try MountedAssistantPane.words(in: list)
+            let seen = (0..<300).filter { words.contains($0 % 2 == 0 ? "Question \($0):" : "Answer \($0).") }
+            let arrived = wants.map { words.contains($0 % 2 == 0 ? "Question \($0)" : "Answer \($0)") } ?? true
+            let line = "SEE \(arrived ? "ok" : "MISSING") \(way) \(name): \(seen.first ?? -1)-\(seen.last ?? -1)"
+                + " drawn \(drawn * 1000 / max(all, 1))/1000 at \(Int(try pane.offset())) left \(Int(try pane.distanceFromEnd()))"
+                + " of \(Int(list.documentView?.frame.height ?? -1))\n"
+            FileHandle.standardError.write(Data(line.utf8))
+            if !arrived || pictures == 0, let log = environment["BURIN_JUMP_LOG"] {
+                pictures += 1
+                try png.write(to: URL(fileURLWithPath: "\(log)-\(arrived ? "ok" : "missing")-\(pictures).png"))
+            }
+            return arrived
+        }
+        func goBack(_ name: String) throws {
+            try pane.follower().follow()
+            try pane.waitUntilListRests()
+            guard try !look("end after \(name)", wants: 299) else { return }
+            if way == "probe" {
+                let told = try pane.visibleWords().contains("Answer 299")
+                FileHandle.standardError.write(Data("SEE told to VoiceOver: \(told)\n".utf8))
+            }
+            for _ in 0..<6 { pane.waitForAnimations() }
+            _ = try look("end, 3 seconds later", wants: 299)
+            try pane.scrollUp(by: 40)
+            try pane.waitUntilListRests()
+            _ = try look("end, scrolled up by 40", wants: 299)
+            try pane.scrollUp(by: 800)
+            try pane.waitUntilListRests()
+            _ = try look("end, scrolled up by 840")
+            try pane.follower().follow()
+            try pane.waitUntilListRests()
+            _ = try look("end, pressed again", wants: 299)
+        }
+        if way == "reader" {
+            for distance in [3_000, 9_000, 15_000, 24_000] as [CGFloat] {
+                try pane.scrollUp(by: distance)
+                try pane.waitUntilListRests()
+                _ = try look("scrolled up by \(Int(distance))")
+                try goBack("scrolling up by \(Int(distance))")
+            }
+            for _ in 0..<30 { try pane.scrollUp(by: 700) }
+            _ = try look("scrolled up in 30 steps")
+            try goBack("30 steps")
+        } else {
+            for index in [0, 151, 299, 40] {
+                try pane.jump(to: pane.manager.entries[index])
+                try pane.waitUntilListRests()
+                if way == "probe" { _ = try pane.visibleWords() }
+                _ = try look("jump to \(index)", wants: index)
+            }
+            try goBack("jumping to 40")
+        }
+    }
+
     func testScrollingBackToTheEndOrSendingAMessageFollowsAgain() throws {
         let pane = try MountedAssistantPane(messageCount: 60)
         defer { pane.close() }
