@@ -129,7 +129,7 @@ class PendingEditsManager: ObservableObject {
         let total = edit.hunkStatuses.count
         let accepted = edit.acceptedHunkCount
 
-        let result: String?
+        var result: String?
         let decision: ReviewDecisionLog.Decision
         if answer == .rejected || (total > 0 && accepted == 0) {
             // A full reject wins even if the reviewer had hand-edited the draft.
@@ -140,7 +140,6 @@ class PendingEditsManager: ObservableObject {
             result = isGone ? nil : edit.contentToAccept
             decision = .edited
         } else if accepted == total {
-            result = edit.change.after
             decision = .accepted
         } else {
             result = applyAcceptedHunks(edit: edit)
@@ -151,10 +150,13 @@ class PendingEditsManager: ObservableObject {
             if decision == .rejected, !edit.change.hadText {
                 throw ReviewedFile.Refusal.notText(ReviewedFile.shown(edit.filePath, by: edit.writer))
             }
-            try ReviewedFile.replace(
-                edit.change.after, with: result, at: edit.filePath, hasOtherChanges: edit.change.hasOtherChanges,
-                permissions: decision == .rejected ? edit.change.permissions : nil, by: edit.writer
-            )
+            // Accepting leaves the file as it is, whoever wrote to it since.
+            if decision != .accepted {
+                try ReviewedFile.replace(
+                    edit.change.after, with: result, at: edit.filePath, hasOtherChanges: edit.change.hasOtherChanges,
+                    permissions: decision == .rejected ? edit.change.permissions : nil, by: edit.writer
+                )
+            }
         } catch {
             pendingEdits[editIdx].setHunks(edit.status)
             pendingEdits[editIdx].refusal = error.localizedDescription

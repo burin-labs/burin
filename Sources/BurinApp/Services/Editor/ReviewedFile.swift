@@ -25,10 +25,12 @@ enum ReviewedFile {
 
     /// Puts `wanted` where `left` is. Nil is no file. Nothing is written if the
     /// file, or its unsaved text in an open tab, is anything else by now.
+    /// - Returns: false if the file was that way already.
+    @discardableResult
     static func replace(
         _ left: String?, with wanted: String?, at path: String, hasOtherChanges: Bool = false,
         permissions: Int? = nil, by writer: ProjectFile.Writer
-    ) throws {
+    ) throws -> Bool {
         var place: ToolPath?
         if case .assistant(let roots) = writer { place = try ToolPath(path, roots: roots) }
         let now: Data?
@@ -40,7 +42,7 @@ enum ReviewedFile {
             now = nil
         }
         let goal = wanted.map { Data($0.utf8) }
-        guard now != goal else { return }
+        guard now != goal else { return false }
         guard !hasOtherChanges, now == left.map({ Data($0.utf8) }), !hasOtherText(than: wanted, inTabOf: path) else {
             throw Refusal.changed(shown(path, by: writer))
         }
@@ -54,6 +56,7 @@ enum ReviewedFile {
         } else {
             try FileManager.default.removeItem(atPath: path)
         }
+        return true
     }
 
     private static func hasOtherText(than wanted: String?, inTabOf path: String) -> Bool {
