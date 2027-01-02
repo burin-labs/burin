@@ -184,10 +184,9 @@ class ConversationManager: ObservableObject {
 
     var plannerQuestionContinuation: CheckedContinuation<String?, Never>?
 
-    func requestPlannerQuestion(_ question: String, type: String, options: [String] = [], multiple: Bool = false) async -> String? {
+    func requestPlannerQuestion(_ request: AgentQuestionRequest) async -> String? {
         await withCheckedContinuation { continuation in
-            let request = AgentQuestionRequest(question: question, type: type, options: options, multiple: multiple)
-            var entry = ChatEntry(kind: .plannerQuestion, text: question, toolName: type)
+            var entry = ChatEntry(kind: .plannerQuestion, text: request.question, toolName: request.type)
             entry.toolInputJson = (try? JSONEncoder().encode(request)).flatMap { String(data: $0, encoding: .utf8) }
             entry.origin = .system
             entry.stream = .conversation
@@ -199,9 +198,10 @@ class ConversationManager: ObservableObject {
     }
 
     func submitPlannerAnswer(entryID: UUID, answer: String?) {
-        guard pendingPlannerQuestion?.id == entryID else { return }
-        pendingPlannerQuestion = nil
+        guard let request = pendingPlannerQuestion?.request, pendingPlannerQuestion?.id == entryID else { return }
         let trimmed = answer?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard request.accepts(trimmed ?? "") else { return }
+        pendingPlannerQuestion = nil
         let given = trimmed?.isEmpty == false ? trimmed : nil
         tree.updateEntry(id: entryID) { entry in
             entry.toolResult = given ?? String(localized: "Skipped")

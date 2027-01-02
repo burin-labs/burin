@@ -180,10 +180,11 @@ pub fn person_allows_changes(harness: Harness, session_id: string) -> bool {
       question: harness.fs.render_prompt("prompts/change-consent/question.harn.prompt", {}).trim(),
       type: "approval",
       options: [CHANGE_FILES, ONLY_ANSWER, ALWAYS_IN_THIS_CHAT],
+      yes_options: [CHANGE_FILES, ALWAYS_IN_THIS_CHAT],
       multiple: false,
     },
   )
-  // Only the two choices that say yes do. Skipping, closing or any other text is no answer.
+  // Only the two choices that say yes do. Closing the question is no answer.
   const allowed = answer == CHANGE_FILES || answer == ALWAYS_IN_THIS_CHAT
   if answer == ALWAYS_IN_THIS_CHAT {
     harness.runtime.store_set(chat_key(session_id), "always")

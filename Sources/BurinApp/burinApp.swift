@@ -19,37 +19,24 @@ struct BurinCodeApp: App {
     private let launchOptions = FirstRunLaunchOptions.current
 
     var body: some Scene {
-        // `String?.self` (vs `String.self`) makes the binding optional, which
-        // lets SwiftUI auto-open a default window at launch without needing
-        // an explicit openWindow(value:) call. Non-optional value-typed
-        // WindowGroups don't materialize a window on cold-start since
-        // macOS 14 — they wait for state restoration or an explicit open.
-        // After `pkill -KILL` (no graceful save), restoration silently no-ops
-        // and the app sits in its run loop with no window or Dock icon.
-        WindowGroup(id: ProjectWindows.sceneID, for: String?.self) { $projectPath in
-            EditorView(initialProjectPath: projectPath ?? nil, launchOptions: launchOptions)
-                // (`projectPath ?? nil` is intentional — the binding is
-                // `String??`, the outer optional comes from the binding
-                // itself, the inner from the value type. Coalesce flattens.)
+        WindowGroup(id: ProjectWindows.sceneID) {
+            EditorView(launchOptions: launchOptions)
                 .frame(
                     minWidth: MainWindowFramePolicy.minimumContentSize.width,
                     minHeight: MainWindowFramePolicy.minimumContentSize.height
                 )
                 .toggleStyle(.burinCheckbox)
                 .background(LocalAgentAttachWindowBootstrap())
-                .background(HandoffWindowBootstrap())
-                .onOpenURL { url in
-                    Self.handleIncomingURL(url)
-                }
+                .onOpenURL { Self.open($0) }
+                // Without this, macOS makes a window of its own for each link and folder.
+                .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
         }
         .defaultSize(width: 1280, height: 800)
 
         Window(L10n.LocalAgentAttach.windowTitle, id: LocalAgentAttachWindow.id) {
             LocalAgentAttachView()
                 .toggleStyle(.burinCheckbox)
-                .onOpenURL { url in
-                    Self.handleIncomingURL(url)
-                }
+                .onOpenURL { Self.open($0) }
         }
         .defaultSize(width: 920, height: 620)
 
@@ -117,10 +104,14 @@ struct BurinCodeApp: App {
         }
     }
 
+    /// Of several files or folders from Finder, the Dock or `open -a`, SwiftUI
+    /// gives `onOpenURL` the first and the app delegate the rest. Afterwards it
+    /// brings a window of its choice forward, so this waits for that.
+    static func open(_ url: URL) {
+        DispatchQueue.main.async { handleIncomingURL(url) }
+    }
+
     static func handleIncomingURL(_ url: URL) {
-        // SwiftUI delivers a document opened through LaunchServices (Finder,
-        // the Dock, `open -a`) to `onOpenURL`, so the app delegate's
-        // `application(_:openFiles:)` never sees it (bc#9439).
         if url.isFileURL, let action = BurinFileOpenResolver.action(for: url) {
             return SystemIntegrationActionDispatcher.dispatch(action)
         }
@@ -840,13 +831,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         return true
     }
 
-    func application(_ sender: NSApplication, openFile filename: String) -> Bool {
-        dispatchFileOpenURLs([URL(fileURLWithPath: filename)])
-    }
-
-    func application(_ sender: NSApplication, openFiles filenames: [String]) {
-        let handled = dispatchFileOpenURLs(filenames.map { URL(fileURLWithPath: $0) })
-        sender.reply(toOpenOrPrint: handled ? .success : .failure)
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls { BurinCodeApp.open(url) }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -911,18 +897,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         // A Harn child keeps running a busy turn after its stdin closes, so
         // stop every child this IDE launched instead of orphaning it.
         ChildProcessLaunch.terminateLiveChildren()
-    }
-
-    @discardableResult
-    private func dispatchFileOpenURLs(_ urls: [URL]) -> Bool {
-        let actions = urls.compactMap { BurinFileOpenResolver.action(for: $0) }
-        guard !actions.isEmpty else { return false }
-        Task { @MainActor in
-            for action in actions {
-                SystemIntegrationActionDispatcher.dispatch(action)
-            }
-        }
-        return true
     }
 
     /// macOS asks this only for notifications arriving while Burin is the

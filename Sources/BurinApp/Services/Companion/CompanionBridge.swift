@@ -631,6 +631,10 @@ extension CompanionBridge {
                 target.sendMidTurnSteering(text, entryID: control.id)
             case .answer(let id, let text):
                 if let pending = target.pendingPlannerQuestion, id == pending.id.uuidString {
+                    guard pending.request.accepts(text.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+                        send(.notice(Notice(text: "This question takes only its choices. Choose one of them.")), over: channel, to: client)
+                        return
+                    }
                     target.submitPlannerAnswer(entryID: pending.id, answer: text)
                 } else {
                     send(.notice(Notice(text: "That question has already changed. Answer the current question.")), over: channel, to: client)
