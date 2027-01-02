@@ -9,21 +9,18 @@ import Foundation
 
 struct ContextDigestFileSyncer {
     let projectRoot: String
-    let digestsDir: String
 
     func sync(
         _ digests: [ContextDigest],
         metadataStore: DirectoryMetadataStore?,
         generatedAt: Date = Date()
     ) {
-        guard ProjectHousekeeping.link(on: ".burin/context-digests", in: projectRoot) == nil else { return }
         let expectedNames = digests.map { "\($0.id).md" }.sorted()
         let expectedNameSet = Set(expectedNames)
 
-        if let existing = try? FileManager.default.contentsOfDirectory(atPath: digestsDir) {
-            for name in existing where name.hasSuffix(".md") && !expectedNameSet.contains(name) {
-                try? ProjectHousekeeping.removeFile(".burin/context-digests/\(name)", in: projectRoot)
-            }
+        let earlier = ContextDigestManifest.load(projectRoot: projectRoot)
+        for name in earlier?.ownFiles ?? [] where !expectedNameSet.contains(name) {
+            try? ProjectHousekeeping.removeFile("\(ContextDigestManifest.folder)/\(name)", in: projectRoot)
         }
 
         for digest in digests {
@@ -50,8 +47,8 @@ struct ContextDigestFileSyncer {
     }
 
     private func saveContextDigest(_ digest: ContextDigest) {
-        let path = (digestsDir as NSString).appendingPathComponent("\(digest.id).md")
-        try? digest.body.write(toFile: path, atomically: true, encoding: .utf8)
+        let path = "\(ContextDigestManifest.folder)/\(digest.id).md"
+        try? ProjectHousekeeping.write(Data(digest.body.utf8), to: path, in: projectRoot)
     }
 
     private func contextDigestArtifact(

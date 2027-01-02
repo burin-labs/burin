@@ -1,0 +1,1 @@
+- After you answer a question from Burin, its line in the chat shows the question and your answer. If you press Escape, it says "No answer" instead of the text meant for the model.

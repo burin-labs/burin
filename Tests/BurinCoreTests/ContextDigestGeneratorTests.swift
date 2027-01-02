@@ -65,6 +65,10 @@ final class ContextDigestGeneratorTests: XCTestCase {
             withIntermediateDirectories: true
         )
         try "stale".write(to: stale, atomically: true, encoding: .utf8)
+        try ContextDigestManifest(
+            enrichmentContractVersion: DirectoryMetadataStore.currentEnrichmentContractVersion,
+            files: ["stale.md"]
+        ).save(projectRoot: root.path)
 
         var store = DirectoryMetadataStore()
         var metadata = DirectoryMetadata()
@@ -113,6 +117,7 @@ final class ContextDigestGeneratorTests: XCTestCase {
             synthesizer: StubContextDigestSynthesizer(result: .unavailable)
         )
         let existing = root.appendingPathComponent(".burin/context-digests/existing.md")
+        try FileManager.default.createDirectory(at: existing.deletingLastPathComponent(), withIntermediateDirectories: true)
         try "last known good".write(to: existing, atomically: true, encoding: .utf8)
 
         let generated = await generator.generateContextDigests(

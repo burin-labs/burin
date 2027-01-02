@@ -1,6 +1,10 @@
 "Trust this folder to use Git here." = "Confie nesta pasta para usar o Git aqui.";
 "Trust this folder to run its code." = "Confie nesta pasta para executar o código dela.";
+"Burin stopped debugging because the folder is no longer trusted." = "O Burin interrompeu a depuração porque a pasta não é mais confiável.";
 "Burin stopped this reply because the folder is no longer trusted." = "O Burin interrompeu esta resposta porque a pasta não é mais confiável.";
+"The model returned no code for %@. Nothing was changed." = "O modelo não retornou código para %@. Nada foi alterado.";
+"Burin could not edit %@. Nothing was changed." = "O Burin não conseguiu editar %@. Nada foi alterado.";
+"Burin stopped this edit because the folder is no longer trusted." = "O Burin interrompeu esta edição porque a pasta não é mais confiável.";
 "The code in %@ changed while Burin was working. Nothing was replaced." = "O código em %@ mudou enquanto o Burin trabalhava. Nada foi substituído.";
 "Open %@ to accept this edit. Nothing was replaced." = "Abra %@ para aceitar esta edição. Nada foi substituído.";
 "A server it started in the background may still be running." = "Um servidor iniciado em segundo plano ainda pode estar em execução.";
@@ -32,7 +36,6 @@
 "$/run" = "$/run";
 "%@" = "%1$@";
 "%@\n\n%@\n\n%@" = "%1$@\n\n%2$@\n\n%3$@";
-"%@\n\nThis was raw model output, not a confirmed tool execution." = "%1$@\n\nEsta foi a saída bruta do modelo, não uma execução de ferramenta confirmada.";
 "%@\n%@" = "%1$@\n%2$@";
 "%@ %@" = "%1$@ %2$@";
 "%@ %@: %@" = "%1$@ %2$@: %3$@";
@@ -76,7 +79,6 @@
 "%@ publishes that it trains on API traffic." = "%1$@ publica que treina em tráfego de API.";
 "%@ saved" = "%1$@ salvos";
 "%@ setup: %@" = "Configuração de %1$@: %2$@";
-"%@ streaming" = "%1$@ transmitindo";
 "%@ token context" = "%1$@ contexto de tokens";
 "%@ tokens" = "%1$@ tokens";
 "%@ total" = "%1$@ no total";
@@ -512,7 +514,6 @@
 "Automatically insert closing ), ], }, \", ', ` when typing opening characters." = "Inserir automaticamente os fechamentos ), ], }, \", ', ` ao digitar caracteres de abertura.";
 "Automatically open each file and line the agent touches" = "Abrir automaticamente cada arquivo e linha que o agente tocar";
 "Automatically run the configured formatter when you save a file (Cmd+S)." = "Executar automaticamente o formatador configurado quando você salvar um arquivo (Cmd+S).";
-"Automatically use cheaper models for simple tasks like explanations and summaries." = "Usar automaticamente modelos mais baratos para tarefas simples como explicações e resumos.";
 "Autonomy ceiling" = "Limite de autonomia";
 "Autonomy tier" = "Nível de autonomia";
 "Available guidance" = "Orientações disponíveis";
@@ -664,7 +665,6 @@
 "Choose a model" = "Escolha um modelo";
 "Choose a model size and how much time it spends reasoning." = "Escolha um tamanho de modelo e quanto tempo ele passa raciocinando.";
 "Choose a model to continue." = "Escolha um modelo para continuar.";
-"Choose a name before creating this file on disk." = "Escolha um nome antes de criar este arquivo no disco.";
 "Choose a preset that controls which editor features are visible by default. You can override individual features below." = "Escolha uma predefinição que controla quais recursos do editor ficam visíveis por padrão. Você pode substituir recursos individuais abaixo.";
 "Choose a project folder to start browsing files" = "Escolha uma pasta de projeto para começar a navegar pelos arquivos";
 "Choose a task to inspect its timeline, result summary, and produced artifacts." = "Escolha uma tarefa para inspecionar sua linha do tempo, resumo do resultado e artefatos produzidos.";
@@ -863,7 +863,6 @@
 "Copy message only" = "Copiar apenas a mensagem";
 "Copy receipt id" = "Copiar ID do recibo";
 "Copy request ID %@" = "Copiar ID da solicitação %1$@";
-"Copy request JSON for this call" = "Copiar JSON da solicitação para esta chamada";
 "Copy row" = "Copiar linha";
 "Copy run as JSON Lines" = "Copiar execução como JSON Lines";
 "Copy session ID" = "Copiar ID da sessão";
@@ -897,6 +896,8 @@
 "Could not save privacy choices. Check that your Burin settings file is writable." = "Não foi possível salvar as opções de privacidade. Verifique se o arquivo de configurações do Burin é gravável.";
 "Could not save your note: no session is running." = "Não foi possível salvar sua nota: nenhuma sessão está em execução.";
 "Could not save your note: this agent does not support audit notes." = "Não foi possível salvar sua nota: este agente não suporta notas de auditoria.";
+"Burin can't save its data for this project" = "O Burin não consegue salvar os dados dele para este projeto";
+"%@ is a link. Replace it with a real folder." = "%1$@ é um link. Substitua-o por uma pasta real.";
 "Could not write theme file: %@" = "Não foi possível gravar o arquivo de tema: %1$@";
 "Couldn't load the marketplace" = "Não foi possível carregar o marketplace";
 "Craft what you love." = "Crie o que você ama.";
@@ -1051,7 +1052,6 @@
 "Disabled" = "Desativado";
 "Disables prompt-injection defenses. Only safe for offline sessions with no untrusted inputs and no secrets present." = "Desativa as defesas contra injeção de prompt. Só é seguro para sessões offline, sem entradas não confiáveis e sem segredos presentes.";
 "Discard" = "Descartar";
-"Discard & Quit" = "Descartar e Sair";
 "Discard All" = "Descartar tudo";
 "Discard Changes" = "Descartar alterações";
 "Discard changes" = "Descartar alterações";
@@ -1119,7 +1119,6 @@
 "Edit jumps" = "Editar saltos";
 "Edit keybindings.json" = "Editar keybindings.json";
 "Edit source code. Multi-cursor selections are announced as they change." = "Edite o código-fonte. Seleções com múltiplos cursores são anunciadas conforme mudam.";
-"Edit the file name before the first save" = "Edite o nome do arquivo antes do primeiro salvamento";
 "Edit with Assistant..." = "Editar com o Assistant...";
 "Edit with the assistant" = "Editar com o assistente";
 "Edited" = "Editado";
@@ -1277,7 +1276,7 @@
 "Files: %lld" = "Arquivos: %1$lld";
 "Files: %lld, +%lld / -%lld" = "Arquivos: %1$lld, +%2$lld / -%3$lld";
 "Fill %lld/%lld" = "Preencher %1$lld/%2$lld";
-"Fill gaps in repository descriptions. Off by default; model calls are capped at $0.25 per project each day." = "Preencha as lacunas nas descrições do repositório. Desativado por padrão; as chamadas do modelo são limitadas a $0.25 por projeto por dia.";
+"Fill gaps in repository descriptions. Off by default; model calls are capped at $0.25 per project each day. When you open a trusted project, file names, paths, and short excerpts go to the chosen model." = "Preencha as lacunas nas descrições do repositório. Desativado por padrão; as chamadas do modelo são limitadas a $0.25 por projeto por dia. Ao abrir um projeto confiável, nomes de arquivos, caminhos e trechos curtos são enviados ao modelo escolhido.";
 "Filter" = "Filtrar";
 "Filter files..." = "Filtrar arquivos...";
 "Filter locals" = "Filtrar locais";
@@ -1300,7 +1299,6 @@
 "Findings" = "Descobertas";
 "Fingerprint" = "Impressão digital";
 "Fingerprint of the exact request. A replayed call must match it. Click to copy." = "Impressão digital da solicitação exata. Uma chamada reproduzida deve corresponder a ela. Clique para copiar.";
-"Finish or stop the current run before forgetting its history." = "Conclua ou pare a execução atual antes de esquecer seu histórico.";
 "Finish setup without opening the demo project" = "Concluir a configuração sem abrir o projeto de demonstração";
 "Finished" = "Concluído";
 "Finishing dictation" = "Finalizando ditado";
@@ -1752,7 +1750,6 @@
 "Model call %lld" = "Chamada do modelo %1$lld";
 "Model call %lld, %@%@%@" = "Chamada do modelo %1$lld, %2$@%3$@%4$@";
 "Model calls avoided" = "Chamadas ao modelo evitadas";
-"Model draft" = "Rascunho do modelo";
 "Model history projected" = "Histórico do modelo projetado";
 "Model is pinned by the persona policy." = "O modelo está fixado pela política de persona.";
 "Model items per pass: %lld" = "Itens do modelo por passagem: %1$lld";
@@ -1814,8 +1811,10 @@
 "New Folder..." = "Nova pasta...";
 "New Project..." = "Novo Projeto...";
 "New Terminal Tab" = "Nova Aba do Terminal";
+"New Window" = "Nova janela";
 "New approval requests will appear here." = "Novas solicitações de aprovação aparecerão aqui.";
 "New chat" = "Novo chat";
+"Outline" = "Esboço";
 "Switch conversation" = "Trocar de conversa";
 "New file" = "Novo arquivo";
 "New name" = "Novo nome";
@@ -2016,7 +2015,6 @@
 "OAuth secret reference" = "Referência do segredo OAuth";
 "OK" = "OK";
 "OTLP endpoint:" = "Endpoint OTLP:";
-"OUTLINE" = "ESBOÇO";
 "OUTPUT" = "SAÍDA";
 "Objective" = "Objetivo";
 "Occurrences" = "Ocorrências";
@@ -2273,7 +2271,6 @@
 "Plan step count" = "Contagem de etapas do plano";
 "Plan without executing" = "Planejar sem executar";
 "Plan-only" = "Apenas plano";
-"Planned action" = "Ação planejada";
 "Play a subtle system sound when an agent run completes, fails, or is cancelled." = "Reproduza um som de sistema sutil quando uma execução do agente for concluída, falhar ou for cancelada.";
 "Play sound" = "Reproduzir som";
 "Port" = "Porta";
@@ -2301,7 +2298,6 @@
 "Previous match" = "Correspondência anterior";
 "Previous response variant" = "Variante de resposta anterior";
 "Previous tab" = "Aba anterior";
-"Print or Save as PDF…" = "Imprimir ou Salvar como PDF…";
 "Priority" = "Prioridade";
 "Privacy" = "Privacidade";
 "Privacy is allowed; this does not confirm that the model is reachable." = "A privacidade é permitida; isso não confirma que o modelo esteja acessível.";
@@ -2736,9 +2732,6 @@
 "Sandboxed" = "Em sandbox";
 "Save" = "Salvar";
 "Save All" = "Salvar tudo";
-"Save All & Quit" = "Salvar tudo e sair";
-"Save File" = "Salvar arquivo";
-"Save New File" = "Salvar novo arquivo";
 "Save all" = "Salvar tudo";
 "Save changes" = "Salvar alterações";
 "Save edit" = "Salvar edição";
@@ -2906,7 +2899,6 @@
 "Show or hide replace controls" = "Mostrar ou ocultar controles de substituição";
 "Show or hide replace options" = "Mostrar ou ocultar opções de substituição";
 "Show or hide the assistant" = "Mostrar ou ocultar o assistente";
-"Show or hide the debug bar" = "Mostrar ou ocultar a barra de depuração";
 "Show or hide the diff" = "Mostrar ou ocultar o diff";
 "Show or hide the document symbol outline" = "Mostrar ou ocultar o contorno de símbolos do documento";
 "Show or hide the performance overlay" = "Mostrar ou ocultar a sobreposição de desempenho";
@@ -2971,7 +2963,6 @@
 "Slice review" = "Revisão do slice";
 "Slices" = "Fatias";
 "Slowest step" = "Etapa mais lenta";
-"Smart model routing" = "Roteamento inteligente de modelos";
 "Snapshot" = "Instantâneo";
 "Snapshot taken %@" = "Captura feita %1$@";
 "Snapshot taken — never" = "Instantâneo capturado — nunca";
@@ -3163,7 +3154,6 @@
 "The default. Reads and edits in this project go ahead on their own. A reviewer model approves routine commands and asks you about anything it will not approve. A project you have not trusted stays read-only." = "O padrão. Leituras e edições neste projeto prosseguem por conta própria. Um modelo revisor aprova comandos rotineiros e pergunta sobre qualquer coisa que ele não aprovará. Um projeto em que você ainda não confia permanece somente leitura.";
 "The editor is showing detected project values until the saved profile is fixed." = "O editor está mostrando os valores de projeto detectados até que o perfil salvo seja corrigido.";
 "The editor is showing detected sync paths until the saved manifest is fixed." = "O editor está mostrando os caminhos de sincronização detectados até que o manifesto salvo seja corrigido.";
-"The following files have unsaved changes:\n\n%@\n\nDo you want to save them before quitting?" = "Os seguintes arquivos têm alterações não salvas:\n\n%1$@\n\nDeseja salvá-los antes de sair?";
 "The function %@ will rewind to its entry point. Tool calls, file writes, or LLM round-trips already performed in this frame are not undone." = "A função %1$@ voltará ao seu ponto de entrada. Chamadas de ferramentas, gravações de arquivos ou round-trips de LLM já realizados neste quadro não são desfeitos.";
 "The handoff URL could not be created." = "A URL de handoff não pôde ser criada.";
 "The handoff URL is missing its envelope query parameter." = "O URL de handoff está sem o parâmetro de consulta envelope.";
@@ -3225,11 +3215,12 @@
 "This model choice and saved API keys are shared with the Burin terminal and headless runs on this Mac." = "Esta escolha de modelo e as chaves de API salvas são compartilhadas com o terminal Burin e com execuções sem interface gráfica neste Mac.";
 "This model is active, but Burin couldn't save it for future sessions: %@" = "Este modelo está ativo, mas o Burin não pôde salvá-lo para sessões futuras: %1$@";
 "This model runs on this Mac. Nothing is sent to a provider and there is no per-token cost." = "Este modelo é executado neste Mac. Nada é enviado a um provedor e não há custo por token.";
-"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac." = "Isso remove permanentemente deste Mac as sessões salvas, os resultados de ferramentas, os diffs e o histórico de prompts deste projeto.";
+"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Replies still running in this project will be stopped." = "Isso remove permanentemente deste Mac as sessões salvas, os resultados de ferramentas, os diffs e o histórico de prompts deste projeto. As respostas ainda em andamento neste projeto serão interrompidas.";
 "This persona produces no typed handoffs." = "Esta persona não produz entregas digitadas.";
 "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests." = "Esta postura recusa o modelo selecionado: o catálogo registra que ele treina com tráfego de API e não oferece nenhum controle para impedir isso. Escolha outro modelo para enviar solicitações.";
 "This project recommends extensions (%lld): %@. Open Extensions → Marketplace to review." = "Este projeto recomenda extensões (%1$lld): %2$@. Abra Extensões → Marketplace para revisar.";
 "This project requires the following tools:" = "Este projeto requer as seguintes ferramentas:";
+"This project’s history is still in use, so nothing was deleted. Wait a moment and try again." = "O histórico deste projeto ainda está em uso, então nada foi excluído. Aguarde um momento e tente novamente.";
 "This recording is empty." = "Esta gravação está vazia.";
 "This name is in use, so it opens under a new one." = "Este nome já está em uso, então o arquivo será aberto com um novo.";
 "This file is open with other unsaved changes. Restoring replaces them, and Undo brings them back." = "Este arquivo está aberto com outras alterações não salvas. A restauração as substitui, e Desfazer as traz de volta.";
@@ -3892,7 +3883,7 @@
 "You stopped the recording." = "Você parou a gravação.";
 "Check command, such as make test" = "Comando de verificação, como make test";
 "The run passes when this command exits 0 in the agent's copy of the project." = "A execução passa quando este comando termina com 0 na cópia do projeto do agente.";
-"Record a run above. Runs saved in this project's .harn-runs folder also appear here." = "Grave uma execução acima. Execuções salvas na pasta .harn-runs deste projeto também aparecem aqui.";
+"Record a run above. Older runs in this project's .harn-runs folder are no longer listed." = "Grave uma execução acima. Execuções antigas na pasta .harn-runs deste projeto não são mais listadas.";
 "This project isn't trusted, so the agent can read it but can't change its files." = "Este projeto não é confiável, então o agente pode lê-lo, mas não alterar seus arquivos.";
 "Looking up how this project is checked…" = "Procurando como este projeto é verificado…";
 "Your command. Leave it empty to record with no check." = "Seu comando. Deixe vazio para gravar sem verificação.";
@@ -3945,7 +3936,7 @@
 "Live rule diagnostics" = "Diagnósticos de regras em tempo real";
 "Run workspace rule packs as inline diagnostics and quick fixes." = "Executa os pacotes de regras do espaço de trabalho como diagnósticos em linha e correções rápidas.";
 "Fill gaps with a model" = "Preencher lacunas com um modelo";
-"Off until you turn it on. Cloud models receive short file excerpts; local models stay on this Mac." = "Desativado até você ativar. Modelos na nuvem recebem trechos curtos de arquivos; modelos locais ficam neste Mac.";
+"Off until you turn it on. When you open a trusted project, file names, paths, and short excerpts go to the chosen model. Local models stay on this Mac." = "Desativado até você ativar. Ao abrir um projeto confiável, nomes de arquivos, caminhos e trechos curtos são enviados ao modelo escolhido. Modelos locais ficam neste Mac.";
 "Keep for this project" = "Manter para este projeto";
 "Don’t keep" = "Não manter";
 "Not kept yet" = "Ainda não mantida";
@@ -3988,6 +3979,8 @@
 "This chat’s messages could not be loaded. They are still saved on this Mac." = "Não foi possível carregar as mensagens desta conversa. Elas continuam salvas neste Mac.";
 "“%@” could not be deleted. It is still saved on this Mac." = "Não foi possível excluir “%@”. O item continua salvo neste Mac.";
 "“%@” could not be renamed." = "Não foi possível renomear “%@”.";
+"The goal could not be saved." = "Não foi possível salvar o objetivo.";
+"The rating could not be saved." = "Não foi possível salvar a avaliação.";
 "Loading messages…" = "Carregando mensagens…";
 "Breakpoints aren't available in %@ files because this file type is not executable." = "Pontos de interrupção não estão disponíveis em arquivos %@ porque esse tipo de arquivo não é executável.";
 "This tab is pinned. Unpin it to close it." = "Esta aba está fixada. Desafixe-a para fechá-la.";
@@ -3995,3 +3988,8 @@
 "Use a real model" = "Usar um modelo real";
 "No file with prepared answers is set." = "Nenhum arquivo com respostas preparadas foi definido.";
 "The file with prepared answers is missing." = "O arquivo com respostas preparadas não foi encontrado.";
+"The assistant is still working" = "O assistente ainda está trabalhando";
+"The reply being written now will stop." = "A resposta que está sendo escrita será interrompida.";
+"Stop Reply" = "Interromper resposta";
+"%@ is open with unsaved changes" = "%1$@ está aberto com alterações não salvas";
+"Choose another name or folder, or cancel and save that file first." = "Escolha outro nome ou pasta, ou cancele e salve esse arquivo primeiro.";

@@ -235,17 +235,11 @@ public class CodebaseOnboarding {
             timestamp: Date()
         ))
 
-        let dir = onboardingDir
-        _ = try? BurinGitignoreManager.ensureProjectBurinSubdirectory(
-            projectRoot: projectRoot,
-            relativePath: "onboarding"
-        )
-        let url = URL(fileURLWithPath: dir).appendingPathComponent("answers.json")
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         if let data = try? encoder.encode(answers) {
-            try? data.write(to: url)
+            try? ProjectHousekeeping.write(data, to: ".burin/onboarding/answers.json", in: projectRoot)
         }
     }
 

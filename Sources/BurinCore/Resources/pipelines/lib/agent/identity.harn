@@ -1,7 +1,7 @@
 // lib/agent/identity.harn — single source of truth for the Burin agent's
 // product name and self-description.
 //
-// Every surface (the unified agent loop, the IDE ask/research/bootstrap
+// Every surface (the unified agent loop, the IDE ask/bootstrap
 // modes, notifications, delegated workers) MUST source the agent's product
 // name and persona wording from here. Do not hardcode "Burin" or persona
 // strings in Swift, Rust, or prompt literals — evolving the product voice

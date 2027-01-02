@@ -24,7 +24,7 @@ import { workflow_completion_gate_payload } from "./workflow_runtime_test_helper
 
 // -------------------------------------------------------------------------------------------------
 
-pipeline test_completion_status_allows_read_only_without_escalation(harness: Harness, task: any) {
+pipeline test_completion_status_allows_read_only(harness: Harness, task: any) {
   const status = burin_completion_verification_status(
     harness,
     workflow_completion_gate_payload(
@@ -36,7 +36,6 @@ pipeline test_completion_status_allows_read_only_without_escalation(harness: Har
   )
   assert(status.ok, "read-only completion should be allowed")
   assert(status.reason == "no_workspace_write", "read-only reason")
-  assert(!status.escalation_recommended, "read-only completion should not escalate")
   assert(status.feedback == nil, "allowed status should not carry veto feedback")
 }
 

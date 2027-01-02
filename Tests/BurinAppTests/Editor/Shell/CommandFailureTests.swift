@@ -121,38 +121,59 @@ final class CommandFailureTests: XCTestCase {
         XCTAssertTrue(HoverTooltipWindow.editor(in: window) === editor)
     }
 
-    /// Before, it only raised the number at the bell.
+    /// Before, it only raised the number at the bell. Another window, whose
+    /// project has a command, stays as it is.
     func testRunWithoutAConfigurationOpensTheWindowThatMakesOne() {
         let environment = ["BURIN_UI_AUTOMATION": "1", "BURIN_UI_TEST_PROJECT_PATH": folder.path]
         let saved = ProcessInfo.processInfo.environment
-        let manager = RunConfigurationManager.shared
-        let (configurations, selected) = (manager.configurations, manager.selectedConfigId)
         for (key, value) in environment { setenv(key, value, 1) }
         defer {
-            manager.configurations = configurations
-            manager.selectedConfigId = selected
             for key in environment.keys {
                 if let value = saved[key] { setenv(key, value, 1) } else { unsetenv(key) }
             }
         }
-        let fileSystem = FileSystemModel()
-        open(EditorView(
-            initialProjectPath: folder.path, launchOptions: FirstRunLaunchOptions(arguments: [], welcomesNewUsers: false),
-            services: EditorServices(), fileSystem: fileSystem
-        ))
-        TestWait.until("the project open") { fileSystem.rootPath != nil }
-        TestWait.steady("the window's texts", turns: 30) { texts() }
-        manager.configurations = []
-        window.shownSheet = nil
-        window.saysItIsVisible = true
+        let services = EditorServices()
+        openProject(folder, services: services)
+        let asked = window!
 
-        NotificationCenter.default.post(name: .runSelectedConfiguration, object: nil)
+        let otherFolder = folder.appendingPathComponent("other")
+        XCTAssertNoThrow(try FileManager.default.createDirectory(at: otherFolder, withIntermediateDirectories: true))
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: otherFolder.path)
+        setenv("BURIN_UI_TEST_PROJECT_PATH", otherFolder.path, 1)
+        let otherServices = EditorServices()
+        openProject(otherFolder, services: otherServices)
+        let other = window!
+        window = asked
+        defer {
+            other.contentView = nil
+            WorkspaceTrustStore.shared.forget(projectRoot: otherFolder.path)
+        }
+        let list = otherServices.runConfigurations(in: otherFolder.path)
+        list.configurations = [RunConfiguration(name: "other", command: "true")]
+        list.selectedConfigId = list.configurations[0].id
+        for window in [asked, other] {
+            window.shownSheet = nil
+            window.saysItIsVisible = true
+        }
+
+        NotificationCenter.default.post(name: .runSelectedConfiguration, object: services)
 
         TestWait.until("the window with the run configurations") {
             guard let content = window.shownSheet?.contentView else { return false }
             content.layoutSubtreeIfNeeded()
             return !AccessibilityProbe.elements(L10n.RunConfigurations.add, in: content).isEmpty
         }
+        XCTAssertNil(other.shownSheet, "the other window asked for a configuration too")
+    }
+
+    private func openProject(_ folder: URL, services: EditorServices) {
+        let fileSystem = FileSystemModel()
+        open(EditorView(
+            initialProjectPath: folder.path, launchOptions: FirstRunLaunchOptions(arguments: [], welcomesNewUsers: false),
+            services: services, fileSystem: fileSystem
+        ))
+        TestWait.until("the project open") { fileSystem.rootPath == folder.path }
+        TestWait.steady("the window's texts", turns: 30) { texts() }
     }
 
     private func open(_ view: some View) {

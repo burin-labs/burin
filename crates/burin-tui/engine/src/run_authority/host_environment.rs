@@ -276,11 +276,6 @@ pub(super) const HOST_RUNTIME_ENVIRONMENT: &[HostRuntimeEnvironmentVar] = &[
         consumer: EnvironmentConsumer::Pipeline,
     },
     HostRuntimeEnvironmentVar {
-        name: "BURIN_SMART_ESCALATION",
-        reason: "whether the loop may escalate a difficult step",
-        consumer: EnvironmentConsumer::Pipeline,
-    },
-    HostRuntimeEnvironmentVar {
         name: "BURIN_CHURN_GROUNDED_MIN_SCORE",
         reason: "the grounding floor below which churn is refused",
         consumer: EnvironmentConsumer::Pipeline,

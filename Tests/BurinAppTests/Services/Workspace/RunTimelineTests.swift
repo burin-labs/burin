@@ -189,7 +189,7 @@ final class RunTimelineTests: XCTestCase {
     /// A header must say it is one and carry an integer format, or the run doesn't open.
     func testHeaderWithoutAnIntegerVersionIsRefused() async throws {
         let root = try makeScratchRoot()
-        let runRoot = root.appendingPathComponent(".harn-runs/bad", isDirectory: true)
+        let runRoot = TestbenchTapeDiscovery.folder(projectRoot: root.path).appendingPathComponent("bad", isDirectory: true)
         try FileManager.default.createDirectory(at: runRoot, withIntermediateDirectories: true)
         let tape = runRoot.appendingPathComponent("run.tape")
         for header in [
@@ -251,7 +251,7 @@ final class RunTimelineTests: XCTestCase {
 
     func testNewerFormatIsRefusedWithAPlainMessage() async throws {
         let root = try makeScratchRoot()
-        let runRoot = root.appendingPathComponent(".harn-runs/future", isDirectory: true)
+        let runRoot = TestbenchTapeDiscovery.folder(projectRoot: root.path).appendingPathComponent("future", isDirectory: true)
         try FileManager.default.createDirectory(at: runRoot, withIntermediateDirectories: true)
         try #"{"type":"header","version":99,"harn_version":"9.0.0","argv":[]}"#
             .write(to: runRoot.appendingPathComponent("run.tape"), atomically: true, encoding: .utf8)
@@ -324,7 +324,7 @@ final class RunTimelineTests: XCTestCase {
         XCTAssertEqual(call.effort, "thinking enabled, 1024 token budget")
         XCTAssertEqual(call.segmentsByField["system"]?.count, 1, "redaction left the system prompt, so its attribution stays")
         let shown = [
-            RunTimelineExport.requestJSON(call),
+            "\(call.request) \(call.messages)",
             RunTimelineExport.markdown(runName: "secret", timeline: timeline),
             RunTimeline.redactedJSONL(try Data(contentsOf: tape))
         ]
@@ -360,7 +360,7 @@ final class RunTimelineTests: XCTestCase {
         projectRoot: URL, name: String, system: String, start: Int, end: Int,
         request: [String: Any] = [:], response: [String: Any] = ["text": "ok"]
     ) throws -> URL {
-        let runRoot = projectRoot.appendingPathComponent(".harn-runs/\(name)", isDirectory: true)
+        let runRoot = TestbenchTapeDiscovery.folder(projectRoot: projectRoot.path).appendingPathComponent(name, isDirectory: true)
         try FileManager.default.createDirectory(at: runRoot, withIntermediateDirectories: true)
         func inline(_ object: Any) throws -> [String: Any] {
             ["content_hash": "inline", "text": try XCTUnwrap(String(bytes: try JSONSerialization.data(withJSONObject: object), encoding: .utf8))]
@@ -393,7 +393,7 @@ final class RunTimelineTests: XCTestCase {
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent()
             .appendingPathComponent("Fixtures/run-tape-prompt-spans", isDirectory: true)
-        let runRoot = root.appendingPathComponent(".harn-runs/\(name)", isDirectory: true)
+        let runRoot = TestbenchTapeDiscovery.folder(projectRoot: root.path).appendingPathComponent(name, isDirectory: true)
         try FileManager.default.createDirectory(at: runRoot, withIntermediateDirectories: true)
         for item in ["run.tape", "run.tape.cas"] {
             try FileManager.default.copyItem(
@@ -422,7 +422,7 @@ final class RunTimelineTests: XCTestCase {
 
     /// Call `k` sends `k / 2 + 1` stored messages, as an agent loop's history grows.
     private func writeLargeRun(projectRoot: URL, calls: Int) throws -> LargeRun {
-        let runRoot = projectRoot.appendingPathComponent(".harn-runs/large", isDirectory: true)
+        let runRoot = TestbenchTapeDiscovery.folder(projectRoot: projectRoot.path).appendingPathComponent("large", isDirectory: true)
         let cas = runRoot.appendingPathComponent("run.tape.cas", isDirectory: true)
         try FileManager.default.createDirectory(at: cas, withIntermediateDirectories: true)
         let tapeURL = runRoot.appendingPathComponent("run.tape")
@@ -475,7 +475,7 @@ extension RunTimelineTests {
     /// the agent's work, so the run opens on the agent's first call instead.
     func testRunOpensOnTheAgentsFirstCallNotBurinsRoutingStep() async throws {
         let root = try makeScratchRoot()
-        let runRoot = root.appendingPathComponent(".harn-runs/routing", isDirectory: true)
+        let runRoot = TestbenchTapeDiscovery.folder(projectRoot: root.path).appendingPathComponent("routing", isDirectory: true)
         let cas = runRoot.appendingPathComponent("run.tape.cas", isDirectory: true)
         try FileManager.default.createDirectory(at: cas, withIntermediateDirectories: true)
         try Data(#"{"model":"mock","system":"Classify the task.","mock_scope":"burin.classify.task_intent"}"#.utf8)
@@ -583,7 +583,7 @@ extension RunTimelineTests {
     private func writeAttributedRun(
         projectRoot: URL, spans: Int, alternative: Range<Int>? = nil, version: Int = 3, revision: String? = nil
     ) throws -> URL {
-        let runRoot = projectRoot.appendingPathComponent(".harn-runs/many", isDirectory: true)
+        let runRoot = TestbenchTapeDiscovery.folder(projectRoot: projectRoot.path).appendingPathComponent("many", isDirectory: true)
         let cas = runRoot.appendingPathComponent("run.tape.cas", isDirectory: true)
         try FileManager.default.createDirectory(at: cas, withIntermediateDirectories: true)
         let template = projectRoot.appendingPathComponent("many.harn.prompt")

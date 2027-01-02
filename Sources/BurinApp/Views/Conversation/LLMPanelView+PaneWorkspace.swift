@@ -201,7 +201,7 @@ extension LLMPanelView {
         else { return }
         NotificationCenter.default.post(
             name: .focusAIChatInput,
-            object: nil,
+            object: pane.conversation,
             userInfo: [AgentPaneFocusUserInfoKey.paneID: pane.id]
         )
     }

@@ -29,7 +29,6 @@
     "Sources/BurinCore/Resources/pipelines/lib/runtime/completion-judge-shards/judge-policies-and-overrides.harn": 3,
     "Sources/BurinCore/Resources/pipelines/lib/runtime/completion-judge-shards/repair-hint-cues.harn": 4,
     "Sources/BurinCore/Resources/pipelines/lib/runtime/planner-feedback.harn": 1,
-    "Sources/BurinCore/Resources/pipelines/lib/runtime/research.harn": 6,
     "Sources/BurinCore/Resources/pipelines/lib/runtime/review-candidates.harn": 1,
     "Sources/BurinCore/Resources/pipelines/lib/runtime/review-comment-shape.harn": 2,
     "Sources/BurinCore/Resources/pipelines/lib/runtime/review-diff-progress.harn": 1,

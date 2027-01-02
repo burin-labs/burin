@@ -35,7 +35,7 @@ final class TestbenchReplayStoreTests: XCTestCase {
         let (header, records) = (String(tape[..<newline]), String(tape[newline...]))
         for version in [RunTapeFormat.branchable - 1, RunTapeFormat.branchable] {
             let root = try makeScratchRoot()
-            let run = root.appendingPathComponent(".harn-runs/run", isDirectory: true)
+            let run = TestbenchTapeDiscovery.folder(projectRoot: root.path).appendingPathComponent("run", isDirectory: true)
             try FileManager.default.createDirectory(at: run, withIntermediateDirectories: true)
             try FileManager.default.copyItem(at: fixture.appendingPathComponent("run.tape.cas"),
                                              to: run.appendingPathComponent("run.tape.cas"))
@@ -60,7 +60,7 @@ final class TestbenchReplayStoreTests: XCTestCase {
     }
 
     private func writeRun(projectRoot: URL) throws {
-        let run = projectRoot.appendingPathComponent(".harn-runs/demo", isDirectory: true)
+        let run = TestbenchTapeDiscovery.folder(projectRoot: projectRoot.path).appendingPathComponent("demo", isDirectory: true)
         try FileManager.default.createDirectory(at: run, withIntermediateDirectories: true)
         let tape = """
         {"type":"header","version":1,"harn_version":"0.8.11","script_path":"scripts/demo.harn","argv":["--demo"]}

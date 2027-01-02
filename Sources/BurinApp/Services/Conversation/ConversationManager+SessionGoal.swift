@@ -29,47 +29,54 @@ private struct SessionGoalPipelineOutcome {
     }
 }
 
-extension ConversationManager {
-    var localSessionGoalID: String { draftConversationID.uuidString }
+/// A `/goal` command and the chat it was typed in.
+struct SessionGoalCommand {
+    let args: [String]
+    let projectRoot: String
+    /// The pane's `draftConversationID` when it was typed.
+    let chat: UUID
+    /// Where Harn keeps that chat's goal.
+    var goalID: String
+    /// A write opens the session, and creates one that does not exist.
+    var writes: Bool { !["show", "status", nil].contains(args.first?.lowercased()) }
 
+    /// Harn answers every command it ran, also a wrong one.
+    fileprivate func failure(_ outcome: SessionGoalPipelineOutcome) -> String? {
+        writes && !outcome.goalStateResolved && outcome.text.isEmpty ? L10n.Sessions.goalNotSaved : nil
+    }
+}
+
+extension ConversationManager {
     /// The turn input naming the goal. Before the first turn opens a session, a goal
     /// saved under the conversation id is handed over for the pipeline to move into
     /// the turn's session.
     func sessionGoalTurnInput() -> (key: String, id: String) {
         let goalID = sessionGoalIdentifier()
-        let inSession = goalID == representedSessionID || goalID == currentACPSessionId
-        return (inSession ? "session_goal_id" : "pending_session_goal_id", goalID)
+        return (goalID == representedSessionID ? "session_goal_id" : "pending_session_goal_id", goalID)
     }
 
     func sessionGoalIdentifier(createIfNeeded: Bool = true) -> String {
-        if usesChatHistorySessionGoal {
-            // Once the conversation runs in a Harn session, the goal lives there, so
-            // Harn's turn lifecycle (a Stop clears the stopped turn's goal) governs it.
-            if let representedSessionID, !representedSessionID.isEmpty {
-                return representedSessionID
-            }
-            if let activeConversationId = chatHistory.activeConversationId {
-                return activeConversationId.uuidString
-            }
-            // The chat-history conversation id is authoritative for goal state in
-            // this mode. With no active conversation a non-creating caller (a
-            // banner refresh / clear) gets "" rather than falling through to the
-            // ACP/registry/local id space, so reads and writes never key the
-            // goal store off different ids.
-            return createIfNeeded ? chatHistory.createConversation().uuidString : ""
-        }
-        if let currentACPSessionId, !currentACPSessionId.isEmpty {
-            return currentACPSessionId
-        }
-        if let currentHarnRegistrySessionId {
-            return currentHarnRegistrySessionId.uuidString
-        }
-        return localSessionGoalID
+        // Once the conversation runs in a Harn session, the goal lives there, so
+        // Harn's turn lifecycle (a Stop clears the stopped turn's goal) governs it.
+        if let representedSessionID, !representedSessionID.isEmpty { return representedSessionID }
+        // A side chat has no row in the list.
+        guard usesChatHistorySessionGoal else { return draftConversationID.uuidString }
+        if let savedChatID { return savedChatID.uuidString }
+        // A blank pane has no goal, and looking for one creates no chat.
+        guard createIfNeeded else { return "" }
+        let chat = chatHistory.createConversation()
+        savedChatID = chat
+        return chat.uuidString
     }
 
     func handleGoalCommand(_ rawInput: String) {
         let args = goalArgumentTokens(from: rawInput)
         let action = args.first?.lowercased() ?? ""
+        let command = sessionGoalCommand(args)
+        if command.writes, isBeingDeleted {
+            appendSystemConversationMessage("This chat is being deleted.")
+            return
+        }
         // A running turn holds the session's run, so a goal write waits for it
         // to end. A new goal still reaches the turn now, as a steer carrying the
         // objective; a clear has no steer form and only waits.
@@ -77,17 +84,41 @@ extension ConversationManager {
             if let objective = Self.goalSetObjective(args) {
                 sendMidTurnSteering(objective, objective: objective)
             }
-            deferredSessionGoalCommands.append(args)
+            deferredSessionGoalCommands.append(command)
             appendSystemConversationMessage("Queued /goal to run after this turn.")
             return
         }
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            let outcome = await self.runSessionGoalPipeline(args: args)
-            if outcome.goalStateResolved {
-                self.activeSessionGoal = outcome.goal
+        run([command])
+    }
+
+    private func sessionGoalCommand(_ args: [String]) -> SessionGoalCommand {
+        var command = SessionGoalCommand(args: args, projectRoot: projectRoot, chat: draftConversationID, goalID: "")
+        // A blank pane has no goal to show or clear, so neither creates a chat.
+        let clears = ["clear", "unset"].contains(args.first?.lowercased())
+        command.goalID = sessionGoalIdentifier(createIfNeeded: command.writes && !clears)
+        return command
+    }
+
+    /// Runs the commands in the order they were typed, each for its own chat.
+    private func run(_ commands: [SessionGoalCommand], after turn: Task<Void, Never>? = nil) {
+        for command in commands {
+            let previous = Self.sessionGoalWrites[command.goalID]
+            let run = Task { @MainActor in
+                await turn?.value
+                await previous?.value
+                return await runSessionGoalPipeline(
+                    projectRoot: command.projectRoot, args: command.args, sessionID: command.goalID
+                )
             }
-            self.appendSystemConversationMessage(outcome.text.isEmpty ? "No active goal." : outcome.text)
+            if command.writes { Self.sessionGoalWrites[command.goalID] = Task { @MainActor in _ = await run.value } }
+            answer(from: { await run.value }, show: { [weak self] outcome in
+                guard let self else { return }
+                // An answer from before a newer goal says nothing about that one.
+                let isNewest = command.writes || Self.sessionGoalWrites[command.goalID] == previous
+                if outcome.goalStateResolved, isNewest { activeSessionGoal = outcome.goal }
+                let failure = command.failure(outcome)
+                appendSystemConversationMessage(failure ?? (outcome.text.isEmpty ? "No active goal." : outcome.text))
+            }, failure: command.failure)
         }
     }
 
@@ -95,49 +126,43 @@ extension ConversationManager {
         // Reading a banner must not create a conversation.
         let sessionID = sessionGoalIdentifier(createIfNeeded: false)
         guard !sessionID.isEmpty else { return }
-        Task { @MainActor [weak self, projectRoot] in
-            guard let self else { return }
-            let outcome = await Self.runSessionGoalPipeline(
-                projectRoot: projectRoot,
-                args: ["show"],
-                sessionID: sessionID
-            )
-            if outcome.goalStateResolved {
-                self.activeSessionGoal = outcome.goal
-            }
-        }
+        let root = projectRoot, write = Self.sessionGoalWrites[sessionID]
+        answer(from: { [self] in
+            await write?.value
+            return await runSessionGoalPipeline(projectRoot: root, args: ["show"], sessionID: sessionID)
+        }, show: { [weak self] outcome in
+            // A goal written meanwhile is newer than this answer.
+            guard write == Self.sessionGoalWrites[sessionID] else { self?.refreshSessionGoalBanner(); return }
+            // The chat's goal moves into its session with the first turn.
+            guard let self, outcome.goalStateResolved,
+                  sessionID == sessionGoalIdentifier(createIfNeeded: false) else { return }
+            activeSessionGoal = outcome.goal
+        })
     }
 
-    func clearSessionGoalForCurrentConversation() {
-        let sessionID = sessionGoalIdentifier(createIfNeeded: false)
-        activeSessionGoal = nil
-        Task { [projectRoot] in
-            _ = await Self.runSessionGoalPipeline(
-                projectRoot: projectRoot,
-                args: ["clear"],
-                sessionID: sessionID
-            )
-        }
-    }
-
-    private func runSessionGoalPipeline(args: [String]) async -> SessionGoalPipelineOutcome {
-        await Self.runSessionGoalPipeline(
-            projectRoot: projectRoot,
-            args: args,
-            sessionID: sessionGoalIdentifier()
-        )
-    }
-
-    private static func runSessionGoalPipeline(
-        projectRoot: String,
-        args: [String],
-        sessionID: String
+    private func runSessionGoalPipeline(
+        projectRoot: String, args: [String], sessionID: String
     ) async -> SessionGoalPipelineOutcome {
-        guard !projectRoot.isEmpty, !sessionID.isEmpty else {
+        guard !sessionID.isEmpty || projectRoot.isEmpty else {
+            return SessionGoalPipelineOutcome(text: "", goal: nil, goalStateResolved: true)
+        }
+        guard !projectRoot.isEmpty else {
             return SessionGoalPipelineOutcome(text: "No active project or session.", goal: nil, goalStateResolved: true)
         }
-        let runner = LightweightPipelineRunner(projectRoot: projectRoot)
-        let response = try? await runner.run(
+        // Most chats have no goal. The store says so without starting Harn.
+        if args == ["show"], await !Self.hasGoal(projectRoot: projectRoot, sessionID: sessionID) {
+            return SessionGoalPipelineOutcome(text: "", goal: nil, goalStateResolved: true)
+        }
+        return SessionGoalPipelineOutcome.parse(await sessionGoalRun(projectRoot, args, sessionID))
+    }
+
+    /// A store that can't be read is left to Harn.
+    private nonisolated static func hasGoal(projectRoot: String, sessionID: String) async -> Bool {
+        (try? HarnCanonicalSessionStore(projectRoot: URL(fileURLWithPath: projectRoot)).hasGoal(sessionID: sessionID)) ?? true
+    }
+
+    static func runSessionGoal(projectRoot: String, args: [String], sessionID: String) async -> String? {
+        try? await LightweightPipelineRunner(projectRoot: projectRoot).run(
             pipeline: "session/goal",
             input: .dict([
                 "session_goal_id": .string(sessionID),
@@ -147,24 +172,21 @@ extension ConversationManager {
             ]),
             timeout: 20
         )
-        return SessionGoalPipelineOutcome.parse(response)
     }
 
-    /// Write the goal commands a turn held, in the order they were typed.
+    /// Write the goal commands a turn held. Called while the pane still shows the
+    /// turn's chat, which may only now have a session.
     func runDeferredSessionGoalCommands() {
         guard !deferredSessionGoalCommands.isEmpty else { return }
-        let commands = deferredSessionGoalCommands
-        deferredSessionGoalCommands = []
-        Task { @MainActor [weak self] in
-            for args in commands {
-                guard let self else { return }
-                let outcome = await self.runSessionGoalPipeline(args: args)
-                if outcome.goalStateResolved {
-                    self.activeSessionGoal = outcome.goal
-                }
-                self.appendSystemConversationMessage(outcome.text.isEmpty ? "No active goal." : outcome.text)
-            }
+        let commands = deferredSessionGoalCommands.map { held in
+            var command = held
+            if held.chat == draftConversationID { command.goalID = sessionGoalIdentifier() }
+            return command
         }
+        deferredSessionGoalCommands = []
+        // A stopped turn still holds the session for a moment, and then clears
+        // the goal it was working on.
+        run(commands, after: isCancelling ? agentTask : nil)
     }
 
     /// The objective of a well-formed `/goal set`, without its `--verify` command.

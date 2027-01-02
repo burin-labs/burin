@@ -312,4 +312,12 @@ final class KeybindingsManagerTests: XCTestCase {
         try fileStore.save([KeybindingEntry(key: shortcut, command: "burin.saveFile")])
         XCTAssertEqual(makeManager().matchAction(for: key), .save)
     }
+
+    func testDefaultsLeaveSystemKeysAlone() {
+        // Apple's list: next window, hide the Dock, hide, minimize, quit.
+        let system: Set<String> = ["cmd+`", "alt+cmd+d", "cmd+h", "cmd+m", "cmd+q"]
+        let taken = KeybindingsManager.defaults.map { $0.keystroke.formatted() }.filter(system.contains)
+        XCTAssertEqual(taken, [])
+        XCTAssertEqual(KeybindingsManager.defaultBinding(for: .toggleTerminal)?.keystroke.formatted(), "ctrl+`")
+    }
 }

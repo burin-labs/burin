@@ -39,7 +39,7 @@ CLI install command.
 | `Burin: Copy Session Link` | Copies a `burin://session/...` locator for the active session. |
 | `Burin: Share Session Locator` | Copies a JSON locator with session id, server URL, workspace root, and native URI. |
 | `Burin: Export Session JSON` | Exports the active session, messages, and event range from the local API to a JSON file. |
-| `Burin: Open in Native App` | Opens `burin://open` with workspace and session query parameters. |
+| `Burin: Open in Native App` | Opens the workspace folder in the Mac app through a `burin://open?path=...` link. |
 | `Burin: Refresh Status` | Refreshes the status bar connection and pending permission count. |
 
 ## Settings

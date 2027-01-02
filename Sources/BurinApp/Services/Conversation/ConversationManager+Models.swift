@@ -317,8 +317,6 @@ struct ChatEntry: Identifiable {
 enum ChatMode: String, CaseIterable {
     /// Full agent with tool use — reads files, makes edits, runs commands
     case agent = "Agent"
-    /// Research mode — grounded read-only investigation
-    case research = "Research"
     /// Planning mode — analyzes and creates plans without executing changes
     case plan = "Plan"
     /// Architect mode — read-only design surface (read + emit_plan + save_user_pref)
@@ -328,12 +326,9 @@ enum ChatMode: String, CaseIterable {
     /// Ask questions — no tools, just conversation about code
     case ask = "Ask"
 
-    static let visibleCases: [ChatMode] = [.agent, .plan, .architect, .ask]
-
     var displayName: String {
         switch self {
         case .agent: return String(localized: "Agent")
-        case .research: return String(localized: "Research")
         case .plan: return String(localized: "Plan")
         case .architect: return String(localized: "Architect")
         case .ask: return String(localized: "Ask")
@@ -343,7 +338,6 @@ enum ChatMode: String, CaseIterable {
     var icon: String {
         switch self {
         case .agent: return "hammer"
-        case .research: return "magnifyingglass"
         case .plan: return "map"
         case .architect: return "ruler"
         case .ask: return "questionmark.bubble"
@@ -353,7 +347,6 @@ enum ChatMode: String, CaseIterable {
     var description: String {
         switch self {
         case .agent: return String(localized: "Full agent with tool use")
-        case .research: return String(localized: "Grounded read-only investigation")
         case .plan: return String(localized: "Plan without executing")
         case .architect: return String(localized: "Design and explain — read-only, no edits or shell")
         case .ask: return String(localized: "Ask or research with read-only inspection")
@@ -369,7 +362,6 @@ enum ChatMode: String, CaseIterable {
     func themeAccent(_ accents: BurinThemeModeAccents) -> Color {
         switch self {
         case .agent: return accents.agent.swiftUIColor
-        case .research: return accents.research.swiftUIColor
         case .plan: return accents.plan.swiftUIColor
         case .architect: return accents.architect.swiftUIColor
         case .ask: return accents.ask.swiftUIColor

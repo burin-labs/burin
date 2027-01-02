@@ -43,26 +43,44 @@ final class InlineEditService: ObservableObject {
                 projectRoot: projectRoot,
                 extraEnvironment: await HarnLLMEnvironment.build()
             )
-            let result = (try? await runner.run(
-                pipeline: "oneshot/inline-edit",
-                input: .dict([
-                    "fileName": .string(fileName),
-                    "instruction": .string(instruction),
-                    "selectedCode": .string(selectedCode)
-                ])
-            )) ?? ""
-
-            let cleaned = stripMarkdownFences(result)
-
-            pendingResult = InlineEditResult(
-                originalCode: selectedCode,
-                editedCode: cleaned,
-                filePath: filePath,
-                selectionRange: selectionRange
-            )
+            do {
+                let answer = try await runner.run(
+                    pipeline: "oneshot/inline-edit",
+                    input: .dict([
+                        "fileName": .string(fileName),
+                        "instruction": .string(instruction),
+                        "selectedCode": .string(selectedCode)
+                    ])
+                )
+                let cleaned = stripMarkdownFences(answer ?? "")
+                // Accepting an empty answer would delete the code.
+                if cleaned.isEmpty {
+                    say(String(localized: "The model returned no code for \(fileName). Nothing was changed."))
+                } else {
+                    pendingResult = InlineEditResult(
+                        originalCode: selectedCode,
+                        editedCode: cleaned,
+                        filePath: filePath,
+                        selectionRange: selectionRange
+                    )
+                }
+            } catch HarnVMError.trustTakenAway {
+                say(String(localized: "Burin stopped this edit because the folder is no longer trusted."))
+            } catch HarnVMError.cancelled {
+            } catch is CancellationError {
+            } catch {
+                say(
+                    String(localized: "Burin could not edit \(fileName). Nothing was changed."),
+                    detail: error.localizedDescription
+                )
+            }
             streamingPreview = ""
             isProcessing = false
         }
+    }
+
+    private func say(_ message: String, detail: String? = nil) {
+        NotificationManager.shared.addNotification(.warning(message, detail: detail))
     }
 
     /// An accepted edit on its way through the editors. Each answers before the
@@ -87,11 +105,9 @@ final class InlineEditService: ObservableObject {
             return
         }
         let fileName = URL(fileURLWithPath: result.filePath).lastPathComponent
-        NotificationManager.shared.addNotification(.warning(
-            acceptance.reachedEditor
-                ? String(localized: "The code in \(fileName) changed while Burin was working. Nothing was replaced.")
-                : String(localized: "Open \(fileName) to accept this edit. Nothing was replaced.")
-        ))
+        say(acceptance.reachedEditor
+            ? String(localized: "The code in \(fileName) changed while Burin was working. Nothing was replaced.")
+            : String(localized: "Open \(fileName) to accept this edit. Nothing was replaced."))
     }
 
     func rejectResult() {

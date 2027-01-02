@@ -18,10 +18,13 @@ class ConversationLogService {
     static let shared = ConversationLogService()
 
     @MainActor final class BindingContext {
+        fileprivate let root: String
+        /// Inside the project.
         fileprivate let path: String
         fileprivate var appendedEntryIDs: Set<UUID> = []
 
-        fileprivate init(path: String) {
+        fileprivate init(root: String, path: String) {
+            self.root = root
             self.path = path
         }
     }
@@ -36,28 +39,19 @@ class ConversationLogService {
     ) -> BindingContext? {
         guard !root.isEmpty, !id.isEmpty else { return nil }
         let redactedInitialMessage = Self.redactSensitive(initialMessage)
-        let logsDir = (root as NSString).appendingPathComponent(".burin/logs")
         let identifier = UUID(uuidString: id)?.uuidString.lowercased()
             ?? SHA256.hash(data: Data(id.utf8)).map { String(format: "%02x", $0) }.joined()
-        let path = (logsDir as NSString).appendingPathComponent("\(identifier).md")
+        let name = ".burin/logs/\(identifier).md"
+        let path = (root as NSString).appendingPathComponent(name)
         if let context = contexts[path] { return context }
-        do {
-            try BurinGitignoreManager.ensureProjectBurinSubdirectory(
-                projectRoot: root,
-                relativePath: "logs"
-            )
-        } catch {
-            conversationLog.error("Failed to create conversation log directory \(logsDir, privacy: .private(mask: .hash)): \(error.localizedDescription)")
-            return nil
-        }
         let existing = FileManager.default.fileExists(atPath: path)
         let formatter = ISO8601DateFormatter()
         let header = "# \(redactedInitialMessage.prefix(80))\n\nStarted: \(formatter.string(from: Date()))\n\n"
         do {
             if !existing {
-                try header.write(toFile: path, atomically: true, encoding: .utf8)
+                try ProjectHousekeeping.write(Data(header.utf8), to: name, in: root)
             }
-            let context = BindingContext(path: path)
+            let context = BindingContext(root: root, path: name)
             contexts[path] = context
             if !existing {
                 for entry in seedEntries where !entry.isStreaming && entry.stream != .internalDebug && entry.kind != .thinkingStep {
@@ -100,28 +94,19 @@ class ConversationLogService {
             block += Self.redactSensitive(entry.text) + "\n"
         }
 
-        if append(block, to: context.path) {
+        if append(block, to: context.path, in: context.root) {
             context.appendedEntryIDs.insert(entry.id)
         }
     }
 
-    private func append(_ text: String, to path: String) -> Bool {
+    private func append(_ text: String, to path: String, in root: String) -> Bool {
         guard let data = text.data(using: .utf8) else {
             conversationLog.error("Failed to encode conversation log block for \(path, privacy: .private(mask: .hash))")
             return false
         }
 
         do {
-            let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: path))
-            defer {
-                do {
-                    try handle.close()
-                } catch {
-                    conversationLog.error("Failed to close conversation log handle for \(path, privacy: .private(mask: .hash)): \(error.localizedDescription)")
-                }
-            }
-            _ = try handle.seekToEnd()
-            try handle.write(contentsOf: data)
+            try ProjectHousekeeping.append(data, to: path, in: root)
             return true
         } catch {
             conversationLog.error("Failed to append conversation log entry to \(path, privacy: .private(mask: .hash)): \(error.localizedDescription)")
@@ -154,7 +139,7 @@ extension ConversationManager {
         service: ConversationLogService = .shared
     ) -> ConversationLogService.BindingContext? {
         let root = companionStoreRoot ?? projectRoot
-        let history = usesChatHistorySessionGoal ? chatHistory.activeBindingContext() : nil
+        let history = chatHistory.bindingContext(for: savedChatID)
         if conversationLogID == nil {
             conversationLogID = representedSessionID
                 ?? (history?.projectRoot == root ? history?.conversationID.uuidString : nil)

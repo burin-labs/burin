@@ -67,10 +67,7 @@ fn refused_result(call: dict, message: string, summary: string) -> dict {
     observation: "[result of ${tool_name}]\n${message}\n[end of ${tool_name} result]\n",
     error: message,
     error_category: "permission_denied",
-    audit: {
-      summary: summary,
-      layers: [{name: "with_no_change_instruction", status: "refused"}],
-    },
+    audit: {summary: summary, layers: [{name: "with_no_change_instruction", status: "refused"}]},
   }
 }
 

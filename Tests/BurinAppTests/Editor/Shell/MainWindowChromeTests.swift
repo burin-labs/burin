@@ -17,6 +17,7 @@ final class MainWindowChromeTests: XCTestCase {
         try Data().write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
         let documents = OpenDocuments()
+        defer { documents.closeAll() }
         let document = try documents.open(file.path)
         let window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false

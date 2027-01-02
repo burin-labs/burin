@@ -16,27 +16,21 @@ import Foundation
 import LSPClient
 
 // `@unchecked Sendable`: every mutable field is serialized — the server map,
-// workspace roots, registry, and diagnostics cache live behind `MutexBox`es,
+// registry, and diagnostics cache live behind `MutexBox`es,
 // and the two status/diagnostics callbacks are stored behind `MutexBox`es too
-// (computed accessors below). `projectRoot` is immutable. This lets
+// (computed accessors below). The folders are immutable. This lets
 // the diagnostics handler and the daemon's maintenance coordinator capture the
 // manager in their `@Sendable` closures without a data race.
 public final class CoreLSPManager: @unchecked Sendable {
-    private static let logger = BurinLogger(subsystem: "com.burin.code", category: "CoreLSPManager")
-
     public let projectRoot: String
     public var registry: LSPServerRegistry { _registry.withLock { $0 } }
     private let _registry: MutexBox<LSPServerRegistry>
     private let projectDiscoveryEnabled: Bool
     private let workspaceTrust: WorkspaceTrustLevel?
 
-    /// Additional workspace roots beyond the primary `projectRoot`.
-    /// Managed via `addWorkspaceFolder` / `removeWorkspaceFolder`.
-    /// Protected by `_additionalRoots` lock for thread safety.
-    public var additionalRoots: [String] {
-        _additionalRoots.withLock { $0 }
-    }
-    private let _additionalRoots = MutexBox(initialState: [String]())
+    /// Folders added to the workspace beside `projectRoot`.
+    private let additionalRoots: [String]
+    private let trustStore: WorkspaceTrustStore
 
     private struct RunningServer {
         let client: LanguageServerClient
@@ -70,10 +64,14 @@ public final class CoreLSPManager: @unchecked Sendable {
 
     public init(
         projectRoot: String,
+        additionalRoots: [String] = [],
         registry: LSPServerRegistry? = nil,
-        workspaceTrust: WorkspaceTrustLevel? = nil
+        workspaceTrust: WorkspaceTrustLevel? = nil,
+        trustStore: WorkspaceTrustStore = .shared
     ) {
+        self.trustStore = trustStore
         self.projectRoot = LSPServerRegistry.normalizedPath(projectRoot)
+        self.additionalRoots = additionalRoots.map(LSPServerRegistry.normalizedPath)
         self.projectDiscoveryEnabled = registry == nil
         self.workspaceTrust = workspaceTrust
         self._registry = MutexBox(initialState: registry ?? LSPServerRegistry.forProject(
@@ -81,21 +79,12 @@ public final class CoreLSPManager: @unchecked Sendable {
         ))
     }
 
-    /// Initialize with multiple project roots. The first root is the primary.
-    public convenience init(
-        projectRoot: String,
-        additionalRoots: [String],
-        registry: LSPServerRegistry? = nil,
-        workspaceTrust: WorkspaceTrustLevel? = nil
-    ) {
-        self.init(projectRoot: projectRoot, registry: registry, workspaceTrust: workspaceTrust)
-        let normalized = additionalRoots.map(LSPServerRegistry.normalizedPath)
-        _additionalRoots.withLock { $0 = normalized }
-    }
-
-    /// All workspace roots (primary + additional).
-    public var allProjectRoots: [String] {
-        [projectRoot] + additionalRoots
+    /// Its servers end with it, so none outlives a turn, however that ends.
+    /// One that is still starting keeps the manager until it has started.
+    deinit {
+        for running in servers.withLock({ Array($0.values) }) {
+            Task { await running.client.stop() }
+        }
     }
 
     // MARK: - Server Lifecycle
@@ -145,7 +134,11 @@ public final class CoreLSPManager: @unchecked Sendable {
         }
 
         do {
-            try await client.start(projectRoot: resolved.workspaceRoot ?? projectRoot)
+            // A server can run a folder's build scripts, and adding a folder
+            // does not ask for trust. One with its own package serves only that.
+            let added = resolved.workspaceRoot == nil
+                ? additionalRoots.filter(trustStore.allowsProjectPrograms(in:)) : []
+            try await client.start(projectRoot: resolved.workspaceRoot ?? projectRoot, addedFolders: added)
             let documents = documentSnapshots.withLock { $0 }
             for (path, snapshot) in documents where resolved.fileExtensions.contains(fileExtension(path)) && resolved.contains(path: path) {
                 let uri = LSPFileURI.uri(forPath: path)
@@ -246,6 +239,8 @@ public final class CoreLSPManager: @unchecked Sendable {
         await ensureServer(forExtension: ext, sourcePath: path)
         guard let client = client(forExtension: ext, sourcePath: path) else { return nil }
         let progress = await client.progressCounts
+        let unsaved = Set(documentSnapshots.withLock { $0.keys.map(LSPFileURI.uri(forPath:)) })
+        await client.sendChangesOnDisk(except: unsaved)
         guard await openDocumentForFeature(client, path: path, ext: ext) else { return nil }
         if waitForColdWorkspace && !wasRunning {
             guard await client.waitForInitialWorkspaceLoad(
@@ -334,131 +329,17 @@ public final class CoreLSPManager: @unchecked Sendable {
         return try? await client.hover(uri: uri, line: line, character: character)
     }
 
-    public func rename(path: String, line: Int, character: Int, newName: String) async -> LSPWorkspaceEdit? {
-        guard let prepared = await clientWithOpenDocument(path: path, waitForColdWorkspace: true) else { return nil }
-        let (client, uri) = prepared
-        return try? await client.rename(uri: uri, line: line, character: character, newName: newName)
-    }
-
-    public func documentSymbols(path: String) async -> [LSPSymbolInfo] {
-        guard let prepared = await clientWithOpenDocument(path: path) else { return [] }
-        let (client, uri) = prepared
-        return (try? await client.documentSymbols(uri: uri)) ?? []
-    }
-
-    public func documentSymbolsHierarchical(path: String) async -> [LSPDocumentSymbol] {
-        guard let prepared = await clientWithOpenDocument(path: path) else { return [] }
-        let (client, uri) = prepared
-        return (try? await client.documentSymbolsHierarchical(uri: uri)) ?? []
-    }
-
-    public func workspaceSymbols(query: String) async -> [LSPSymbolInfo] {
-        let clients = servers.withLock { $0.values.map(\.client) }
-
-        var all: [LSPSymbolInfo] = []
-        for client in clients {
-            if let symbols = try? await client.workspaceSymbols(query: query) {
-                all.append(contentsOf: symbols)
-            }
-        }
-        return all
-    }
-
     public func diagnostics(path: String) async {
-        let ext = fileExtension(path)
-        await ensureServer(forExtension: ext, sourcePath: path)
-        guard let client = client(forExtension: ext, sourcePath: path) else { return }
-        let uri = LSPFileURI.uri(forPath: path)
-        guard let content = try? String(contentsOfFile: path, encoding: .utf8) else { return }
-        try? await client.openDocument(uri: uri, content: content)
+        _ = await clientWithOpenDocument(path: path)
     }
 
     public func diagnosticsForFile(path: String) -> [LSPDiagnostic] {
         cachedDiagnostics.withLock { $0[path] } ?? []
     }
 
-    /// Request code actions for a specific diagnostic range.
-    /// Returns actions like "Add missing import", "Remove unused variable", etc.
-    public func codeActions(path: String, range: LSPRange, diagnostics: [LSPDiagnostic]) async -> [LSPCodeAction] {
-        guard let prepared = await clientWithOpenDocument(path: path) else { return [] }
-        let (client, uri) = prepared
-        return (try? await client.codeActions(uri: uri, range: range, diagnostics: diagnostics)) ?? []
-    }
-
-    /// Auto-fix import errors in a file using LSP code actions.
-    /// Opens the document, waits for diagnostics, requests code actions for import errors,
-    /// and applies the fixes. Returns the number of imports fixed.
-    public func autoFixImports(path: String) async -> Int {
-        let ext = fileExtension(path)
-        await ensureServer(forExtension: ext, sourcePath: path)
-        guard let client = client(forExtension: ext, sourcePath: path) else { return 0 }
-
-        let uri = LSPFileURI.uri(forPath: path)
-        guard let content = try? String(contentsOfFile: path, encoding: .utf8) else { return 0 }
-
-        // Open the document and wait for diagnostics
-        try? await client.openDocument(uri: uri, content: content, languageId: ext)
-
-        // Wait briefly for diagnostics to arrive
-        try? await Task.sleep(nanoseconds: 2_000_000_000) // 2 seconds
-
-        // Get diagnostics from our cache
-        let diags = onDiagnostics != nil ? (cachedDiagnostics.withLock { $0[path] } ?? []) : []
-
-        // Filter for import-related diagnostics
-        let importDiags = diags.filter { diag in
-            diag.message.contains("Cannot find") ||
-            diag.message.contains("not found") ||
-            diag.message.contains("is not a module") ||
-            diag.message.contains("Could not find")
-        }
-
-        guard !importDiags.isEmpty else { return 0 }
-
-        var fixCount = 0
-        for diag in importDiags {
-            let range = LSPRange(
-                start: LSPPosition(line: diag.range.start.line, character: diag.range.start.character),
-                end: LSPPosition(line: diag.range.end.line, character: diag.range.end.character)
-            )
-            let actions = (try? await client.codeActions(
-                uri: uri,
-                range: range,
-                diagnostics: [diag]
-            )) ?? []
-
-            // Apply "Add import" or "Fix import" actions
-            for action in actions where action.edit != nil {
-                if action.title.contains("import") || action.title.contains("Import") || action.isPreferred {
-                    if let edit = action.edit {
-                        applyWorkspaceEdit(edit)
-                        fixCount += 1
-                    }
-                    break // one fix per diagnostic
-                }
-            }
-        }
-
-        return fixCount
-    }
-
-    /// Apply a workspace edit to disk.
-    private func applyWorkspaceEdit(_ edit: LSPWorkspaceEdit) {
-        for (uri, textEdits) in edit.changes {
-            let filePath = LSPFileURI.filePath(from: uri)
-            do {
-                let place = try ToolPath(filePath, roots: allProjectRoots)
-                guard let content = try place.read().flatMap({ String(bytes: $0, encoding: .utf8) }) else { continue }
-                try place.write(Data(LSPWorkspaceEditApplier.apply(textEdits, to: content).utf8))
-            } catch {
-                Self.logger.warning("An import fix was not applied: \(error.localizedDescription)")
-            }
-        }
-    }
-
-    /// Cached diagnostics for autoFixImports.
+    /// The last diagnostics each file's server published.
     ///
-    /// Backed by `MutexBox` (like `servers` and `_additionalRoots`) because the
+    /// Backed by `MutexBox` (like `servers`) because the
     /// write happens on the `LanguageServerClient` actor's executor via the
     /// diagnostics handler closure, while reads run on RPC/agent caller threads
     /// (e.g. the daemon's concurrent LSP RPC dispatch). An unsynchronized Swift
@@ -476,50 +357,6 @@ public final class CoreLSPManager: @unchecked Sendable {
     public struct DiagnosticPublish {
         public let filePath: String
         public let diagnostics: [LSPDiagnostic]
-    }
-
-    // MARK: - Workspace Folder Management
-
-    /// Add a workspace folder and notify all running LSP servers.
-    public func addWorkspaceFolder(_ path: String) async {
-        let normalized = LSPServerRegistry.normalizedPath(path)
-        let added = _additionalRoots.withLock { roots -> Bool in
-            guard !roots.contains(normalized), normalized != projectRoot else { return false }
-            roots.append(normalized)
-            return true
-        }
-        guard added else { return }
-
-        let name = (normalized as NSString).lastPathComponent
-        let uri = LSPFileURI.uri(forPath: normalized)
-        let clients = servers.withLock { $0.values.map(\.client) }
-        for client in clients {
-            try? await client.didChangeWorkspaceFolders(
-                added: [(uri: uri, name: name)],
-                removed: []
-            )
-        }
-    }
-
-    /// Remove a workspace folder and notify all running LSP servers.
-    public func removeWorkspaceFolder(_ path: String) async {
-        let normalized = LSPServerRegistry.normalizedPath(path)
-        let removed = _additionalRoots.withLock { roots -> Bool in
-            guard let idx = roots.firstIndex(of: normalized) else { return false }
-            roots.remove(at: idx)
-            return true
-        }
-        guard removed else { return }
-
-        let name = (normalized as NSString).lastPathComponent
-        let uri = LSPFileURI.uri(forPath: normalized)
-        let clients = servers.withLock { $0.values.map(\.client) }
-        for client in clients {
-            try? await client.didChangeWorkspaceFolders(
-                added: [],
-                removed: [(uri: uri, name: name)]
-            )
-        }
     }
 
 }

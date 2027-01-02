@@ -66,14 +66,44 @@ final class TestbenchTapeTests: XCTestCase {
 
     func testDiscoveryFindsTapeBinAndTapeFiles() throws {
         let root = try makeScratchRoot()
-        let runs = root.appendingPathComponent(".harn-runs/demo", isDirectory: true)
-        try FileManager.default.createDirectory(at: runs, withIntermediateDirectories: true)
-        for name in ["run.tape", "tape.bin", "notes.txt"] { try Data().write(to: runs.appendingPathComponent(name)) }
+        // Runs recorded into the project by an earlier version stay there and are not listed.
+        for (runs, names) in [
+            (TestbenchTapeDiscovery.folder(projectRoot: root.path).appendingPathComponent("demo"), ["run.tape", "tape.bin", "notes.txt"]),
+            (root.appendingPathComponent(".harn-runs/old"), ["run.tape"])
+        ] {
+            try FileManager.default.createDirectory(at: runs, withIntermediateDirectories: true)
+            for name in names { try Data().write(to: runs.appendingPathComponent(name)) }
+        }
 
         let summaries = TestbenchTapeDiscovery.discover(projectRoot: root.path)
 
         XCTAssertEqual(Set(summaries.map(\.displayName)), ["run.tape", "tape.bin"])
         XCTAssertTrue(summaries.allSatisfy { $0.runID == "demo" })
+    }
+
+    /// Each folder path has its own runs: a worktree, or another project of the
+    /// same name. A link to a project shows the runs of the project.
+    func testRunsAreKeptOutsideTheProjectPerFolder() throws {
+        let root = try makeScratchRoot()
+        let (project, other) = (root.appendingPathComponent("a/app"), root.appendingPathComponent("b/app"))
+        for folder in [project, other] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let link = root.appendingPathComponent("link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: project)
+
+        let recorded = StudioRunProcess.directory(projectRoot: project.path, prefix: "run")
+        try FileManager.default.createDirectory(at: recorded, withIntermediateDirectories: true)
+        try Data().write(to: recorded.appendingPathComponent("run.tape"))
+
+        let runs = TestbenchTapeDiscovery.folder(projectRoot: project.path)
+        XCTAssertEqual(recorded.deletingLastPathComponent().path, runs.path)
+        XCTAssertTrue(runs.path.hasPrefix(BurinPlatformPaths.burinDirectory + "/studio/runs/app-"), runs.path)
+        for folder in [runs, runs.deletingLastPathComponent()] {
+            let mode = try FileManager.default.attributesOfItem(atPath: folder.path)[.posixPermissions] as? Int
+            XCTAssertEqual(mode, 0o700, folder.path)
+        }
+        XCTAssertEqual(TestbenchTapeDiscovery.discover(projectRoot: project.path).map(\.runID), [recorded.lastPathComponent])
+        XCTAssertEqual(TestbenchTapeDiscovery.discover(projectRoot: link.path).map(\.runID), [recorded.lastPathComponent])
+        XCTAssertEqual(TestbenchTapeDiscovery.discover(projectRoot: other.path), [])
     }
 
     private func makeScratchRoot() throws -> URL {

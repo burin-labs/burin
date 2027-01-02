@@ -113,7 +113,7 @@ struct OutlineSymbolRow: View {
                 .foregroundColor(colorForKind(row.kind))
 
             Text(row.name)
-                .font(.burin(BurinFontSize.bodyLarge, design: .monospaced))
+                .font(.burin(BurinFontSize.bodyLarge))
                 .lineLimit(1)
 
             Spacer()
@@ -150,10 +150,10 @@ struct OutlineSymbolRow: View {
 
     private func jump() { outline.jump(to: row.id) }
 
-    private static let kindIcons: [Int: String] = [
-        5: "c.square", 6: "m.square", 12: "f.square", 23: "s.square",
-        10: "e.square", 13: "v.square", 8: "p.square", 14: "k.square",
-        11: "circle.square", 2: "shippingbox"
+    static let kindIcons: [Int: String] = [
+        5: "c.square", 6: "m.square", 9: "m.square", 12: "f.square", 23: "s.square",
+        10: "e.square", 22: "e.square", 13: "v.square", 7: "p.square", 8: "p.square", 14: "k.square",
+        11: "circle.square", 26: "t.square", 2: "shippingbox"
     ]
 
     private func iconForKind(_ kind: Int) -> String {
@@ -163,9 +163,9 @@ struct OutlineSymbolRow: View {
     /// Computed so a theme pack switch recolors the outline without a restart.
     private static var kindColors: [Int: Color] {
         [
-            5: BurinColors.reasoning, 6: BurinColors.info, 12: BurinColors.info, 23: .orange,
-            10: .green, 13: .teal, 8: .teal, 14: .teal,
-            11: BurinColors.reasoning, 2: .gray
+            5: BurinColors.reasoning, 6: BurinColors.info, 9: BurinColors.info, 12: BurinColors.info, 23: .orange,
+            10: .green, 22: .green, 13: .teal, 7: .teal, 8: .teal, 14: .teal,
+            11: BurinColors.reasoning, 26: BurinColors.reasoning, 2: .gray
         ]
     }
 

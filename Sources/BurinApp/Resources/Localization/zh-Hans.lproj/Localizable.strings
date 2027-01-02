@@ -1,6 +1,10 @@
 "Trust this folder to use Git here." = "信任此文件夹后才能在此使用 Git。";
 "Trust this folder to run its code." = "信任此文件夹后才能运行其中的代码。";
+"Burin stopped debugging because the folder is no longer trusted." = "由于该文件夹不再受信任，Burin 已停止调试。";
 "Burin stopped this reply because the folder is no longer trusted." = "由于此文件夹不再受信任，Burin 已停止此回复。";
+"The model returned no code for %@. Nothing was changed." = "模型没有为 %@ 返回代码。未做任何更改。";
+"Burin could not edit %@. Nothing was changed." = "Burin 无法编辑 %@。未做任何更改。";
+"Burin stopped this edit because the folder is no longer trusted." = "由于此文件夹不再受信任，Burin 已停止此次编辑。";
 "The code in %@ changed while Burin was working. Nothing was replaced." = "Burin 工作期间，%@ 中的代码发生了变化。未替换任何内容。";
 "Open %@ to accept this edit. Nothing was replaced." = "打开 %@ 以接受此编辑。未替换任何内容。";
 "A server it started in the background may still be running." = "在后台启动的服务器可能仍在运行。";
@@ -32,7 +36,6 @@
 "$/run" = "$/run";
 "%@" = "%1$@";
 "%@\n\n%@\n\n%@" = "%1$@\n\n%2$@\n\n%3$@";
-"%@\n\nThis was raw model output, not a confirmed tool execution." = "%1$@\n\n这只是原始模型输出，不是已确认的工具执行结果。";
 "%@\n%@" = "%1$@\n%2$@";
 "%@ %@" = "%1$@ %2$@";
 "%@ %@: %@" = "%1$@ %2$@: %3$@";
@@ -76,7 +79,6 @@
 "%@ publishes that it trains on API traffic." = "%1$@ 公布其会在 API 流量上训练。";
 "%@ saved" = "%1$@ 已保存";
 "%@ setup: %@" = "%1$@ 设置：%2$@";
-"%@ streaming" = "%1$@ 流式传输";
 "%@ token context" = "%1$@ 令牌上下文";
 "%@ tokens" = "%1$@ token";
 "%@ total" = "%1$@ 总计";
@@ -512,7 +514,6 @@
 "Automatically insert closing ), ], }, \", ', ` when typing opening characters." = "在输入开括号字符时自动插入对应的闭合符号 ), ], }, \", ', `。";
 "Automatically open each file and line the agent touches" = "自动打开代理访问的每个文件和行";
 "Automatically run the configured formatter when you save a file (Cmd+S)." = "保存文件时自动运行已配置的格式化工具（Cmd+S）。";
-"Automatically use cheaper models for simple tasks like explanations and summaries." = "对于解释和摘要等简单任务，自动使用更便宜的模型。";
 "Autonomy ceiling" = "自主上限";
 "Autonomy tier" = "自主级别";
 "Available guidance" = "可用指导";
@@ -664,7 +665,6 @@
 "Choose a model" = "选择模型";
 "Choose a model size and how much time it spends reasoning." = "选择模型大小以及它用于推理的时间。";
 "Choose a model to continue." = "选择一个模型以继续。";
-"Choose a name before creating this file on disk." = "在磁盘上创建此文件之前请选择一个名称。";
 "Choose a preset that controls which editor features are visible by default. You can override individual features below." = "选择一个预设，以控制默认显示哪些编辑器功能。你可以在下方覆盖单独的功能。";
 "Choose a project folder to start browsing files" = "选择一个项目文件夹以开始浏览文件";
 "Choose a task to inspect its timeline, result summary, and produced artifacts." = "选择一个任务以查看其时间线、结果摘要和生成的工件。";
@@ -863,7 +863,6 @@
 "Copy message only" = "仅复制消息";
 "Copy receipt id" = "复制收据 ID";
 "Copy request ID %@" = "复制请求 ID %1$@";
-"Copy request JSON for this call" = "复制此调用的请求 JSON";
 "Copy row" = "复制行";
 "Copy run as JSON Lines" = "复制运行为 JSON Lines";
 "Copy session ID" = "复制会话 ID";
@@ -897,6 +896,8 @@
 "Could not save privacy choices. Check that your Burin settings file is writable." = "无法保存隐私选项。请检查你的 Burin 设置文件是否可写。";
 "Could not save your note: no session is running." = "无法保存你的备注：当前没有会话在运行。";
 "Could not save your note: this agent does not support audit notes." = "无法保存你的备注：此代理不支持审计备注。";
+"Burin can't save its data for this project" = "Burin 无法保存此项目的数据";
+"%@ is a link. Replace it with a real folder." = "%1$@ 是链接。请将其替换为真实文件夹。";
 "Could not write theme file: %@" = "无法写入主题文件：%1$@";
 "Couldn't load the marketplace" = "无法加载应用市场";
 "Craft what you love." = "打造你所热爱的事物。";
@@ -1051,7 +1052,6 @@
 "Disabled" = "已禁用";
 "Disables prompt-injection defenses. Only safe for offline sessions with no untrusted inputs and no secrets present." = "禁用提示注入防御。仅适用于没有不受信任输入且不存在任何机密的离线会话。";
 "Discard" = "放弃";
-"Discard & Quit" = "放弃并退出";
 "Discard All" = "全部放弃";
 "Discard Changes" = "放弃更改";
 "Discard changes" = "放弃更改";
@@ -1119,7 +1119,6 @@
 "Edit jumps" = "编辑跳转";
 "Edit keybindings.json" = "编辑 keybindings.json";
 "Edit source code. Multi-cursor selections are announced as they change." = "编辑源代码。多光标选择在变化时会播报。";
-"Edit the file name before the first save" = "在首次保存前编辑文件名";
 "Edit with Assistant..." = "使用助手编辑...";
 "Edit with the assistant" = "使用助手编辑";
 "Edited" = "已编辑";
@@ -1277,7 +1276,7 @@
 "Files: %lld" = "文件：%1$lld";
 "Files: %lld, +%lld / -%lld" = "文件：%1$lld，+%2$lld / -%3$lld";
 "Fill %lld/%lld" = "填写 %1$lld/%2$lld";
-"Fill gaps in repository descriptions. Off by default; model calls are capped at $0.25 per project each day." = "补全仓库描述中的空缺。默认关闭；每个项目每天的模型调用上限为 $0.25。";
+"Fill gaps in repository descriptions. Off by default; model calls are capped at $0.25 per project each day. When you open a trusted project, file names, paths, and short excerpts go to the chosen model." = "补全仓库描述中的空缺。默认关闭；每个项目每天的模型调用上限为 $0.25。打开受信任的项目时，文件名、路径和简短摘录会发送给所选模型。";
 "Filter" = "过滤";
 "Filter files..." = "过滤文件...";
 "Filter locals" = "过滤本地项";
@@ -1300,7 +1299,6 @@
 "Findings" = "发现";
 "Fingerprint" = "指纹";
 "Fingerprint of the exact request. A replayed call must match it. Click to copy." = "精确请求的指纹。重放的调用必须与之匹配。点击可复制。";
-"Finish or stop the current run before forgetting its history." = "在忘记其历史记录之前，请先完成或停止当前运行。";
 "Finish setup without opening the demo project" = "完成设置而不打开演示项目";
 "Finished" = "已完成";
 "Finishing dictation" = "正在结束听写";
@@ -1752,7 +1750,6 @@
 "Model call %lld" = "模型调用 %1$lld";
 "Model call %lld, %@%@%@" = "模型调用 %1$lld，%2$@%3$@%4$@";
 "Model calls avoided" = "避免的模型调用";
-"Model draft" = "模型草稿";
 "Model history projected" = "模型历史预测";
 "Model is pinned by the persona policy." = "该模型已被 persona 策略固定。";
 "Model items per pass: %lld" = "每轮模型条目数：%1$lld";
@@ -1814,8 +1811,10 @@
 "New Folder..." = "新建文件夹...";
 "New Project..." = "新项目...";
 "New Terminal Tab" = "新终端标签页";
+"New Window" = "新建窗口";
 "New approval requests will appear here." = "新的审批请求将显示在此处。";
 "New chat" = "新聊天";
+"Outline" = "大纲";
 "Switch conversation" = "切换对话";
 "New file" = "新建文件";
 "New name" = "新名称";
@@ -2016,7 +2015,6 @@
 "OAuth secret reference" = "OAuth 密钥引用";
 "OK" = "好";
 "OTLP endpoint:" = "OTLP 终结点：";
-"OUTLINE" = "大纲";
 "OUTPUT" = "输出";
 "Objective" = "目标";
 "Occurrences" = "出现次数";
@@ -2273,7 +2271,6 @@
 "Plan step count" = "计划步骤数";
 "Plan without executing" = "规划但不执行";
 "Plan-only" = "仅计划";
-"Planned action" = "计划中的操作";
 "Play a subtle system sound when an agent run completes, fails, or is cancelled." = "当代理运行完成、失败或被取消时播放轻微的系统声音。";
 "Play sound" = "播放声音";
 "Port" = "端口";
@@ -2301,7 +2298,6 @@
 "Previous match" = "上一个匹配项";
 "Previous response variant" = "上一个响应变体";
 "Previous tab" = "上一个标签页";
-"Print or Save as PDF…" = "打印或存储为 PDF…";
 "Priority" = "优先级";
 "Privacy" = "隐私";
 "Privacy is allowed; this does not confirm that the model is reachable." = "隐私已允许；这并不确认模型可达。";
@@ -2736,9 +2732,6 @@
 "Sandboxed" = "已沙盒化";
 "Save" = "保存";
 "Save All" = "全部保存";
-"Save All & Quit" = "全部保存并退出";
-"Save File" = "保存文件";
-"Save New File" = "保存新文件";
 "Save all" = "全部保存";
 "Save changes" = "保存更改";
 "Save edit" = "保存编辑";
@@ -2906,7 +2899,6 @@
 "Show or hide replace controls" = "显示或隐藏替换控件";
 "Show or hide replace options" = "显示或隐藏替换选项";
 "Show or hide the assistant" = "显示或隐藏助手";
-"Show or hide the debug bar" = "显示或隐藏调试栏";
 "Show or hide the diff" = "显示或隐藏差异";
 "Show or hide the document symbol outline" = "显示或隐藏文档符号大纲";
 "Show or hide the performance overlay" = "显示或隐藏性能叠加层";
@@ -2971,7 +2963,6 @@
 "Slice review" = "切片审查";
 "Slices" = "切片";
 "Slowest step" = "最慢步骤";
-"Smart model routing" = "智能模型路由";
 "Snapshot" = "快照";
 "Snapshot taken %@" = "快照已于 %1$@ 拍摄";
 "Snapshot taken — never" = "快照已创建 — 从未";
@@ -3163,7 +3154,6 @@
 "The default. Reads and edits in this project go ahead on their own. A reviewer model approves routine commands and asks you about anything it will not approve. A project you have not trusted stays read-only." = "默认选项。这个项目中的读取和编辑会自行进行。审阅模型会批准常规命令，并就任何它不会批准的内容询问你。你尚未信任的项目会保持只读。";
 "The editor is showing detected project values until the saved profile is fixed." = "在已保存的配置文件修复之前，编辑器会显示检测到的项目值。";
 "The editor is showing detected sync paths until the saved manifest is fixed." = "在已保存的清单修复之前，编辑器会显示检测到的同步路径。";
-"The following files have unsaved changes:\n\n%@\n\nDo you want to save them before quitting?" = "以下文件有未保存的更改：\n\n%1$@\n\n是否要在退出前保存它们？";
 "The function %@ will rewind to its entry point. Tool calls, file writes, or LLM round-trips already performed in this frame are not undone." = "函数 %1$@ 将回退到其入口点。此帧中已执行的工具调用、文件写入或 LLM 往返不会被撤销。";
 "The handoff URL could not be created." = "无法创建交接 URL。";
 "The handoff URL is missing its envelope query parameter." = "回接 URL 缺少其 envelope 查询参数。";
@@ -3225,11 +3215,12 @@
 "This model choice and saved API keys are shared with the Burin terminal and headless runs on this Mac." = "此模型选择和已保存的 API 密钥会与 Burin 终端以及这台 Mac 上的无头运行共享。";
 "This model is active, but Burin couldn't save it for future sessions: %@" = "此模型当前处于活动状态，但 Burin 无法将其保存以供将来会话使用：%1$@";
 "This model runs on this Mac. Nothing is sent to a provider and there is no per-token cost." = "此模型在这台 Mac 上运行。不会向提供方发送任何内容，也没有按令牌计费。";
-"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac." = "这将从此 Mac 上永久移除此项目保存的会话、工具结果、差异和提示词历史。";
+"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Replies still running in this project will be stopped." = "这将从此 Mac 上永久移除此项目保存的会话、工具结果、差异和提示词历史。此项目中仍在进行的回复将被停止。";
 "This persona produces no typed handoffs." = "此角色不会生成键入式交接内容。";
 "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests." = "此姿态拒绝所选模型：目录记录显示它会使用 API 流量进行训练，而且没有提供停止该行为的控制项。请选择其他模型发送请求。";
 "This project recommends extensions (%lld): %@. Open Extensions → Marketplace to review." = "此项目推荐扩展（%1$lld）：%2$@。打开“扩展”→“市场”以查看。";
 "This project requires the following tools:" = "此项目需要以下工具：";
+"This project’s history is still in use, so nothing was deleted. Wait a moment and try again." = "此项目的历史记录仍在使用中，因此未删除任何内容。请稍候再试。";
 "This recording is empty." = "此录制为空。";
 "This name is in use, so it opens under a new one." = "此名称已被使用，因此会以新名称打开。";
 "This file is open with other unsaved changes. Restoring replaces them, and Undo brings them back." = "此文件已打开，并有其他未保存的更改。恢复会替换这些更改，使用“撤销”可以找回。";
@@ -3892,7 +3883,7 @@
 "You stopped the recording." = "你已停止录制。";
 "Check command, such as make test" = "检查命令，例如 make test";
 "The run passes when this command exits 0 in the agent's copy of the project." = "当此命令在智能体的项目副本中以 0 退出时，运行即通过。";
-"Record a run above. Runs saved in this project's .harn-runs folder also appear here." = "在上方录制一次运行。保存在此项目 .harn-runs 文件夹中的运行也会显示在这里。";
+"Record a run above. Older runs in this project's .harn-runs folder are no longer listed." = "在上方录制一次运行。此项目 .harn-runs 文件夹中的旧运行不再列出。";
 "This project isn't trusted, so the agent can read it but can't change its files." = "此项目未受信任，因此智能体可以读取它，但不能更改其文件。";
 "Looking up how this project is checked…" = "正在查找此项目的检查方式…";
 "Your command. Leave it empty to record with no check." = "你的命令。留空则不检查直接录制。";
@@ -3945,7 +3936,7 @@
 "Live rule diagnostics" = "实时规则诊断";
 "Run workspace rule packs as inline diagnostics and quick fixes." = "将工作区规则包作为行内诊断和快速修复运行。";
 "Fill gaps with a model" = "用模型补全缺失内容";
-"Off until you turn it on. Cloud models receive short file excerpts; local models stay on this Mac." = "在你开启之前保持关闭。云端模型会收到简短的文件摘录；本地模型留在这台 Mac 上。";
+"Off until you turn it on. When you open a trusted project, file names, paths, and short excerpts go to the chosen model. Local models stay on this Mac." = "在你开启之前保持关闭。打开受信任的项目时，文件名、路径和简短摘录会发送给所选模型。本地模型留在这台 Mac 上。";
 "Keep for this project" = "为此项目保留";
 "Don’t keep" = "不保留";
 "Not kept yet" = "尚未保留";
@@ -3988,6 +3979,8 @@
 "This chat’s messages could not be loaded. They are still saved on this Mac." = "无法加载此聊天的消息。消息仍保存在这台 Mac 上。";
 "“%@” could not be deleted. It is still saved on this Mac." = "无法删除“%@”。它仍保存在这台 Mac 上。";
 "“%@” could not be renamed." = "无法重命名“%@”。";
+"The goal could not be saved." = "无法保存目标。";
+"The rating could not be saved." = "无法保存评价。";
 "Loading messages…" = "正在加载消息…";
 "Breakpoints aren't available in %@ files because this file type is not executable." = "%@ 文件不可执行，因此无法使用断点。";
 "This tab is pinned. Unpin it to close it." = "此标签页已固定。取消固定后才能关闭。";
@@ -3995,3 +3988,8 @@
 "Use a real model" = "使用真实模型";
 "No file with prepared answers is set." = "未设置包含预先准备的回答的文件。";
 "The file with prepared answers is missing." = "缺少包含预先准备的回答的文件。";
+"The assistant is still working" = "助手仍在工作";
+"The reply being written now will stop." = "正在撰写的回复将停止。";
+"Stop Reply" = "停止回复";
+"%@ is open with unsaved changes" = "%1$@ 已打开，且有未保存的更改";
+"Choose another name or folder, or cancel and save that file first." = "请选择其他名称或文件夹，或取消并先保存该文件。";

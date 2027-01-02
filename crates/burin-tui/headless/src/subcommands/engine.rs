@@ -369,6 +369,13 @@ pub fn run_agent(
     let mut project_root = workspace.root.to_string_lossy().into_owned();
     let mut admitted_args = args.clone();
     let mut studio = prepare_studio_invocation(&mut admitted_args, &mut project_root)?;
+    // A Studio run works in a copy, which has the trust of the project it was
+    // copied from and not of the folder this command names.
+    let explicit_trust = match &studio {
+        Some(run) if run.is_trusted() => Some(TrustLevel::Trusted),
+        Some(_) => explicit_trust.filter(|trust| *trust == TrustLevel::Untrusted),
+        None => explicit_trust,
+    };
     let args = &admitted_args;
     // Validate the hard stop before model/provider preflight or any workspace
     // mutation. A malformed cap must be the first refusal, not be hidden by a
@@ -616,8 +623,6 @@ pub fn run_agent(
                 project_tools_enabled: workspace.project_tools_enabled,
                 pipeline_input_overlay: merge_pipeline_input_overlays(
                     reasoning_effort.insert_into_pipeline_input(agent_pipeline_input_overlay(
-                        &project_root,
-                        &resolved,
                         args,
                         timeouts,
                         pr_context.as_ref(),

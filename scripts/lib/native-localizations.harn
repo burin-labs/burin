@@ -4,23 +4,32 @@ type NativeMessage = string
 
 type NativeSwiftValue = {value: string}
 
-pub type NativeLookupCensus = {literals: list<string>, interpolated: int}
+pub type NativeLookupCensus = {literals: list<string>, templates: list<string>}
+
+/** Stands for one inserted value in a template. */
+const INSERTED = "⟨…⟩"
+
+/** A Swift inserted value, with up to three levels of parentheses inside. */
+const INSERTION = r"\\\((?:[^()]|\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))*\)"
 
 /**
  * The fixed texts SwiftUI and `String(localized:)` look up in the catalog. One
  * with no entry is shown or spoken in English in every language. Texts with
- * inserted values are only counted. A text chosen by a condition is not seen.
+ * inserted values come back as templates, with `INSERTED` for each value. A
+ * text chosen by a condition is not seen.
  */
 pub fn native_localized_lookup_census(source: string) -> NativeLookupCensus {
   const captures = schema_expect(
     regex_captures(
-      r"(?m)^[ \t]*//[^\n]*|(?:\bString\s*\(\s*localized:|\b(?:Text|Label|Button|Toggle|Section)\(|\.(?:help|accessibilityHint|accessibilityLabel)\()\s*(\x22{3}[\s\S]*?\x22{3}|\x22(?:[^\x22\\\n]|\\.)*\x22)\s*[,)]",
+      r"(?m)^[ \t]*//[^\n]*|(?:\bString\s*\(\s*localized:|\b(?:Text|Label|Button|Toggle|Section)\(|\.(?:help|accessibilityHint|accessibilityLabel)\()\s*(\x22{3}[\s\S]*?\x22{3}|\x22(?:[^\x22\\\n]|"
+        + INSERTION
+        + r"|\\.)*\x22)\s*[,)]",
       source,
     ),
     schema_of(Captures),
   )
   let literals: list<string> = []
-  let interpolated = 0
+  let templates: list<string> = []
   for capture in captures {
     const literal = capture.groups[0] ?? ""
     if literal == "" {
@@ -28,12 +37,28 @@ pub fn native_localized_lookup_census(source: string) -> NativeLookupCensus {
     }
     const value = native_swift_literal(literal)
     if value == nil {
-      interpolated = interpolated + 1
+      const template = native_swift_literal(regex_replace(INSERTION, INSERTED, literal))
+      require template != nil, "Unreadable inserted value: ${literal}"
+      templates.push(template ?? "")
+      // An inserted value can look up texts of its own.
+      for insertion in schema_expect(regex_captures(INSERTION, literal), schema_of(Captures)) {
+        const inner = native_localized_lookup_census(substring(insertion.match, 2))
+        literals = literals + inner.literals
+        templates = templates + inner.templates
+      }
     } else if value.trim() != "" {
       literals.push(value)
     }
   }
-  return {literals: literals, interpolated: interpolated}
+  return {literals: literals, templates: templates}
+}
+
+/** The template a catalog key answers: what kind of value it takes is not compared. */
+pub fn native_catalog_template(key: string) -> string {
+  return regex_replace(r"%(?:\d+\$)?(?:@|l{0,2}[du]|(?:\.\d+)?l?f)", INSERTED, key).replace(
+    "%%",
+    "%",
+  )
 }
 
 fn native_swift_literal_body(literal: string) -> string {

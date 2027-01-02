@@ -5,7 +5,6 @@
 // the agent's last reply ("go ahead") is an answer too, and is read by rule
 // from that reply: the words alone do not say what they agree to, so the
 // task-intent classifier cannot tell.
-
 const CHANGE_FILES: string = "Change files"
 
 const ONLY_ANSWER: string = "Only answer"

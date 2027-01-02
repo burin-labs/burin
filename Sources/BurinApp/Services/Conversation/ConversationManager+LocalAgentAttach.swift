@@ -48,55 +48,6 @@ struct LocalAgentConversationAttachRequest: Equatable, Sendable {
     }
 }
 
-@MainActor
-final class LocalAgentConversationAttachCoordinator {
-    static let shared = LocalAgentConversationAttachCoordinator()
-
-    private weak var conversation: ConversationManager?
-    private var onAttach: (() -> Void)?
-    // `nonisolated(unsafe)`: written only on the main actor; also read in
-    // `deinit`, which has exclusive access to the dying instance.
-    private nonisolated(unsafe) var observerToken: NSObjectProtocol?
-
-    private init() {
-        observerToken = NotificationCenter.default.addObserver(
-            forName: .attachLocalAgentSessionToConversation,
-            object: nil,
-            queue: nil
-        ) { [weak self] notification in
-            guard let request = LocalAgentConversationAttachRequest(notification: notification) else {
-                return
-            }
-            Task { @MainActor in
-                self?.handle(request)
-            }
-        }
-    }
-
-    // Plain (nonisolated) deinit on purpose: an `isolated`-annotated deinit aborts on
-    // pre-macOS-26 Swift runtimes when the last release happens in a
-    // synchronous context (swiftlang/swift#85663). NotificationCenter
-    // observer removal is thread-safe.
-    deinit {
-        if let observerToken {
-            NotificationCenter.default.removeObserver(observerToken)
-        }
-    }
-
-    func register(conversation: ConversationManager, onAttach: @escaping () -> Void) {
-        self.conversation = conversation
-        self.onAttach = onAttach
-    }
-
-    private func handle(_ request: LocalAgentConversationAttachRequest) {
-        guard let conversation else {
-            return
-        }
-        onAttach?()
-        Task { await conversation.attachLocalAgentSession(request) }
-    }
-}
-
 extension ConversationManager {
     func attachLocalAgentSession(
         _ request: LocalAgentConversationAttachRequest,
@@ -125,7 +76,6 @@ extension ConversationManager {
         activeLocalAgentSession = handle
         sessionInputs.reset()
         runtimeState.inferenceSpeed = nil
-        currentACPSessionId = request.sessionID
         prepareTranscriptRestore(sessionID: request.sessionID)
         currentHarnRegistrySessionId = handle.registryID
         guard let hostServer = await prepareLocalAgentAttachRun(request: request, handle: handle) else { return }
@@ -253,7 +203,6 @@ extension ConversationManager {
             )
         }
         if clearTranscriptState {
-            currentACPSessionId = nil
             currentHarnRegistrySessionId = nil
         }
         isProcessing = false

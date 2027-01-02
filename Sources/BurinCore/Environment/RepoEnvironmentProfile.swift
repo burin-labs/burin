@@ -134,15 +134,10 @@ public struct RepoEnvironmentProfile: Codable, Equatable, Sendable {
     }
 
     public func save(projectRoot: String, fileManager: FileManager = .default) throws {
-        let profilePath = Self.path(projectRoot: projectRoot)
-        let parent = (profilePath as NSString).deletingLastPathComponent
-        if !fileManager.fileExists(atPath: parent) {
-            try fileManager.createDirectory(atPath: parent, withIntermediateDirectories: true)
-        }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         let data = try encoder.encode(self)
-        try data.write(to: URL(fileURLWithPath: profilePath), options: .atomic)
+        try ProjectHousekeeping.write(data, to: ".burin/\(Self.fileName)", in: projectRoot)
     }
 }
 

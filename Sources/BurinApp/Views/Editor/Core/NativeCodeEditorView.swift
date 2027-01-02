@@ -61,6 +61,9 @@ struct NativeCodeEditorView: NSViewRepresentable {
     var onBreakpointToggle: ((Int) -> Void)?
     var onBreakpointCommand: ((Int) -> Void)?
     var onEditorAction: ((EditorAction) -> Void)?
+    /// Whether this is the editor its window last used, which takes its commands.
+    var isFocusedPane = true
+    var onFocus: (() -> Void)?
     var gutterData: GutterData
     /// Set for the pane that files open in.
     var selection: SelectedFile?
@@ -167,6 +170,8 @@ struct NativeCodeEditorView: NSViewRepresentable {
         context.coordinator.diagnostics = diagnostics
         context.coordinator.diffHighlightLines = diffHighlightLines
         context.coordinator.editorActionHandler = onEditorAction
+        context.coordinator.isFocusedPane = isFocusedPane
+        context.coordinator.onFocus = onFocus
         context.coordinator.breakpointCommandHandler = onBreakpointCommand
         context.coordinator.enableGhostText = enableGhostText
         context.coordinator.applyGutterState(GutterStateParams(
@@ -224,6 +229,8 @@ struct NativeCodeEditorView: NSViewRepresentable {
         context.coordinator.diagnostics = diagnostics
         context.coordinator.diffHighlightLines = diffHighlightLines
         context.coordinator.editorActionHandler = onEditorAction
+        context.coordinator.isFocusedPane = isFocusedPane
+        context.coordinator.onFocus = onFocus
         context.coordinator.breakpointCommandHandler = onBreakpointCommand
         context.coordinator.enableGhostText = enableGhostText
 
@@ -235,6 +242,7 @@ struct NativeCodeEditorView: NSViewRepresentable {
         }
         textView.backgroundColor = backgroundColor
         textView.insertionPointColor = textColor
+        if didTextColorChange { textView.updateInsertionPointStateAndRestartTimer(false) }
         textView.typingAttributes = [
             .font: font,
             .foregroundColor: textColor
@@ -354,7 +362,6 @@ final class NativeEditorTextView: NSTextView {
     /// the reader away from what is on screen.
     var isSizingToViewport = false
     private var focusTransitionVersion: UInt = 0
-    private var additionalInsertionPointRects: [NSRect] = []
     private var lastAccessibilitySelectionSummary: String?
     override var isFlipped: Bool { true }
 
@@ -363,7 +370,10 @@ final class NativeEditorTextView: NSTextView {
         preserveVisibleOriginForResponderTransition {
             didChangeResponder = super.becomeFirstResponder()
         }
-        if didChangeResponder { editorCoordinator?.postCaret(hasMoved: false) }
+        if didChangeResponder {
+            editorCoordinator?.onFocus?()
+            editorCoordinator?.postCaret(hasMoved: false)
+        }
         return didChangeResponder
     }
 
@@ -419,6 +429,23 @@ final class NativeEditorTextView: NSTextView {
             return
         }
         super.paste(sender)
+    }
+
+    /// AppKit would do these at the first caret and leave the others looking in use.
+    override func doCommand(by selector: Selector) {
+        let everywhere = [#selector(insertNewline(_:)), #selector(insertTab(_:)), #selector(deleteBackward(_:)), #selector(deleteForward(_:))]
+        if !everywhere.contains(selector) { editorCoordinator?.collapseExtraSelections(in: self) }
+        super.doCommand(by: selector)
+    }
+
+    override func insertNewline(_ sender: Any?) {
+        if editorCoordinator?.insertText("\n", replacementRange: NSRange(location: NSNotFound, length: 0), in: self) == true { return }
+        super.insertNewline(sender)
+    }
+
+    override func insertTab(_ sender: Any?) {
+        if editorCoordinator?.insertText("\t", replacementRange: NSRange(location: NSNotFound, length: 0), in: self) == true { return }
+        super.insertTab(sender)
     }
 
     override func deleteBackward(_ sender: Any?) {
@@ -477,8 +504,66 @@ final class NativeEditorTextView: NSTextView {
     }
 
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        // An input method composes in one place only.
+        editorCoordinator?.collapseExtraSelections(in: self)
         super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
         if !hasMarkedText() { editorCoordinator?.catchUpSoon() }
+    }
+
+    // MARK: - Several carets
+
+    /// Every selection, when one of several is empty. AppKit would forget it.
+    var selectionsWithCarets: [NSRange]?
+    /// Set while `setBurinSelectedRanges` runs. Any other new selection, such as
+    /// a click's or an arrow key's, leaves one caret.
+    private var nextSelectionsWithCarets: [NSRange]?
+    /// AppKit shows the first caret itself.
+    private(set) var extraCarets: [NSTextInsertionIndicator] = []
+
+    func select(_ ranges: [NSRange]) {
+        nextSelectionsWithCarets = ranges.count > 1 && ranges.contains { $0.length == 0 } ? ranges : nil
+        setSelectedRanges(ranges.map(NSValue.init(range:)), affinity: .downstream, stillSelecting: false)
+        nextSelectionsWithCarets = nil
+    }
+
+    override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
+        let hadCarets = selectionsWithCarets != nil
+        selectionsWithCarets = nextSelectionsWithCarets
+        super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
+        if hadCarets || selectionsWithCarets != nil { updateInsertionPointStateAndRestartTimer(true) }
+    }
+
+    /// AppKit calls this whenever its own caret moves, hides or starts to blink.
+    override func updateInsertionPointStateAndRestartTimer(_ restart: Bool) {
+        super.updateInsertionPointStateAndRestartTimer(restart)
+        guard selectionsWithCarets != nil || !extraCarets.isEmpty else { return }
+        let places = (selectionsWithCarets ?? []).filter { $0.length == 0 && $0 != selectedRange() }
+        while extraCarets.count > places.count { extraCarets.removeLast().removeFromSuperview() }
+        while extraCarets.count < places.count {
+            extraCarets.append(NSTextInsertionIndicator())
+            addSubview(extraCarets[extraCarets.count - 1])
+        }
+        let isShown = window?.isKeyWindow == true && window?.firstResponder === self
+        for (caret, place) in zip(extraCarets, places) {
+            if let rect = caretRect(at: place.location) { caret.frame = rect }
+            caret.color = insertionPointColor
+            if restart || !isShown { caret.displayMode = .hidden }
+            if isShown { caret.displayMode = .automatic }
+        }
+    }
+
+    /// Also for text that is off screen, where AppKit gives no place.
+    private func caretRect(at location: Int) -> NSRect? {
+        guard let layoutManager, let length = textStorage?.length, length > 0 else { return nil }
+        var rect = layoutManager.extraLineFragmentRect
+        if location < length || rect.height == 0 {
+            let character = min(location, length - 1)
+            let glyph = layoutManager.glyphIndexForCharacter(at: character)
+            rect = layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            rect.origin.x += layoutManager.location(forGlyphAt: glyph).x
+            if location == length { rect.origin.x = layoutManager.lineFragmentUsedRect(forGlyphAt: glyph, effectiveRange: nil).maxX }
+        }
+        return NSRect(x: rect.minX + textContainerOrigin.x, y: rect.minY + textContainerOrigin.y, width: 0, height: rect.height)
     }
 
     override func scrollRangeToVisible(_ range: NSRange) {
@@ -506,41 +591,6 @@ final class NativeEditorTextView: NSTextView {
             pulse.color.withAlphaComponent(0.18).setFill()
             band.fill()
         }
-    }
-
-    override func drawInsertionPoint(in rect: NSRect, color: NSColor, turnedOn flag: Bool) {
-        super.drawInsertionPoint(in: rect, color: color, turnedOn: flag)
-        guard flag else {
-            for rect in additionalInsertionPointRects {
-                setNeedsDisplay(rect.insetBy(dx: -2, dy: -2))
-            }
-            additionalInsertionPointRects = []
-            return
-        }
-
-        let primary = selectedRange()
-        let extraCaretRanges = burinSelectedRanges
-            .filter { $0.length == 0 && $0 != primary }
-            .prefix(NativeEditorSelectionEngine.maximumSelectionCount)
-        guard !extraCaretRanges.isEmpty else { return }
-
-        color.setFill()
-        additionalInsertionPointRects = extraCaretRanges.compactMap { caretRange in
-            guard let caretRect = insertionPointRect(for: caretRange) else { return nil }
-            caretRect.fill()
-            return caretRect
-        }
-    }
-
-    private func insertionPointRect(for range: NSRange) -> NSRect? {
-        guard let window else { return nil }
-        var actualRange = NSRange(location: 0, length: 0)
-        let screenRect = firstRect(forCharacterRange: range, actualRange: &actualRange)
-        guard !screenRect.isEmpty else { return nil }
-        let windowRect = window.convertFromScreen(screenRect)
-        var localRect = convert(windowRect, from: nil)
-        localRect.size.width = max(1.5, localRect.size.width)
-        return localRect
     }
 
     /// Compute the full-row rect for a 1-based line number, in text-view
@@ -776,6 +826,7 @@ final class NativeEditorDocumentView: NSView {
         textView.frame = NSRect(x: gutterWidth, y: 0, width: availableTextWidth, height: viewHeight)
 
         if isNewWidth { putHeldLineAtTop() }
+        if !textView.extraCarets.isEmpty { textView.updateInsertionPointStateAndRestartTimer(false) }
         synchronizeScrollViewChrome()
         clampScrollOffsetToDocumentBounds()
         isPlacingText = wasPlacingText

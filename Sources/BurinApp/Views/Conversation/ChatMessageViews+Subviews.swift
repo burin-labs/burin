@@ -188,18 +188,9 @@ struct AssistantTextView: View {
 
     private func openAsFile() {
         let tempDir = (projectRoot as NSString).appendingPathComponent(".burin/temp")
-        do {
-            try BurinGitignoreManager.ensureProjectBurinSubdirectory(
-                projectRoot: projectRoot,
-                relativePath: "temp"
-            )
-        } catch {
-            chatSubviewsLogger.error("Failed to create message temp directory \(tempDir, privacy: .private(mask: .hash)): \(error.localizedDescription)")
-            return
-        }
         let filePath = (tempDir as NSString).appendingPathComponent("message-\(entryId.uuidString.prefix(8)).md")
         do {
-            try text.write(toFile: filePath, atomically: true, encoding: .utf8)
+            try ProjectHousekeeping.write(Data(text.utf8), to: ".burin/temp/\((filePath as NSString).lastPathComponent)", in: projectRoot)
         } catch {
             chatSubviewsLogger.error("Failed to write assistant message temp file \(filePath, privacy: .private(mask: .hash)): \(error.localizedDescription)")
             return

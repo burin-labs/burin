@@ -119,6 +119,5 @@
     "total_known_cost_usd": 0.02,
     "total_cost_usd": 0.02,
     "requested_models": []
-  },
-  "escalation_receipt": null
+  }
 }

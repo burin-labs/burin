@@ -16,7 +16,7 @@ import { TASK_INTENT_CALL_ROLE, with_call_role } from "./call-roles"
 import { verification_profile_gate_enabled } from "./completion-judge-flags"
 import { cached_structured_call } from "./llm-caller"
 import { apply_selected_helper_model } from "./model-selection"
-import { catalog_provider_classification } from "./smart-escalation"
+import { catalog_provider_classification } from "./provider-catalog"
 
 const TASK_INTENT_CACHE_NAMESPACE = "burin.llm.task_intent.v7"
 
@@ -995,10 +995,6 @@ pub fn task_intent_requires_workspace_write(intent: dict) -> bool {
   return task_intent_confident(intent)
     && (intent?.requires_workspace_write ?? false)
     && !(intent?.forbids_workspace_write ?? false)
-}
-
-pub fn active_task_requires_workspace_write(harness: Harness) -> bool {
-  return task_intent_requires_workspace_write(active_task_intent(harness))
 }
 
 /**

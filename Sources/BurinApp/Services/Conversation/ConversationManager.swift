@@ -77,7 +77,11 @@ class ConversationManager: ObservableObject {
     }
     /// `/goal set` and `/goal clear` typed while a turn holds the session's run,
     /// in order. They are written once the turn ends.
-    var deferredSessionGoalCommands: [[String]] = []
+    var deferredSessionGoalCommands: [SessionGoalCommand] = []
+    /// The latest goal written for each goal id, finished or not. A deletion waits for it.
+    static var sessionGoalWrites: [String: Task<Void, Never>] = [:]
+    /// Runs one goal command in Harn and returns its answer.
+    var sessionGoalRun = ConversationManager.runSessionGoal
 
     var canSteerActiveRun: Bool {
         guard isProcessing else { return false }
@@ -131,19 +135,17 @@ class ConversationManager: ObservableObject {
     }
     @Published var activeSessionGoal: ActiveSessionGoal?
     var currentRunRecordPath: String?
-    /// ACP session id reported by the active Harn VM. Side-chat forks use
-    /// this while the parent VM is still alive; persisted transcripts fall
-    /// back to a fresh session seeded from visible context.
-    var currentACPSessionId: String?
     /// Canonical session represented by this pane, independent of the global
     /// history picker and of whether its VM is currently running.
     var representedSessionID: String?
     /// A chat whose next read replaces the partial transcript shown here.
     var chatToShowWhole: UUID?
+    /// Which chat this pane shows. New each time it shows another one, also when
+    /// neither has a session or a saved row yet.
     var draftConversationID = UUID()
-    /// The saved chat last restored here or created for a message. Read
-    /// `savedChatID` instead, which also covers side chats.
-    var savedConversationID: UUID?
+    /// The saved chat this pane shows: restored here, or created for it. None
+    /// while it is blank and in a side chat, whatever chat is selected.
+    @Published var savedChatID: UUID?
     var conversationLogID: String?
     /// Canonical journal ownership survives an explicit working-directory reanchor.
     var companionStoreRoot: String?
@@ -584,6 +586,8 @@ class ConversationManager: ObservableObject {
     nonisolated(unsafe) var markdownPlanHandoffObserverToken: NSObjectProtocol?
     /// Observer token for edits to an active markdown plan.
     nonisolated(unsafe) var markdownPlanEditObserverToken: NSObjectProtocol?
+    /// The window this conversation is in, for the commands it sends itself.
+    weak var windowServices: EditorServices?
     /// The latest Day Plan handed to this conversation. Kept after the run
     /// completes so reopening the sheet shows the final statuses.
     var activeDayPlan: DayPlan?

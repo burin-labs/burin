@@ -257,7 +257,7 @@ private extension SettingsRow {
                 category: .editor,
                 section: SettingsRegistry.fileTreeCaptions.section,
                 title: String(localized: "Fill gaps with a model"),
-                help: String(localized: "Off until you turn it on. Cloud models receive short file excerpts; local models stay on this Mac.")
+                help: String(localized: "Off until you turn it on. When you open a trusted project, file names, paths, and short excerpts go to the chosen model. Local models stay on this Mac.")
             )
         case .liveRuleDiagnostics:
             return SettingsRowCopy(
