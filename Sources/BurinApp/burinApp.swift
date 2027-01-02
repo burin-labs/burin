@@ -919,6 +919,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         // PersistentSessionRegistry has fsync'd the final snapshot before
         // we return from this delegate method and the process exits.
         HarnSessionRegistry.shared.persistentCache?.flush()
+        // What was learned about a project may still be on its way to disk.
+        MetadataStorage.shared.waitForOpenSaves(upTo: 1)
         // A Harn child keeps running a busy turn after its stdin closes, so
         // stop every child this IDE launched instead of orphaning it.
         ChildProcessLaunch.terminateLiveChildren()
