@@ -2042,6 +2042,7 @@
   "The current conversation keeps its files. A file whose name does not say which conversation it belongs to stays if it changed since the current one began.": "La conversación actual conserva sus archivos. Un archivo cuyo nombre no indica a qué conversación pertenece se conserva si cambió desde que empezó la actual.",
   "{} has files the open conversation may still need": "{0} contiene archivos que la conversación abierta aún puede necesitar",
   "{} has files that match no saved conversation": "{0} contiene archivos que no corresponden a ninguna conversación guardada",
+  "Burin stopped this reply because your privacy settings changed.": "Burin detuvo esta respuesta porque cambió tu configuración de privacidad.",
   "Burin stopped this reply because the folder is no longer trusted.": "Burin detuvo esta respuesta porque la carpeta ya no es de confianza.",
   "A server it started in the background may still be running.": "Es posible que un servidor iniciado en segundo plano siga en ejecución."
 }

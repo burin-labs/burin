@@ -154,6 +154,7 @@ async fn held_retirement_then_quit(second_ctrl_c: bool) {
     let (_frames_tx, frames) = mpsc::unbounded_channel();
     let live_session = LiveHarnSession {
         transport: Box::new(transport),
+        privacy: None,
         model_children: None,
         frames,
         startup: live_session::SessionStartup {
