@@ -14,7 +14,6 @@ import { enrichment_call, record_enrichment_failure, record_enrichment_success }
 pub struct ManifestEnrichmentProperties {
   frameworks: JsonSchema202012
   lintCommand: JsonSchema202012
-  verificationCommand: JsonSchema202012
   languageServers: JsonSchema202012
 }
 
@@ -26,7 +25,6 @@ pub fn manifest_enrichment_schema() -> ManifestEnrichmentSchema {
     properties: ManifestEnrichmentProperties {
       frameworks: {type: "array", items: {type: "string"}},
       lintCommand: {type: "string"},
-      verificationCommand: {type: "string"},
       languageServers: {
         type: "array",
         items: {
@@ -149,18 +147,6 @@ fn enrich_manifest_entry(harness: Harness, manifest: EnrichmentManifestTarget) -
     "classification",
     filter_nil({frameworks: result?.frameworks, lintCommand: result?.lintCommand}),
   )
-  if result?.verificationCommand {
-    host_metadata_set(
-      harness.project,
-      dir,
-      "verification",
-      {
-        command: result?.verificationCommand,
-        source: "manifest:${manifest.fileName}",
-        derivedBy: "llm",
-      },
-    )
-  }
   return manifest_declared_language_servers(result, manifest.content) + {ok: true}
 }
 
