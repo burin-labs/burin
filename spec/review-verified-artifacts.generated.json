@@ -252,11 +252,6 @@
       "check": "brand-assets"
     },
     {
-      "path": "Sources/BurinApp/Config/DesignSystem/DesignMetrics.generated.swift",
-      "generator": "scripts/generate-design-metrics.harn",
-      "check": "design-metrics"
-    },
-    {
       "path": "Sources/BurinApp/Config/Localization/CommandLabel.generated.swift",
       "generator": "scripts/generate-command-labels.harn",
       "check": "command-labels"

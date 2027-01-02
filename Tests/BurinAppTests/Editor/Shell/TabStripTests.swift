@@ -13,7 +13,7 @@ final class TabStripTests: XCTestCase {
 
     /// The smallest window, with the file sidebar hidden.
     func testASmallWindowShowsTheSelectedTabWhole() throws {
-        AccessibilityProbe.enable()
+        AccessibilityProbe.enable(for: self)
         window = try MountedEditorWindow(files: ["README.md": "Read me\n", "cart.ts": "let cart = 1\n"])
         TestWait.until("the project") { self.window.services.conversation.projectRoot == self.window.directory.path }
         NotificationCenter.default.post(name: .toggleFileSidebar, object: nil)
@@ -36,7 +36,7 @@ final class TabStripTests: XCTestCase {
 
     /// The text is measured for the first time when there is already no room.
     func testTheRunMenuSettlesInAWindowThatStartsSmall() throws {
-        AccessibilityProbe.enable()
+        AccessibilityProbe.enable(for: self)
         window = try MountedEditorWindow(files: ["README.md": "Read me\n", "cart.ts": "let cart = 1\n"])
         window.hosting.frame.size = CGSize(width: 860, height: 600)
         TestWait.until("the project") { self.window.services.conversation.projectRoot == self.window.directory.path }

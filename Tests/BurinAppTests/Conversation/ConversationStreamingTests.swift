@@ -176,7 +176,7 @@ final class ConversationStreamingTests: XCTestCase {
     func testJumpsReachMessagesFarOffScreen() throws {
         // A real fault, hidden on GitHub only until 2027-01-03: https://github.com/burin-labs/burin/issues/187
         try XCTSkipIf(ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true", "Until 2027-01-03, see issue 187")
-        AccessibilityProbe.enable()
+        AccessibilityProbe.enable(for: self)
         let pane = try MountedAssistantPane(messageCount: 300)
         defer { pane.close() }
         let entries = pane.manager.entries

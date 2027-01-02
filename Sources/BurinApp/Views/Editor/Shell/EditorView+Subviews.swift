@@ -292,24 +292,15 @@ struct EditorView: View {
         }
     }
 
-    private var editorContentWithZoomCommands: some View {
+    private var editorContentWithHandoffCommand: some View {
         editorModeContainer
-        .onReceive(NotificationCenter.default.publisher(for: .zoomIn)) { _ in
-            themeManager.adjustAllFontScales(by: 1)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .zoomOut)) { _ in
-            themeManager.adjustAllFontScales(by: -1)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .zoomReset)) { _ in
-            themeManager.resetAllFontScales()
-        }
         .onWindowCommand(.openRepoWithHandoff) { _ in
             handleOpenHandoffCommandSelection()
         }
     }
 
     private var editorContentWithLayoutPersistence: some View {
-        editorContentWithZoomCommands
+        editorContentWithHandoffCommand
         // Once per drag, after it settles: saving updates window state.
         .onReceive(paneSizes.objectWillChange.debounce(for: .milliseconds(300), scheduler: DispatchQueue.main)) { _ in
             saveLayoutDimensions()
@@ -317,11 +308,6 @@ struct EditorView: View {
         .onChange(of: showFileSidebar) { saveLayoutDimensions() }
         .onChange(of: showTerminal) { saveLayoutDimensions() }
         .onChange(of: showLLMPanel) { saveLayoutDimensions() }
-        .onChange(of: projectSidebarTab) { _, newValue in
-            if newValue != .files {
-                paneSizes.fileTree = max(paneSizes.fileTree, 420)
-            }
-        }
         .onChange(of: selectedFilePath) { oldPath, newPath in
             handleSelectedFileSelectionChange(from: oldPath, to: newPath)
         }
