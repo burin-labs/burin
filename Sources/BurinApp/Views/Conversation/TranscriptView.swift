@@ -154,10 +154,15 @@ struct TranscriptView<
                             reduceMotion: reduceMotionEnabled,
                             content: { itemView(item) }
                         )
+                        .background {
+                            if index == items.count - 1 { NewestRowMarker(follower: follower) }
+                        }
                     }
                 }
                 .padding(contentPadding)
-                .background(TranscriptScrollProbe(follower: follower))
+                .background(TranscriptScrollProbe(follower: follower) {
+                    if let newest = items.last?.id { proxy.scrollTo(newest) }
+                })
             }
             .overlay(alignment: .bottom) {
                 JumpToLatestButton(follower: follower)

@@ -4,11 +4,12 @@ bundle=$1; out=$2; way=$3; rounds=$4
 cd "$(dirname "$bundle")" || exit 1
 mkdir -p "$out"; : > "$out/result"
 xctest=$(xcrun --find xctest)
+test=testWhatIsDrawnAtTheEnd; [ "$way" = shrink ] && test=testWhatIsDrawnWhenTheHeightChanges
 sw_vers >> "$out/result"
 run() { # <log>
   mkdir -p "$1-home"
   /usr/bin/env BURIN_JUMP="$way" BURIN_JUMP_LOG="$1" BURIN_SKIP_KEYCHAIN=1 BURIN_TEST_KEYS_ONLY=1 BURIN_HOME="$1-home" DYLD_LIBRARY_PATH="$LIBRARY" \
-    DYLD_FRAMEWORK_PATH="$PWD" perl -e 'alarm shift; exec @ARGV' 900 "$xctest" -XCTest BurinAppTests.ConversationStreamingTests/testWhatIsDrawnAtTheEnd "$bundle" > "$1" 2>&1
+    DYLD_FRAMEWORK_PATH="$PWD" perl -e 'alarm shift; exec @ARGV' 900 "$xctest" -XCTest BurinAppTests.ConversationStreamingTests/$test "$bundle" > "$1" 2>&1
   rm -rf "$1-home"
 }
 for round in $(seq 1 "$rounds"); do
