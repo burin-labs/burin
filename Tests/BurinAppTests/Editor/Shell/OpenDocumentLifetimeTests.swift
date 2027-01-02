@@ -86,7 +86,7 @@ final class OpenDocumentLifetimeTests: XCTestCase {
         let (saved, edited) = (window.path("saved.txt"), window.path("edited.txt"))
         documents.all[edited]?.change(to: "unsaved", basedOn: "edited\n")
         XCTAssertNotNil(OpenDocuments.document(at: saved))
-        window.close()
+        window.closeKeepingFiles()
         XCTAssertNil(OpenDocuments.document(at: saved))
         XCTAssertNotNil(OpenDocuments.document(at: edited))
         documents.all[edited]?.discardEdits()
