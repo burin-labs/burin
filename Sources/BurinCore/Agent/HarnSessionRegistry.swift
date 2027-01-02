@@ -174,11 +174,18 @@ private enum HarnSessionRegistryMutations {
         }
     }
 
-    static func terminateAll(in entries: inout [HarnSessionEntry]) {
+    static func terminateAll(at end: Date = Date(), in entries: inout [HarnSessionEntry]) {
         for idx in entries.indices where isLive(entries[idx]) {
             entries[idx].state = .stopped
-            entries[idx].endedAt = Date()
+            entries[idx].endedAt = end
         }
+    }
+
+    /// No chat outlives Burin, so one still at work in the saved list was cut off.
+    static func rehydrate(from snapshot: PersistentSessionSnapshot, in entries: inout [HarnSessionEntry]) {
+        var earlier = snapshot.records.compactMap(HarnSessionEntry.from)
+        terminateAll(at: snapshot.updatedAt, in: &earlier)
+        entries += earlier.filter { entry in !entries.contains { $0.id == entry.id } }
     }
 }
 
@@ -203,12 +210,7 @@ public final class HarnSessionRegistry: ObservableObject {
 
     /// Restore the entries of an earlier launch. Those already present stay as they are.
     public func rehydrate(from snapshot: PersistentSessionSnapshot) {
-        for record in snapshot.records {
-            guard let entry = HarnSessionEntry.from(persistent: record),
-                  !entries.contains(where: { $0.id == entry.id })
-            else { continue }
-            entries.append(entry)
-        }
+        HarnSessionRegistryMutations.rehydrate(from: snapshot, in: &entries)
     }
 
     public func register(_ entry: HarnSessionEntry) {
@@ -292,14 +294,7 @@ public final class HarnSessionRegistry: @unchecked Sendable {
     init() {}
 
     public func rehydrate(from snapshot: PersistentSessionSnapshot) {
-        stateBox.withLock { state in
-            for record in snapshot.records {
-                guard let entry = HarnSessionEntry.from(persistent: record),
-                      !state.entries.contains(where: { $0.id == entry.id })
-                else { continue }
-                state.entries.append(entry)
-            }
-        }
+        stateBox.withLock { HarnSessionRegistryMutations.rehydrate(from: snapshot, in: &$0.entries) }
     }
 
     public func register(_ entry: HarnSessionEntry) {

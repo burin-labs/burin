@@ -126,7 +126,7 @@ struct BurinCodeApp: App {
                 SystemIntegrationActionDispatcher.dispatch(action)
             }
         case .session, .attach:
-            // The link can hold a token, so nothing of it is shown.
+            // Nothing of the link is shown.
             NotificationManager.shared.addNotification(.error(String(localized: "This link is for the local agent server, which Burin no longer has.")))
         case .mcp:
             Task {

@@ -101,6 +101,23 @@ final class HarnSessionRegistryTests: XCTestCase {
         }
     }
 
+    func testChatsCutOffWhenBurinEndedComeBackAsStopped() async {
+        await withRegistry { registry in
+            let states: [HarnSessionState] = [.starting, .running, .paused, .finished, .failed]
+            let entries = states.map { HarnSessionEntry(kind: .agentLoop, label: $0.rawValue, projectRoot: "/p", state: $0) }
+            let lastSaved = Date(timeIntervalSince1970: 1_700_000_100)
+            registry.rehydrate(from: .init(updatedAt: lastSaved, records: entries.map { $0.toPersistentRecord() }))
+            XCTAssertEqual(registry.entries.map(\.state), [.stopped, .stopped, .stopped, .finished, .failed])
+            XCTAssertEqual(registry.entries.map(\.endedAt), [lastSaved, lastSaved, lastSaved, nil, nil])
+
+            // Work of this launch is not touched.
+            registry.updateState(id: entries[0].id, state: .running)
+            registry.rehydrate(from: .init(updatedAt: lastSaved, records: [entries[0].toPersistentRecord()]))
+            XCTAssertEqual(registry.entries.count, 5)
+            XCTAssertEqual(registry.entry(id: entries[0].id)?.state, .running)
+        }
+    }
+
     func testConcurrentSessions() async {
         await withRegistry { registry in
             let a = HarnSessionEntry(kind: .agentLoop, label: "a", projectRoot: "/p")
