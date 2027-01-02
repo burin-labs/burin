@@ -455,7 +455,7 @@
       "returnType": "dict<string, unknown>",
       "owner": "lib/types/execution.harn",
       "reason": "ExecutionFrame transports the mode-owned pipeline input without claiming the independent input fields of every IDE, TUI, headless, and eval surface; execution policy owns and types classification, intake, evidence, and lane facts separately.",
-      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_execution_frame.harn"
+      "test": "Sources/BurinCore/Resources/pipeline-tests/tests/test_struct_shapes.harn"
     },
     {
       "id": "Sources/BurinCore/Resources/pipelines/lib/types/feature-flags.harn#FlagArmingReceipt.requested_flags:field",

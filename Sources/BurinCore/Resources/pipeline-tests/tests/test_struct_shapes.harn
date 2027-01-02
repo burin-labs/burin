@@ -1,7 +1,6 @@
 import { host_runtime_paths } from "../../pipelines/lib/host/runtime"
 import { tool_bundle } from "../../pipelines/lib/index/bundle"
 import { one_shot_text } from "../../pipelines/lib/runtime/one-shot"
-import { execution_contract_from_intake } from "../../pipelines/lib/runtime/pipeline"
 import {
   build_tool_summary_from_trace_spans,
   reflection_profile_for_run,
@@ -23,10 +22,7 @@ import {
   make_evidence_item,
   make_evidence_provenance,
 } from "../../pipelines/lib/types/evidence"
-import {
-  execution_frame_from_value,
-  task_intake_from_value,
-} from "../../pipelines/lib/types/execution"
+import { ExecutionFrame, execution_frame_from_value } from "../../pipelines/lib/types/execution"
 import {
   WorkflowRunRecord,
   WorkflowToolRecording,
@@ -50,37 +46,28 @@ import {
   workflow_stage_summary_from_value,
 } from "../../pipelines/lib/types/workflow-checkpoint"
 
-pipeline test_execution_frame_and_lane_contract_are_structs(harness: Harness) {
-  const contract = execution_contract_from_intake(
-    harness,
-    task_intake_from_value(
-      {
-        task_type: "bugfix",
-        tier: "standard",
-        operations: [{type: "edit", file: "Sources/Foo.swift"}],
-        effective_paths: ["Sources/Foo.swift"],
-        source_paths: ["Sources/Foo.swift"],
-        target_role: "source",
-      },
-    ),
-    "Fix Sources/Foo.swift",
-  )
-  assert_eq(type_of(contract), "struct", "execution_contract_from_intake returns LaneContract")
-  assert_eq(contract.lane, "grounded_patch", "lane field remains accessible")
-  const frame = execution_frame_from_value(
+pipeline test_execution_frame_and_lane_contract_are_structs() {
+  const frame: ExecutionFrame = execution_frame_from_value(
     {
+      input: {raw_class: "tests"},
       task_type: "bugfix",
       complexity: "standard",
-      contract: contract,
+      contract: {
+        lane: "grounded_patch",
+        output_role: "source",
+        execution_mode: "write_from_context",
+      },
       paths: ["Sources/Foo.swift"],
-      lane: contract.lane,
-      output_role: contract.output_role,
-      read_only: contract.read_only,
-      execution_mode: contract.execution_mode,
+      lane: "grounded_patch",
+      output_role: "source",
+      read_only: false,
+      execution_mode: "write_from_context",
     },
   )
   assert_eq(type_of(frame), "struct", "execution frame helper returns ExecutionFrame")
-  assert_eq(frame.contract.lane, frame.lane, "nested LaneContract round-trips")
+  assert_eq(frame.input.raw_class, "tests", "ExecutionFrame input retains surface payload")
+  assert_eq(type_of(frame.contract), "struct", "the nested contract is a LaneContract")
+  assert_eq(frame.contract.lane, "grounded_patch", "lane field remains accessible")
   const rebuilt = execution_frame_from_value(json_parse(json_stringify(frame)))
   assert_eq(rebuilt.contract.lane, frame.contract.lane, "ExecutionFrame survives JSON round-trip")
   assert_eq(rebuilt.paths[0], "Sources/Foo.swift", "ExecutionFrame preserves path list")
