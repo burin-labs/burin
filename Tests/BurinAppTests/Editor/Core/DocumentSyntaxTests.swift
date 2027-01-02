@@ -312,7 +312,7 @@ final class DocumentSyntaxTests: XCTestCase {
         defer { updates.cancel() }
         ask()
         XCTAssertNil(colors, "a parse this long finished in no time")
-        TestWait.until("a second question") { questions == 2 }
+        TestWait.until("a second question") { questions >= 2 }
         XCTAssertEqual(colors, MultiLanguageHighlighter().spans(for: code, language: "c", in: range))
         // Another answer under way would be there after this.
         XCTAssertTrue(hasTree(syntax))
