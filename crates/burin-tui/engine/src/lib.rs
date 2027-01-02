@@ -997,12 +997,12 @@ mod tests {
         assert_eq!(budget.llm_cost_usd, Some(1.25));
         assert_eq!(budget.llm_tokens, Some(4096));
         assert_eq!(config.sandbox.process.presets, process.presets);
-        if cfg!(target_os = "macos") {
+        if cfg!(any(target_os = "macos", target_os = "linux")) {
             let hosts = config
                 .sandbox
                 .child_network_allow
                 .as_ref()
-                .expect("Mac child proxy");
+                .expect("confined child proxy");
             assert!(hosts.contains(&"registry.npmjs.org:443".into()));
             assert!(hosts.contains(&"packages.example.org:443".into()));
         } else {

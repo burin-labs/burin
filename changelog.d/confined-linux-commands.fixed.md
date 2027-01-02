@@ -1,0 +1,1 @@
+- Confined commands on Linux now use the same allowed hosts as on macOS. If the host cannot isolate the proxy, these commands run offline.

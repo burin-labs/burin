@@ -88,6 +88,14 @@ fn a_home_directory_launch_checks_the_selected_project_without_widening_home() {
         envelope["sandbox_policy"]["profile"]["selected"],
         "worktree"
     );
+    let network = &envelope["sandbox_policy"]["network"];
+    assert_eq!(network["child_proxy_requested"], true);
+    assert_eq!(network["posture"], "proxy-allowlist");
+    assert!(network["child_network_allow"]
+        .as_array()
+        .expect("the requested hosts")
+        .iter()
+        .any(|host| host == "registry.npmjs.org:443"));
 
     // The same constructor must still refuse an actual writable HOME grant.
     // Making startup unconditional would satisfy the positive arm alone.
