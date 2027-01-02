@@ -585,6 +585,7 @@ struct LLMPanelView: View {
             projectRoot: conversation.projectRoot,
             onRollback: { id in conversation.rollbackTo(entryId: id) },
             onRetry: { conversation.retryLastResponse() },
+            canRetryUnsent: conversation.canRetryUnsent(entry),
             onSwitchBranch: { idx in conversation.switchBranch(nodeId: entry.id, childIndex: idx) },
             onStartSideChat: showsSideChatWorkspace && entry.historyAnchor != nil ? { startSideChat(from: entry.id) } : nil,
             onReplacePendingInject: canSteer ? { id, replacement in

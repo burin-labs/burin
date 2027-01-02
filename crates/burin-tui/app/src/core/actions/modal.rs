@@ -778,7 +778,8 @@ fn handle_github_login_choice(app: &mut App, allowed: bool) {
     };
     if save(decision).is_err() {
         app.set_ui_notice_sticky(Some(
-            "Could not save your answer. The agent will not use your GitHub login.".to_string(),
+            "Could not save your answer. Burin will not give the agent your GitHub login."
+                .to_string(),
         ));
     } else if allowed && app.restart_harn_supported {
         app.restart_harn_requested = true;

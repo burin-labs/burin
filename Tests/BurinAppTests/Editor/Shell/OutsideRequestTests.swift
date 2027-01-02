@@ -275,6 +275,35 @@ final class OutsideRequestTests: XCTestCase {
         expectProjects([one.directory, two.directory], front: one.directory, "a file of the one behind")
     }
 
+    func testAFileLinkOpensOnlyAFileOfAnOpenProject() throws {
+        /// The link also says that the file's own folder is a project.
+        func follow(_ link: String, to path: String) throws {
+            var link = try XCTUnwrap(URLComponents(string: link))
+            link.queryItems = [URLQueryItem(name: "path", value: path), URLQueryItem(name: "project", value: folders.first?.path)]
+            BurinCodeApp.handleIncomingURL(try XCTUnwrap(link.url))
+        }
+        let outside = try makeFolder()
+        let (one, two) = (try open(), try open())
+        two.bringToFront()
+        try FileManager.default.createSymbolicLink(atPath: two.path("linked"), withDestinationPath: outside.path)
+        for (number, link) in ["burin://file", "burin://open-file", "burin://assistive/open-file"].enumerated() {
+            let (plain, linked) = ("plain\(number).txt", "linked\(number).txt")
+            for name in [plain, linked] {
+                try "text".write(to: outside.appendingPathComponent(name), atomically: true, encoding: .utf8)
+            }
+            try follow(link, to: outside.appendingPathComponent(plain).path)
+            try follow(link, to: two.path("linked/" + linked))
+            expectProjects([one.directory, two.directory], front: two.directory, link)
+            for name in [plain, linked] {
+                XCTAssertTrue(isNamed(name), "\(link): no message names \(name)")
+                XCTAssertFalse(windows.contains { $0.services.documents.all.keys.contains { $0.hasSuffix(name) } }, "\(link) opened \(name)")
+            }
+        }
+        try follow("burin://file", to: one.path("notes.txt"))
+        expect("notes.txt", in: one)
+        expectProjects([one.directory, two.directory], front: one.directory, "a file of the one behind")
+    }
+
     func testAClosedWindowTakesNoRequestAndNoCommand() throws {
         let (one, two) = (try open(), try open())
         two.closeKeepingViews()

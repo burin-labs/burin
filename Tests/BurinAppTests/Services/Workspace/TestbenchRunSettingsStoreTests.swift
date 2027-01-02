@@ -4,6 +4,7 @@
 //
 
 import XCTest
+import BurinCore
 @testable import BurinApp
 
 @MainActor
@@ -16,8 +17,8 @@ final class TestbenchRunSettingsStoreTests: XCTestCase {
         store.configure(projectRoot: scripted)
         store.setMode(.mock)
         store.configure(projectRoot: live)
-        XCTAssertEqual(store.mode(of: scripted), .mock)
-        XCTAssertEqual(store.mode(of: live), .live)
+        XCTAssertEqual(TestbenchRunSettings.saved(in: scripted).mode, .mock)
+        XCTAssertEqual(TestbenchRunSettings.saved(in: live).mode, .live)
         XCTAssertEqual(store.projectRoot, live)
     }
 

@@ -6,7 +6,6 @@
 "Burin could not edit %@. Nothing was changed." = "Burin could not edit %@. Nothing was changed.";
 "Burin stopped this edit because the folder is no longer trusted." = "Burin stopped this edit because the folder is no longer trusted.";
 "The code in %@ changed while Burin was working. Nothing was replaced." = "The code in %@ changed while Burin was working. Nothing was replaced.";
-"Open %@ to accept this edit. Nothing was replaced." = "Open %@ to accept this edit. Nothing was replaced.";
 "A server it started in the background may still be running." = "A server it started in the background may still be running.";
 "Code intelligence is off until you trust it." = "Code intelligence is off until you trust it.";
 "local agent server" = "local agent server";
@@ -44,8 +43,9 @@
 "See what agents were allowed to do in this project." = "See what agents were allowed to do in this project.";
 "Show in sidebar" = "Show in sidebar";
 "Show which files a rewind restores and ask first, or rewind straight away. A rewind that would keep a file or cannot undo something still asks." = "Show which files a rewind restores and ask first, or rewind straight away. A rewind that would keep a file or cannot undo something still asks.";
+"GitHub access used your gh login" = "GitHub access used your gh login";
 "Use your GitHub login for gh commands" = "Use your GitHub login for gh commands";
-"Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats." = "Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats.";
+"Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats. With the sandbox off, gh uses its own login whatever you choose here." = "Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats. With the sandbox off, gh uses its own login whatever you choose here.";
 "When you rewind to a message" = "When you rewind to a message";
 "\"Hello, \\(name)!\"" = "\"Hello, \\(name)!\"";
 "#%lld" = "#%1$lld";
@@ -2007,6 +2007,7 @@
 "Not reported" = "Not reported";
 "Not selected" = "Not selected";
 "Not selected for restore" = "Not selected for restore";
+"Not sent" = "Not sent";
 "Not set" = "Not set";
 "Notebook cell" = "Notebook cell";
 "Notes" = "Notes";
@@ -3207,6 +3208,7 @@
 "Third-party extension — review its requested permissions before enabling." = "Third-party extension — review its requested permissions before enabling.";
 "This call's prompts have staged edits. The recording itself is unchanged." = "This call's prompts have staged edits. The recording itself is unchanged.";
 "This candidate was mined from repeated Code Mode composition runs." = "This candidate was mined from repeated Code Mode composition runs.";
+"This chat was deleted in another window or app, so your message wasn't sent. Retry sends it in a new chat." = "This chat was deleted in another window or app, so your message wasn't sent. Retry sends it in a new chat.";
 "This clears all messages in the current conversation. This can't be undone." = "This clears all messages in the current conversation. This can't be undone.";
 "This clears the whole transcript and any open artifacts. This can't be undone." = "This clears the whole transcript and any open artifacts. This can't be undone.";
 "This combination is unavailable" = "This combination is unavailable";
@@ -4005,4 +4007,6 @@
 "The reply being written now will stop." = "The reply being written now will stop.";
 "Stop Reply" = "Stop Reply";
 "%@ is open with unsaved changes" = "%1$@ is open with unsaved changes";
+"%@ was not opened" = "%1$@ was not opened";
+"It is in no open project. Open its folder first with File > Open Folder..." = "It is in no open project. Open its folder first with File > Open Folder...";
 "Choose another name or folder, or cancel and save that file first." = "Choose another name or folder, or cancel and save that file first.";

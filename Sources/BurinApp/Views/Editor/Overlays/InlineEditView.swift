@@ -15,9 +15,8 @@ struct InlineEditOverlay: View {
     @Binding var isPresented: Bool
     @Binding var instruction: String
     var selectedCode: String
-    var filePath: String
     var selectionRange: NSRange
-    var onSubmit: (String, String, String, NSRange) -> Void  // instruction, selectedCode, filePath, range
+    var onSubmit: (InlineEditService.Request) -> Void
 
     @FocusState private var isFocused: Bool
 
@@ -34,7 +33,7 @@ struct InlineEditOverlay: View {
                     .focused($isFocused)
                     .onSubmit {
                         if !instruction.isEmpty {
-                            onSubmit(instruction, selectedCode, filePath, selectionRange)
+                            onSubmit(.init(instruction: instruction, code: selectedCode, range: selectionRange))
                             instruction = ""
                             isPresented = false
                         }

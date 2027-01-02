@@ -6,11 +6,25 @@
  */
 import { agent_fanout } from "std/agent/workers"
 import { sub_agent_run } from "std/agents"
+import { hand_over_pipeline_input, host_pipeline_input } from "../host/runtime"
 import { burin_tool_caller } from "../tools/middleware"
+
+/**
+ * Burin's tool caller with the run's input at hand. A helper's narrow rights
+ * don't let the caller ask the host for it, and the path rules need it.
+ */
+fn helper_tool_caller(harness: Harness) {
+  const input = host_pipeline_input(harness.env)
+  const caller = burin_tool_caller(harness)
+  return { call, next ->
+    hand_over_pipeline_input(input)
+    return caller(call, next)
+  }
+}
 
 /** Run one helper agent and return Harn's result for it. */
 pub fn run_helper_agent(harness: Harness, task: string, options: dict) -> dict {
-  return sub_agent_run(harness, task, options + {tool_caller: burin_tool_caller(harness)})
+  return sub_agent_run(harness, task, options + {tool_caller: helper_tool_caller(harness)})
 }
 
 /** Run several helper agents at once. Results keep the order of the requests. */
@@ -18,7 +32,7 @@ pub fn run_helper_agents(harness: Harness, requests: list<dict>, options: dict) 
   const checked = requests.map(
     { request ->
       request
-        + {options: (request?.options ?? {}) + {tool_caller: burin_tool_caller(harness)}}
+        + {options: (request?.options ?? {}) + {tool_caller: helper_tool_caller(harness)}}
     },
   )
     .to_list()

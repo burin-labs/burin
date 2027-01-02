@@ -6,7 +6,6 @@
 "Burin could not edit %@. Nothing was changed." = "Burin 无法编辑 %@。未做任何更改。";
 "Burin stopped this edit because the folder is no longer trusted." = "由于此文件夹不再受信任，Burin 已停止此次编辑。";
 "The code in %@ changed while Burin was working. Nothing was replaced." = "Burin 工作期间，%@ 中的代码发生了变化。未替换任何内容。";
-"Open %@ to accept this edit. Nothing was replaced." = "打开 %@ 以接受此编辑。未替换任何内容。";
 "A server it started in the background may still be running." = "在后台启动的服务器可能仍在运行。";
 "Code intelligence is off until you trust it." = "信任此文件夹之前，代码智能处于关闭状态。";
 "local agent server" = "本地智能体服务器";
@@ -44,8 +43,9 @@
 "See what agents were allowed to do in this project." = "查看智能体在此项目中获准执行的操作。";
 "Show in sidebar" = "在边栏中显示";
 "Show which files a rewind restores and ask first, or rewind straight away. A rewind that would keep a file or cannot undo something still asks." = "显示回退会恢复哪些文件并先询问，或直接回退。如果回退会保留某个文件或无法撤销某些操作，仍会询问。";
+"GitHub access used your gh login" = "GitHub 访问使用了你的 gh 登录";
 "Use your GitHub login for gh commands" = "为 gh 命令使用你的 GitHub 登录";
-"Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats." = "只读的 gh 命令（例如列出 issue）将可以查看你的私有仓库。仅限受信任的文件夹。开启后从你的下一条消息起生效。关闭后立即失效，已打开的聊天也一样。";
+"Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats. With the sandbox off, gh uses its own login whatever you choose here." = "只读的 gh 命令（例如列出 issue）将可以查看你的私有仓库。仅限受信任的文件夹。开启后从你的下一条消息起生效。关闭后立即失效，已打开的聊天也一样。沙盒关闭时，无论你在此如何选择，gh 都会使用自己的登录信息。";
 "When you rewind to a message" = "回退到某条消息时";
 "\"Hello, \\(name)!\"" = "\"Hello, \\(name)!\"";
 "#%lld" = "#%1$lld";
@@ -2007,6 +2007,7 @@
 "Not reported" = "未报告";
 "Not selected" = "未选择";
 "Not selected for restore" = "未选择恢复项";
+"Not sent" = "未发送";
 "Not set" = "未设置";
 "Notebook cell" = "笔记本单元";
 "Notes" = "笔记";
@@ -3207,6 +3208,7 @@
 "Third-party extension — review its requested permissions before enabling." = "第三方扩展 — 启用前请查看其请求的权限。";
 "This call's prompts have staged edits. The recording itself is unchanged." = "此调用的提示词已有已暂存的编辑。录制本身未被更改。";
 "This candidate was mined from repeated Code Mode composition runs." = "此候选项是从重复的 Code Mode 组合运行中挖掘出来的。";
+"This chat was deleted in another window or app, so your message wasn't sent. Retry sends it in a new chat." = "此聊天已在其他窗口或应用中删除，因此你的消息未发送。“重试”会在新聊天中发送它。";
 "This clears all messages in the current conversation. This can't be undone." = "这会清除当前对话中的所有消息。此操作无法撤销。";
 "This clears the whole transcript and any open artifacts. This can't be undone." = "这会清除整个转录以及所有打开的工件。此操作无法撤销。";
 "This combination is unavailable" = "此组合不可用";
@@ -4005,4 +4007,6 @@
 "The reply being written now will stop." = "正在撰写的回复将停止。";
 "Stop Reply" = "停止回复";
 "%@ is open with unsaved changes" = "%1$@ 已打开，且有未保存的更改";
+"%@ was not opened" = "未打开 %1$@";
+"It is in no open project. Open its folder first with File > Open Folder..." = "该文件不在任何已打开的项目中。请先通过“文件”>“打开文件夹...”打开其所在文件夹。";
 "Choose another name or folder, or cancel and save that file first." = "请选择其他名称或文件夹，或取消并先保存该文件。";

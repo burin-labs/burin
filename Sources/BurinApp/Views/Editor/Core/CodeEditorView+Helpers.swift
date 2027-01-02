@@ -57,6 +57,7 @@ extension CodeEditorView {
             allowsBreakpointInteraction: breakpointEligibility.isAllowed,
             breakpointSuppressionReason: breakpointEligibility.reason,
             onFoldToggle: { line in foldingState.toggleFold(at: line) },
+            onFoldsMoved: { (foldingState.foldRanges, foldingState.foldedLines) = ($0, $1) },
             onRunTest: { testItem in
                 let runner = TestRunnerService.shared
                 if let root = ProjectStateManager.shared.projectRoot {

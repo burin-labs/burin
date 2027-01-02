@@ -12,8 +12,6 @@ final class AssistiveCommandRouterTests: XCTestCase {
         tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("assistive-router-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        // F5: configure a project root so the open-file router has a scope
-        // to resolve relative paths against.
         let root = tempDir.path
         AssistiveCommandRouter.projectRootProvider = { root }
     }
@@ -25,9 +23,8 @@ final class AssistiveCommandRouterTests: XCTestCase {
     }
 
     func testOpenFileURLPostsEditorNavigationPayload() throws {
-        // F5: paths must be project-scoped. Build an absolute path
-        // INSIDE the test's project root so the router accepts it.
-        let target = tempDir.appendingPathComponent("Sources/App.swift").path
+        let target = tempDir.appendingPathComponent("App.swift").path
+        try "text".write(toFile: target, atomically: true, encoding: .utf8)
         let escaped = target.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? target
         let center = NotificationCenter()
         let expectation = expectation(description: "open file notification")

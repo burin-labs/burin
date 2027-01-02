@@ -126,6 +126,12 @@ class EditorSplitState: ObservableObject {
         focusedPane = newPane
     }
 
+    /// Ignores a pane that is in use already or was closed meanwhile.
+    func focus(_ pane: PaneID) {
+        guard focusedPane != pane, root.allPanes.contains(pane) else { return }
+        focusedPane = pane
+    }
+
     /// Close a pane. If it's the last pane, does nothing.
     func closePane(_ pane: PaneID) {
         guard isSplit else { return }
