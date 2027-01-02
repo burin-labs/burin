@@ -66,5 +66,10 @@ final class SelectedFile {
                 splitState.selectFile(path)
             }
         }
+        // Left for the new editor: the one it replaces is still on screen, and
+        // would take the keyboard with it.
+        splitState.didRearrange = { [weak self] in
+            self?.keyboardRequest = self?.path.map { KeyboardRequest(path: $0, isFromClosingField: false) }
+        }
     }
 }

@@ -97,6 +97,8 @@ class EditorSplitState: ObservableObject {
         didSet { if focusedPane != oldValue { didFocus?() } }
     }
     var didFocus: (() -> Void)?
+    /// After a pane was added or closed. The others' editors may be made anew.
+    var didRearrange: (() -> Void)?
 
     /// Which pane each new one was split from
     private var origins: [PaneID: PaneID] = [:]
@@ -128,6 +130,7 @@ class EditorSplitState: ObservableObject {
         )
         root = root.replacing(pane: focusedPane, with: newNode)
         focusedPane = newPane
+        didRearrange?()
     }
 
     /// Close a pane. If it's the last pane, does nothing.
@@ -143,6 +146,7 @@ class EditorSplitState: ObservableObject {
             if focusedPane == pane {
                 focusedPane = root.allPanes.first ?? focusedPane
             }
+            didRearrange?()
         }
     }
 
