@@ -703,17 +703,7 @@
     {
       "kind": "resource",
       "minBytes": 1,
-      "path": "pipelines/lib/context/primitives/path-evidence-discovery.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
       "path": "pipelines/lib/context/primitives/path-evidence.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/context/primitives/prompts/path-evidence-discovery/task-candidate-areas-return-a-json.harn.prompt"
     },
     {
       "kind": "resource",

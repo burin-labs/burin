@@ -451,20 +451,6 @@ pipeline test_evidence_authority_helpers(harness: Harness, task: any) {
 }
 
 /**
- * Regression: normalize_triage_dirs must lowercase each candidate dir before
- * the leaf/tail/prefix comparison. A `(candidate_dir ?? "").lower()` mis-bind
- * (`candidate_dir ?? "".lower()`) leaves uppercase candidates uncased and
- * silently drops case-mismatched directories from LLM triage.
- */
-pipeline test_triage_dirs_match_case_insensitively(task: any) {
-  const normalized = normalize_triage_dirs(["models"], ["Sources/Models", "src/util"])
-  assert(
-    normalized.contains("Sources/Models"),
-    "case-insensitive leaf match must surface Sources/Models; got ${normalized.join(",")}",
-  )
-}
-
-/**
  * Regression: normalized_string_list must trim string values. A
  * `(... ?? "").trim()` mis-bind (`... ?? "".trim()`) only trims the empty
  * fallback, leaving whitespace-padded paths untrimmed.

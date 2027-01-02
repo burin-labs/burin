@@ -10,12 +10,6 @@ pub struct ProjectFileIndexEntry {
   path: string
 }
 
-/** One host-ranked symbol fact used by directory-affinity scoring. */
-pub struct RankedProjectSymbol {
-  file_path: string
-  score: float
-}
-
 fn required_project_fact_string(value: any) -> string? {
   if type_of(value) != "string" {
     return nil
@@ -57,18 +51,6 @@ fn normalize_project_file_index(value: any) -> list<ProjectFileIndexEntry> {
   return entries
 }
 
-fn normalize_ranked_project_symbol(value: any) -> RankedProjectSymbol? {
-  guard type_of(value) == "dict" else {
-    return nil
-  }
-  const file_path = required_project_fact_string(value?.file_path ?? value?.path)
-  const score = to_float(value?.score)
-  guard file_path && score != nil && score >= 0.0 else {
-    return nil
-  }
-  return RankedProjectSymbol {file_path: file_path, score: score}
-}
-
 /** Return enrichment targets (test dirs, source dirs, manifests) from the scan result. */
 pub fn host_enrichment_targets(harness: Harness) -> EnrichmentTargets {
   return enrichment_targets(harness)
@@ -101,32 +83,6 @@ pub fn host_get_preread_files() -> dict<string, unknown> {
     {}
   }
   return preread_payloads_from_host(raw)
-}
-
-/** Rank project symbols against a task using the host's symbol relevance scorer. */
-pub fn host_rank_symbols(task: string, limit: int = 24) -> list<RankedProjectSymbol> {
-  guard task else {
-    return []
-  }
-  const result = try {
-    host_call("project.symbol_rank", {task: task, max_results: limit}) ?? []
-  }
-  if is_ok(result) {
-    const raw = unwrap(result)
-    if type_of(raw) != "list" {
-      return []
-    }
-    let ranked: list<RankedProjectSymbol> = []
-    for value in raw {
-      const entry = normalize_ranked_project_symbol(value)
-      guard entry else {
-        return []
-      }
-      ranked = ranked + [entry]
-    }
-    return ranked
-  }
-  return []
 }
 
 /** Return the host's project file index, degrading to [] when unavailable. */
