@@ -346,12 +346,14 @@ final class TranscriptListView: NSScrollView {
         reflectScrolledClipView(contentView)
     }
 
-    /// Tab also reaches a row just out of view, which then has to be seen.
+    /// Tab also reaches a row just out of view, which then has to be seen. A
+    /// click moves nothing: the text would slide away under the mouse.
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         focus = window?.observe(\.firstResponder) { [weak self] window, _ in
             MainActor.assumeIsolated {
-                guard let self, let view = window.firstResponder as? NSView, view !== self.list, view.isDescendant(of: self.list) else { return }
+                guard let self, window.keyViewSelectionDirection != .directSelection,
+                      let view = window.firstResponder as? NSView, view !== self.list, view.isDescendant(of: self.list) else { return }
                 view.scrollToVisible(view.bounds)
             }
         }
