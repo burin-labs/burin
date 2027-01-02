@@ -9,7 +9,7 @@ enum AssistantAccess: String, CaseIterable {
     init(mode: ChatMode) {
         switch mode {
         case .agent: self = .automatic
-        case .ask, .research: self = .readOnly
+        case .ask: self = .readOnly
         case .plan, .architect: self = .plan
         }
     }

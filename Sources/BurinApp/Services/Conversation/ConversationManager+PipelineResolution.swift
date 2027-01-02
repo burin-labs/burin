@@ -54,7 +54,6 @@ extension ConversationManager {
         // system-prompt assembler across every mode. See
         // docs/architecture/system-prompt.md.
         case .ask: return "mode/auto"
-        case .research: return "mode/research"
         case .plan: return "mode/auto"
         case .architect: return "mode/auto"
         case .agent: return "mode/auto"

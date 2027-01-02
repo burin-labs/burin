@@ -122,7 +122,7 @@ enum HandoffEnvelopeBuilder {
             return ["read files", "edit files", "run commands subject to current approval policy"]
         case .plan, .architect:
             return ["read files", "produce a plan without editing files"]
-        case .ask, .research:
+        case .ask:
             return ["read files", "answer without editing files"]
         }
     }
