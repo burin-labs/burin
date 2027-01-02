@@ -8,7 +8,8 @@ import AppKit
 
 enum SystemIntegrationAction: Equatable {
     case openProject(path: String)
-    case openFile(path: String, projectPath: String)
+    /// Without a project, the file opens in a window that has none.
+    case openFile(path: String, projectPath: String?)
     case runAgentTask(prompt: String, projectPath: String?, access: AssistantAccess = .automatic)
     /// The person reads the text and sends it.
     case fillMessageBox(text: String, projectPath: String?)

@@ -133,7 +133,9 @@ final class PipelineTrustTakenAwayTests: XCTestCase {
         let documents = OpenDocuments(), split = EditorSplitState()
         let document = try documents.open(url.path)
         defer { documents.closeAll() }
-        let service = InlineEditService(documents: documents, split: split)
+        let service = InlineEditService(documents: documents, split: split) {
+            try await InlineEditService.askModel($0, filePath: $1, openProject: self.project.path)
+        }
         service.request(
             .init(instruction: "Remove it", code: "text", range: NSRange(location: 0, length: 4)),
             in: split.focusedPane, of: document

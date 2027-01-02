@@ -143,6 +143,43 @@ final class EditorKeyboardTests: XCTestCase {
         XCTAssertTrue(hit === editor, "a click in the middle goes to \(String(describing: hit)), the text is \(editor.frame)")
     }
 
+    // MARK: - An inline edit has the keyboard until it ends
+
+    /// The editor kept it, so the first letter replaced the code to be edited.
+    func testTypingAfterTheCommandGoesToTheInlineEdit() throws {
+        try openWindow()
+        window.show()
+        let editor = try XCTUnwrap(editorShowing("main.go")), text = editor.string
+        let host = try XCTUnwrap(editor.window)
+        let selection = (text as NSString).range(of: "func alpha() {}")
+        host.makeFirstResponder(editor)
+        editor.setSelectedRange(selection)
+        for wish in ["make it longer", "a second try"] {
+            NotificationCenter.default.post(name: .inlineAIEdit, object: nil)
+            XCTAssertFalse(hasKeyboard(editor), "a letter typed now would replace the code")
+            TestWait.until("the field with the keyboard", limit: 10, lastSeen: "\(String(describing: host.firstResponder))") {
+                window.hosting.layoutSubtreeIfNeeded()
+                return fieldBeingEdited != nil
+            }
+            for letter in wish {
+                (host.firstResponder as? NSTextView)?.insertText(String(letter), replacementRange: NSRange(location: NSNotFound, length: 0))
+                window.settle(0.02)
+            }
+            XCTAssertEqual(fieldBeingEdited?.stringValue, wish)
+            XCTAssertEqual(editor.string, text, "the file got the letters")
+
+            host.firstResponder?.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+            TestWait.until("the field gone", limit: 10) { self.field() == nil }
+            XCTAssertTrue(hasKeyboard(editor))
+            XCTAssertEqual(editor.selectedRange(), selection)
+        }
+        XCTAssertEqual(window.services.documents[window.path("main.go")]?.content, text)
+    }
+
+    private var fieldBeingEdited: NSTextField? {
+        (window.hosting.window?.firstResponder as? NSTextView)?.delegate as? NSTextField
+    }
+
     // MARK: - The keyboard stays
 
     func testAMessageBeingWrittenKeepsTheKeyboard() throws {
@@ -265,17 +302,22 @@ final class EditorKeyboardTests: XCTestCase {
         )
         func typeAndWaitForTheAnswer(_ text: String) {
             editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
-            let answers = telemetry.snapshot.modelRequestCount
+            let answers = telemetry.snapshot.shownCount
             editor.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
-            TestWait.until("the answer") { telemetry.snapshot.modelRequestCount > answers }
-            window.settle(0.2)
+            // Counts only a real answer, not one that missed the time limit.
+            TestWait.until("the answer", lastSeen: "\(telemetry.snapshot)") { telemetry.snapshot.shownCount > answers }
+            // It goes to the editor through the main queue, ahead of this.
+            var hasArrived = false
+            DispatchQueue.main.async { hasArrived = true }
+            TestWait.until("the answer at the editor") { hasArrived }
         }
         editor.window?.makeFirstResponder(editor)
 
         typeAndWaitForTheAnswer("\n(")
-        XCTAssertEqual(coordinator.ghostText, "suggested")
+        XCTAssertEqual(coordinator.ghostText, "suggested", "the caret is at \(editor.selectedRange())")
         beforeTheAnswer = { editor.setSelectedRange(NSRange(location: 0, length: 0)) }
         typeAndWaitForTheAnswer("(")
+        XCTAssertEqual(editor.selectedRange().location, 0)
         XCTAssertNil(coordinator.ghostText, "the suggestion is where the caret was")
         XCTAssertNil(coordinator.ghostTextOverlay)
     }
@@ -425,7 +467,9 @@ private struct SuggestionProvider: GhostTextProvider {
     let beforeTheAnswer: @MainActor () -> Void
 
     func complete(prefix: String, suffix: String, language: String, path: String) async -> GhostTextCompletion? {
-        await beforeTheAnswer()
+        // Not awaited: on a busy main thread the editor's time limit would pass
+        // first. The answer needs that thread too, and comes after this.
+        DispatchQueue.main.async { beforeTheAnswer() }
         return GhostTextCompletion(suggestion: "suggested", provider: providerName, model: modelID, usage: .noInference)
     }
 }

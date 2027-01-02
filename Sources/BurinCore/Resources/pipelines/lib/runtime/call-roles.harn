@@ -112,6 +112,9 @@ pub const DAY_PLAN_CALL_ROLE: string = "burin.oneshot.day_plan"
 /** Composes the one-shot markdown plan. */
 pub const MARKDOWN_PLAN_CALL_ROLE: string = "burin.oneshot.markdown_plan"
 
+/** Answers one question of the editor, such as an inline edit or a review. */
+pub const ONE_SHOT_CALL_ROLE: string = "burin.one_shot"
+
 /** Writes the post-run model reflection. */
 pub const REFLECTION_CALL_ROLE: string = "burin.reflection"
 
@@ -147,6 +150,7 @@ pub fn burin_call_roles() -> list<string> {
     AUTO_MEMORY_HARVEST_CALL_ROLE,
     DAY_PLAN_CALL_ROLE,
     MARKDOWN_PLAN_CALL_ROLE,
+    ONE_SHOT_CALL_ROLE,
     REFLECTION_CALL_ROLE,
     LESSON_EXTRACTION_CALL_ROLE,
     GHOST_TEXT_CALL_ROLE,

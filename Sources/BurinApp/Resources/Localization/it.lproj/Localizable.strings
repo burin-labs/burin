@@ -4,6 +4,10 @@
 "Burin stopped this reply because the folder is no longer trusted." = "Burin ha interrotto questa risposta perché la cartella non è più attendibile.";
 "The model returned no code for %@. Nothing was changed." = "Il modello non ha restituito codice per %@. Non è stato modificato nulla.";
 "Burin could not edit %@. Nothing was changed." = "Burin non è riuscito a modificare %@. Non è stato modificato nulla.";
+"The model gave no answer. Nothing was reviewed." = "Il modello non ha dato alcuna risposta. Non è stato revisionato nulla.";
+"Burin could not review these changes." = "Burin non è riuscito a revisionare queste modifiche.";
+"Burin reviews up to %lld characters at a time. Not reviewed, or only in part: %@" = "Burin revisiona fino a %1$lld caratteri alla volta. Non revisionati, o solo in parte: %2$@";
+"Burin stopped this review because the folder is no longer trusted." = "Burin ha interrotto questa revisione perché la cartella non è più attendibile.";
 "Burin stopped this edit because the folder is no longer trusted." = "Burin ha interrotto questa modifica perché la cartella non è più attendibile.";
 "The code in %@ changed while Burin was working. Nothing was replaced." = "Il codice in %@ è cambiato mentre Burin lavorava. Non è stato sostituito nulla.";
 "A server it started in the background may still be running." = "Un server avviato in background potrebbe essere ancora in esecuzione.";
@@ -427,9 +431,6 @@
 "Anthropic" = "Anthropic";
 "Anthropic API key" = "Chiave API Anthropic";
 "Any configured hosted model" = "Qualsiasi modello ospitato configurato";
-"Apache-2.0, ungated. Opt-in local encoder — fetched on install, never bundled." = "Apache-2.0, senza accesso limitato. Codificatore locale su opt-in — scaricato all'installazione, mai incluso nel pacchetto.";
-"Apache-2.0, ungated. Recommended default — no account or license gate." = "Apache-2.0, senza accesso limitato. Predefinito consigliato — nessun account o vincolo di licenza.";
-"Apache-2.0, ungated. Recommended default; no account or license gate." = "Apache-2.0, senza accesso limitato. Predefinito consigliato; nessun account o vincolo di licenza.";
 "App version" = "Versione dell'app";
 "Appearance" = "Aspetto";
 "Appearance mode" = "Modalità aspetto";
@@ -1190,7 +1191,7 @@
 "Event" = "Evento";
 "Event %@" = "Evento %1$@";
 "Events" = "Eventi";
-"Everything in Spotlight, plus an on-device classifier that scores untrusted content for injection with a built-in heuristic. A flagged score also gates injection->write attacks." = "Tutto ciò che c’è in Spotlight, più un classificatore sul dispositivo che valuta i contenuti non attendibili per le injection con un’euristica integrata. Un punteggio segnalato blocca anche gli attacchi injection->write.";
+"Everything in Spotlight, plus a check that looks for suspicious wording in outside content. When it finds some, the agent must also ask before changing files. It only knows common phrases, so it can miss things." = "Tutto ciò che c’è in Spotlight, più un controllo che cerca espressioni sospette nei contenuti esterni. Quando ne trova, l’agente deve chiedere anche prima di modificare i file. Conosce solo espressioni comuni, quindi può lasciarsi sfuggire qualcosa.";
 "Everything in Spotlight, plus per-line marking of untrusted content for the strongest framing." = "Tutto ciò che c’è in Spotlight, più la marcatura riga per riga dei contenuti non attendibili per il framing più forte.";
 "Evidence" = "Evidenza";
 "Evidence gap, %@" = "Gap di evidenza, %1$@";
@@ -1416,7 +1417,6 @@
 "Governed by project configuration; implicit context caching is on by default in the serving region." = "Governato dalla configurazione del progetto; la memorizzazione implicita del contesto è attiva per impostazione predefinita nella regione di servizio.";
 "Graph diff" = "Differenza grafica";
 "Grounded read-only investigation" = "Indagine fondata in sola lettura";
-"Prompt-injection protection models" = "Modelli di protezione contro le prompt injection";
 "HEAD" = "HEAD";
 "HTML body" = "Corpo HTML";
 "HTTP" = "HTTP";
@@ -1464,8 +1464,6 @@
 "Hide the inline diff preview" = "Nascondi l'anteprima inline del diff";
 "Hide the replacement field" = "Nascondi il campo di sostituzione";
 "High" = "Alto";
-"Higher recall, but GATED — needs Hugging Face access + HF_TOKEN." = "Richiamo più elevato, ma CON ACCESSO LIMITATO — richiede accesso Hugging Face + HF_TOKEN.";
-"Higher recall, gated by Hugging Face access and HF_TOKEN." = "Richiamo più elevato, con accesso limitato da Hugging Face access e HF_TOKEN.";
 "Hints" = "Suggerimenti";
 "Home" = "Home";
 "Home / panel" = "Home / pannello";
@@ -1666,7 +1664,6 @@
 "Loading execution evidence…" = "Caricamento delle prove di esecuzione…";
 "Loading fixes..." = "Caricamento delle correzioni...";
 "Loading folder contents" = "Caricamento del contenuto della cartella";
-"Loading guard catalog" = "Caricamento del catalogo dei controlli";
 "Loading marketplace…" = "Caricamento del marketplace…";
 "Loading models…" = "Caricamento dei modelli…";
 "Loading pull requests..." = "Caricamento delle pull request...";
@@ -1676,7 +1673,7 @@
 "Loading widget..." = "Caricamento widget...";
 "Loading…" = "Caricamento…";
 "Local" = "Locale";
-"Local ML" = "ML locale";
+"Word check" = "Controllo parole";
 "Local bundle" = "Bundle locale";
 "Local endpoint. The API documents no retention or training control because no third party receives the request." = "Endpoint locale. La documentazione dell’API non indica alcun controllo sulla conservazione o sull’addestramento perché nessuna terza parte riceve la richiesta.";
 "Local history" = "Cronologia locale";
@@ -1699,7 +1696,6 @@
 "Manage Worktrees" = "Gestisci worktree";
 "Manage Worktrees..." = "Gestisci worktree...";
 "Manage personas..." = "Gestisci personaggi...";
-"Chats don't use these models yet, so none can be installed here." = "Le chat non usano ancora questi modelli, quindi qui non se ne possono installare.";
 "Manifest" = "Manifesto";
 "Manifest default (%@)" = "Predefinito del manifest (%1$@)";
 "Manifest file" = "File manifest";
@@ -3578,8 +3574,6 @@
 "info" = "info";
 "install from lockfile" = "installa dal lockfile";
 "installed" = "installato";
-"installed, failed verification" = "installato, verifica non riuscita";
-"installed, verified" = "installato, verificato";
 "instructions from %@" = "istruzioni da %1$@";
 "isolate per worktree" = "isola per worktree";
 "kept" = "mantenuto";
@@ -3611,7 +3605,6 @@
 "needs key" = "richiede chiave";
 "new value" = "nuovo valore";
 "not available" = "non disponibile";
-"not installed" = "non installato";
 "note" = "nota";
 "note: %@" = "nota: %1$@";
 "nothing new for %@" = "niente di nuovo per %1$@";

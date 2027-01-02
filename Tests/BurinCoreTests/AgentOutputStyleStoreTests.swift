@@ -20,6 +20,9 @@ final class AgentOutputStyleStoreTests: XCTestCase {
         )
         try store.setActiveStyle(id: style.id, scope: style.scope, workspaceRoot: fixture.workspace.path)
 
+        XCTAssertNil(try store.activeStyle(workspaceRoot: fixture.workspace.path))
+        XCTAssertEqual(try store.listStyles(workspaceRoot: fixture.workspace.path), [])
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: fixture.workspace.path)
         let active = try XCTUnwrap(store.activeStyle(workspaceRoot: fixture.workspace.path))
         let block = try store.renderActiveStyleBlock(workspaceRoot: fixture.workspace.path)
 
@@ -30,6 +33,7 @@ final class AgentOutputStyleStoreTests: XCTestCase {
 
     func testCycleActiveStyleWraps() throws {
         let fixture = try makeFixture()
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: fixture.workspace.path)
         let store = AgentOutputStyleStore(homeDirectory: fixture.home)
 
         _ = try store.saveStyle(id: "a", scope: .project, name: "A", body: "# A", workspaceRoot: fixture.workspace.path)
@@ -42,6 +46,7 @@ final class AgentOutputStyleStoreTests: XCTestCase {
 
     func testCycleActiveStyleStartsAtFirstStyleWhenNoSelectionExists() throws {
         let fixture = try makeFixture()
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: fixture.workspace.path)
         let store = AgentOutputStyleStore(homeDirectory: fixture.home)
 
         _ = try store.saveStyle(id: "a", scope: .project, name: "A", body: "# A", workspaceRoot: fixture.workspace.path)
@@ -52,6 +57,7 @@ final class AgentOutputStyleStoreTests: XCTestCase {
 
     func testProjectStylesSortBeforeUserStyles() throws {
         let fixture = try makeFixture()
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: fixture.workspace.path)
         let store = AgentOutputStyleStore(homeDirectory: fixture.home)
         _ = try store.saveStyle(id: "user-style", scope: .user, name: "User", body: "# User", workspaceRoot: fixture.workspace.path)
         _ = try store.saveStyle(id: "project-style", scope: .project, name: "Project", body: "# Project", workspaceRoot: fixture.workspace.path)
@@ -63,6 +69,7 @@ final class AgentOutputStyleStoreTests: XCTestCase {
 
     func testRenderActiveStyleEscapesTagAttributes() throws {
         let fixture = try makeFixture()
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: fixture.workspace.path)
         let store = AgentOutputStyleStore(homeDirectory: fixture.home)
         let style = try store.saveStyle(
             id: "review",

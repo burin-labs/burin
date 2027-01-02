@@ -105,11 +105,7 @@ impl CommandContext for AppCommandContext<'_> {
                 ));
             }
         };
-        self.app.runtime.set_mode(parsed);
-        Ok(Some(burin_tui_util::localized_format!(
-            "Mode set to {mode}.",
-            mode = mode
-        )))
+        Ok(Some(self.app.choose_mode(parsed)))
     }
 
     fn set_theme(&mut self, theme: &str) -> CommandResult {
@@ -838,7 +834,6 @@ impl CommandContext for AppCommandContext<'_> {
                 )?,
             )),
             "/usage" => Ok(Some(run_usage_command(self.app, args)?)),
-            "/guard" => self.guard_action(args),
             "/workflow" => Ok(Some(run_workflow_command(&self.app.project_root, args)?)),
             "/workflows" => Ok(Some(run_workflows_command(&self.app.project_root, args)?)),
             "/inbox" => Ok(Some(run_inbox_command(&self.app.project_root, args)?)),
