@@ -391,12 +391,17 @@ private struct TabItemView<MenuContent: View>: View {
             closeHelp: L10n.withShortcut(L10n.TabBar.closeTab, for: .closeTab),
             onClose: onClose
         )
-        .onPress(perform: onSelect, onDoubleClick: onDoubleClick)
-        .onMiddleClick { onMiddleClick() }
+        .overlay(TabPressArea(
+            path: path, hasCloseButton: !isPinned,
+            onPress: onSelect, onDoubleClick: onDoubleClick, onMiddleClick: onMiddleClick
+        ))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(fileName)
+        .accessibilityValue(isPinned ? L10n.TabBar.pinnedTab : "")
+        .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction { onSelect() }
+        .accessibilityActions { if !isPinned { Button(L10n.TabBar.closeTab, action: onClose) } }
         .contextMenu { contextMenu() }
-        .onDrag {
-            NSItemProvider(object: path as NSString)
-        }
         .onDrop(of: [.text], delegate: TabDropDelegate(
             targetPath: path,
             openTabPaths: $openTabPaths,
