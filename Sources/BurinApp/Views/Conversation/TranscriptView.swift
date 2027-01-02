@@ -161,7 +161,7 @@ struct TranscriptView<
                 .padding(.leading, contentPadding.leading)
                 .padding(.trailing, contentPadding.trailing)
                 .padding(.bottom, items.isEmpty ? contentPadding.bottom : 0)
-                .background(TranscriptScrollProbe(follower: follower, newestID: items.last?.id))
+                .background(TranscriptScrollProbe(follower: follower, newestID: items.last?.id, proxy: proxy))
             }
             .overlay(alignment: .bottom) {
                 JumpToLatestButton(follower: follower)

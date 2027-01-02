@@ -298,6 +298,33 @@ final class ConversationStreamingTests: XCTestCase {
         }
     }
 
+    /// SCRATCH. What both ways of staying at the end cost, in turns in one process.
+    func testWhatBothWaysCost() throws {
+        let before = TranscriptScrollFollower.always
+        defer { TranscriptScrollFollower.always = before }
+        for round in 0..<8 {
+            for always in round.isMultiple(of: 2) ? [false, true] : [true, false] {
+                TranscriptScrollFollower.always = always
+                let pane = try MountedAssistantPane(messageCount: 1)
+                let open = pane.mainThreadMilliseconds {
+                    pane.manager.entries = AssistantPaneFixture.history(300)
+                    pane.settle()
+                }
+                pane.beginReply()
+                pane.settle()
+                let flushes = AssistantPaneFixture.chunks(of: AssistantPaneFixture.longReply(), count: 200).map { chunk in
+                    pane.mainThreadMilliseconds { pane.stream(chunk) }
+                }.sorted()
+                let left = try pane.distanceFromEnd()
+                let all = flushes.reduce(0, +)
+                let numbers = [open, all / Double(flushes.count), flushes[flushes.count / 2], flushes[flushes.count * 95 / 100], flushes.last ?? 0]
+                let text = numbers.map { String(format: "%.2f", $0) }.joined(separator: " ")
+                FileHandle.standardError.write(Data("COST \(always ? "message" : "height") open mean median p95 worst: \(text) left \(Int(left))\n".utf8))
+                pane.close()
+            }
+        }
+    }
+
     /// SCRATCH. What is drawn when the visible area changes its height.
     func testWhatIsDrawnWhenTheHeightChanges() throws {
         let log = ProcessInfo.processInfo.environment["BURIN_JUMP_LOG"]

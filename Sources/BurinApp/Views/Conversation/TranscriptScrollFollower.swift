@@ -33,6 +33,13 @@ final class TranscriptScrollFollower: ObservableObject {
     /// rows it has not drawn, and the document can end far below the last one.
     /// From here on SwiftUI goes to the end as well, by row and not by height.
     private var proxy: ScrollViewProxy?
+    /// SCRATCH
+    static var always = ProcessInfo.processInfo.environment["BURIN_ALWAYS"] != nil
+    func useFromTheStart(_ proxy: ScrollViewProxy, _ id: String?) {
+        guard Self.always else { return }
+        self.proxy = proxy
+        newestID = id
+    }
     /// The message of the last jump, until the reader moves.
     private var target: String?
     private var movedAt: TimeInterval = 0
@@ -165,8 +172,12 @@ final class TranscriptScrollFollower: ObservableObject {
 struct TranscriptScrollProbe: NSViewRepresentable {
     let follower: TranscriptScrollFollower
     let newestID: String?
+    let proxy: ScrollViewProxy
 
-    func makeNSView(context: Context) -> ProbeView { ProbeView(follower: follower) }
+    func makeNSView(context: Context) -> ProbeView {
+        follower.useFromTheStart(proxy, newestID)
+        return ProbeView(follower: follower)
+    }
     func updateNSView(_ view: ProbeView, context: Context) { follower.newestID = newestID }
     static func dismantleNSView(_ view: ProbeView, coordinator: ()) { view.follower.detach() }
 

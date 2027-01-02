@@ -6,6 +6,7 @@ mkdir -p "$out"; : > "$out/result"
 xctest=$(xcrun --find xctest)
 test=testWhatIsDrawnAtTheEnd; [ "$way" = shrink ] && test=testWhatIsDrawnWhenTheHeightChanges
 only=BurinAppTests.ConversationStreamingTests/$test
+[ "$way" = cost ] && only=BurinAppTests.ConversationStreamingTests/testWhatBothWaysCost
 [ "$way" = far ] && only=BurinAppTests.ConversationStreamingTests/testJumpsReachMessagesFarOffScreen
 [ "$way" = tests ] && only=BurinAppTests.ConversationStreamingTests/testFinishedParagraphsAndCodeAreNotProcessedAgain,BurinAppTests.ConversationStreamingTests/testStreamedTextRedrawsOnlyItsOwnRow,BurinAppTests.ConversationStreamingTests/testTypingRedrawsTheComposerOnly,BurinAppTests.ConversationStreamingTests/testStreamedReplyDrawsTheSameAsTheWholeReply,BurinAppTests.ConversationStreamingTests/testAGrowingReplyStaysInViewForAReaderAtTheEnd,BurinAppTests.ConversationStreamingTests/testAChatOpensAtItsEndWhileTheMainQueueIsHeldUp,BurinAppTests.ConversationStreamingTests/testAReaderWhoScrolledUpIsNeverMoved,BurinAppTests.ConversationStreamingTests/testScrollingBackToTheEndOrSendingAMessageFollowsAgain,BurinAppTests.ConversationStreamingTests/testJumpsReachMessagesFarOffScreen,BurinAppTests.AssistantPaneLayoutTests,BurinAppTests.TranscriptViewDensityTests,BurinAppTests.TranscriptViewSnapshotTests
 sw_vers >> "$out/result"

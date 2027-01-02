@@ -79,7 +79,7 @@ jobs:
     # The host core links the system SQLite, and its Rust binding calls
     # sqlite3_set_clientdata, which macOS 15's libsqlite3 lacks at run time.
     runs-on: macos-latest
-    timeout-minutes: 150
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -120,69 +120,119 @@ jobs:
           key: ${{ steps.packages.outputs.cache-primary-key }}
       - name: Build the package
         run: make -o host-core swift-build ARGS=--build-tests
-      - name: Repeat list-tests
+      - name: Repeat tests-after
+        if: always()
         env:
           BURIN_SKIP_KEYCHAIN: "1"
         run: |
           bundle="$(find "$PWD/.build" -name '*.xctest' -type d -not -path '*Intermediates*' | grep -E '/(BurinAppTests|[A-Za-z]*PackageTests)\.xctest$' | head -1)"
           [ -n "$bundle" ] || { echo "no test bundle"; exit 1; }
-          LIBRARY="$PWD/.build/host-core/debug" bash scripts/scratch-jump.sh "$bundle" "$RUNNER_TEMP/list-tests" tests 1
+          LIBRARY="$PWD/.build/host-core/debug" bash scripts/scratch-jump.sh "$bundle" "$RUNNER_TEMP/tests-after" tests 1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: end-list-tests
-          path: ${{ runner.temp }}/list-tests
+          name: end-tests-after
+          path: ${{ runner.temp }}/tests-after
           retention-days: 1
-      - name: Repeat far-jump
+      - name: Repeat tests-always
+        if: always()
+        env:
+          BURIN_SKIP_KEYCHAIN: "1"
+          BURIN_ALWAYS: "1"
+        run: |
+          bundle="$(find "$PWD/.build" -name '*.xctest' -type d -not -path '*Intermediates*' | grep -E '/(BurinAppTests|[A-Za-z]*PackageTests)\.xctest$' | head -1)"
+          [ -n "$bundle" ] || { echo "no test bundle"; exit 1; }
+          LIBRARY="$PWD/.build/host-core/debug" bash scripts/scratch-jump.sh "$bundle" "$RUNNER_TEMP/tests-always" tests 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: end-tests-always
+          path: ${{ runner.temp }}/tests-always
+          retention-days: 1
+      - name: Repeat cost
+        if: always()
         env:
           BURIN_SKIP_KEYCHAIN: "1"
         run: |
           bundle="$(find "$PWD/.build" -name '*.xctest' -type d -not -path '*Intermediates*' | grep -E '/(BurinAppTests|[A-Za-z]*PackageTests)\.xctest$' | head -1)"
           [ -n "$bundle" ] || { echo "no test bundle"; exit 1; }
-          LIBRARY="$PWD/.build/host-core/debug" bash scripts/scratch-jump.sh "$bundle" "$RUNNER_TEMP/far-jump" far 50
+          LIBRARY="$PWD/.build/host-core/debug" bash scripts/scratch-jump.sh "$bundle" "$RUNNER_TEMP/cost" cost 2
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: end-far-jump
-          path: ${{ runner.temp }}/far-jump
+          name: end-cost
+          path: ${{ runner.temp }}/cost
           retention-days: 1
-      - name: Repeat probe-new
+      - name: Repeat far-after
+        if: always()
         env:
           BURIN_SKIP_KEYCHAIN: "1"
         run: |
           bundle="$(find "$PWD/.build" -name '*.xctest' -type d -not -path '*Intermediates*' | grep -E '/(BurinAppTests|[A-Za-z]*PackageTests)\.xctest$' | head -1)"
           [ -n "$bundle" ] || { echo "no test bundle"; exit 1; }
-          LIBRARY="$PWD/.build/host-core/debug" bash scripts/scratch-jump.sh "$bundle" "$RUNNER_TEMP/probe-new" probe 40
+          LIBRARY="$PWD/.build/host-core/debug" bash scripts/scratch-jump.sh "$bundle" "$RUNNER_TEMP/far-after" far 50
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: end-probe-new
-          path: ${{ runner.temp }}/probe-new
+          name: end-far-after
+          path: ${{ runner.temp }}/far-after
           retention-days: 1
-      - name: Repeat shrink-new
+      - name: Repeat far-always
+        if: always()
         env:
           BURIN_SKIP_KEYCHAIN: "1"
+          BURIN_ALWAYS: "1"
         run: |
           bundle="$(find "$PWD/.build" -name '*.xctest' -type d -not -path '*Intermediates*' | grep -E '/(BurinAppTests|[A-Za-z]*PackageTests)\.xctest$' | head -1)"
           [ -n "$bundle" ] || { echo "no test bundle"; exit 1; }
-          LIBRARY="$PWD/.build/host-core/debug" bash scripts/scratch-jump.sh "$bundle" "$RUNNER_TEMP/shrink-new" shrink 4
+          LIBRARY="$PWD/.build/host-core/debug" bash scripts/scratch-jump.sh "$bundle" "$RUNNER_TEMP/far-always" far 50
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: end-shrink-new
-          path: ${{ runner.temp }}/shrink-new
+          name: end-far-always
+          path: ${{ runner.temp }}/far-always
           retention-days: 1
-      - name: Repeat shrink-old
+      - name: Repeat far-old
+        if: always()
         env:
           BURIN_SKIP_KEYCHAIN: "1"
           BURIN_OLD_END: "1"
         run: |
           bundle="$(find "$PWD/.build" -name '*.xctest' -type d -not -path '*Intermediates*' | grep -E '/(BurinAppTests|[A-Za-z]*PackageTests)\.xctest$' | head -1)"
           [ -n "$bundle" ] || { echo "no test bundle"; exit 1; }
-          LIBRARY="$PWD/.build/host-core/debug" bash scripts/scratch-jump.sh "$bundle" "$RUNNER_TEMP/shrink-old" far 10
+          LIBRARY="$PWD/.build/host-core/debug" bash scripts/scratch-jump.sh "$bundle" "$RUNNER_TEMP/far-old" far 10
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: end-shrink-old
-          path: ${{ runner.temp }}/shrink-old
+          name: end-far-old
+          path: ${{ runner.temp }}/far-old
+          retention-days: 1
+      - name: Repeat probe-after
+        if: always()
+        env:
+          BURIN_SKIP_KEYCHAIN: "1"
+        run: |
+          bundle="$(find "$PWD/.build" -name '*.xctest' -type d -not -path '*Intermediates*' | grep -E '/(BurinAppTests|[A-Za-z]*PackageTests)\.xctest$' | head -1)"
+          [ -n "$bundle" ] || { echo "no test bundle"; exit 1; }
+          LIBRARY="$PWD/.build/host-core/debug" bash scripts/scratch-jump.sh "$bundle" "$RUNNER_TEMP/probe-after" probe 40
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: end-probe-after
+          path: ${{ runner.temp }}/probe-after
+          retention-days: 1
+      - name: Repeat probe-always
+        if: always()
+        env:
+          BURIN_SKIP_KEYCHAIN: "1"
+          BURIN_ALWAYS: "1"
+        run: |
+          bundle="$(find "$PWD/.build" -name '*.xctest' -type d -not -path '*Intermediates*' | grep -E '/(BurinAppTests|[A-Za-z]*PackageTests)\.xctest$' | head -1)"
+          [ -n "$bundle" ] || { echo "no test bundle"; exit 1; }
+          LIBRARY="$PWD/.build/host-core/debug" bash scripts/scratch-jump.sh "$bundle" "$RUNNER_TEMP/probe-always" probe 40
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: end-probe-always
+          path: ${{ runner.temp }}/probe-always
           retention-days: 1
