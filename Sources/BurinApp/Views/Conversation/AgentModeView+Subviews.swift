@@ -404,7 +404,9 @@ struct AgentModeView: View {
 
                 // Text input
                 TextField(
-                    "Ask anything... (@ to attach files, open files, edit code, run commands)",
+                    conversation.pendingPlannerQuestion != nil
+                        ? L10n.Chat.waitingForAnswer
+                        : "Ask anything... (@ to attach files, open files, edit code, run commands)",
                     text: composer.textBinding,
                     axis: .vertical
                 )

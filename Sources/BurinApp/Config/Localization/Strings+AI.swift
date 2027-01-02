@@ -180,6 +180,8 @@ extension L10n {
         static let retryFromHere = String(localized: "Retry from here")
         static let copy = String(localized: "Copy")
         static let notSent = String(localized: "Not sent")
+        static let noAnswer = String(localized: "No answer")
+        static let waitingForAnswer = String(localized: "Waiting for your answer")
         static let sendAgain = String(localized: "Retry")
         static let deletedElsewhere = String(
             localized: "This chat was deleted in another window or app, so your message wasn't sent. Retry sends it in a new chat."
