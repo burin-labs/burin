@@ -153,6 +153,10 @@ final class MentionAutocompleteManager: ObservableObject {
     func deactivate() {
         isActive = false
         removeKeyMonitor()
+        // They hold the pane that owns this list, and with it the whole window.
+        onSelectResult = nil
+        onSubmit = nil
+        onInsertNewline = nil
     }
 
     func setProjectRoot(_ projectRoot: String?) {
