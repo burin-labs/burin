@@ -1,4 +1,5 @@
 import AppKit
+import BurinCore
 import XCTest
 @testable import BurinApp
 
