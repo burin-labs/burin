@@ -54,13 +54,16 @@ final class SeveralCaretsTests: XCTestCase {
         for places in [[3], [3, 7, 11]] {
             try open(start, file: "a.swift")
             textView.setBurinSelectedRanges(places.map { NSRange(location: $0, length: 0) })
-            func text(_ added: String) -> String {
-                places.reversed().reduce(into: start) { $0.insert(contentsOf: added, at: $0.index($0.startIndex, offsetBy: $1)) }
+            func text(_ added: String, oneLetterBack: String) -> String {
+                places.reversed().reduce(into: start) { text, place in
+                    text.insert(contentsOf: added, at: text.index(text.startIndex, offsetBy: place))
+                    text.insert(contentsOf: oneLetterBack, at: text.index(text.startIndex, offsetBy: place - 1))
+                }
             }
             var steps = [(text: start, carets: places)]
-            func step(_ keys: () throws -> Void, _ added: String) throws {
+            func step(_ keys: () throws -> Void, _ added: String, oneLetterBack: String = "") throws {
                 try keys()
-                XCTAssertEqual(textView.string, text(added))
+                XCTAssertEqual(textView.string, text(added, oneLetterBack: oneLetterBack))
                 steps.append((textView.string, carets))
                 XCTAssertEqual(carets.count, places.count, added)
             }
@@ -70,9 +73,10 @@ final class SeveralCaretsTests: XCTestCase {
             try step({ try press("abcd") }, "abcd")
             try step({ for _ in 0..<3 { textView.deleteBackward(nil) } }, "a")
             try step({ try press("(b)c") }, "a(b)c")
-            move(-1)
+            // To a letter before the word. Inside it, one caret goes on with the same step.
+            move(-"a(b)c".count - 1)
             steps[steps.count - 1].carets = carets
-            try step({ try press("xy") }, "a(b)xyc")
+            try step({ try press("xy") }, "a(b)c", oneLetterBack: "xy")
             XCTAssertEqual(document.content, textView.string)
 
             for step in steps.dropLast().reversed() {
