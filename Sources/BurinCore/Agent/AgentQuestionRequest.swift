@@ -23,4 +23,6 @@ public struct AgentQuestionRequest: Codable, Sendable, Equatable {
                   multiple: arguments["multiple"]?.boolValue ?? false,
                   yesOptions: arguments["yes_options"]?.arrayValue?.compactMap(\.stringValue) ?? [])
     }
+
+    public func accepts(_ answer: String) -> Bool { yesOptions.isEmpty || options.contains(answer) }
 }

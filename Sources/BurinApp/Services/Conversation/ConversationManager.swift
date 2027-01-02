@@ -201,7 +201,7 @@ class ConversationManager: ObservableObject {
     func submitPlannerAnswer(entryID: UUID, answer: String?) {
         guard let request = pendingPlannerQuestion?.request, pendingPlannerQuestion?.id == entryID else { return }
         let trimmed = answer?.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard request.yesOptions.isEmpty || request.options.contains(trimmed ?? "") else { return }
+        guard request.accepts(trimmed ?? "") else { return }
         pendingPlannerQuestion = nil
         tree.updateEntry(id: entryID) { entry in
             entry.toolResult = trimmed?.isEmpty == false ? trimmed : "Skipped: whatever you think"
