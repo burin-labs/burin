@@ -268,7 +268,7 @@ struct ViewMenuItems: View {
 
     var body: some View {
         menuItem(notification: .toggleFileSidebar, shortcut: "s", modifiers: [.command, .control])
-        menuItem(notification: .toggleTerminal, shortcut: "`")
+        menuItem(notification: .toggleTerminal, shortcut: "`", modifiers: .control)
         menuItem(notification: .newTerminalTab, shortcut: "t", modifiers: [.command, .shift])
         menuItem(notification: .toggleSidebar, shortcut: "b")
         menuItem(notification: .toggleBlame, shortcut: "b", modifiers: [.command, .option])
@@ -280,7 +280,7 @@ struct ViewMenuItems: View {
 
         Divider()
 
-        menuItem(notification: .toggleDebugBar, shortcut: "d", modifiers: [.command, .option])
+        commandItem(L10n.Menu.showDebugBar, notification: .toggleDebugBar)
         menuItem(notification: .toggleSessionPane, shortcut: "s", modifiers: [.command, .option])
         menuItem(notification: .showHarnLogs, shortcut: "l", modifiers: [.command, .option])
         menuItem(notification: .togglePerformanceOverlay, shortcut: "p", modifiers: [.command, .option])
@@ -785,6 +785,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
                 )
             }
         }
+
+        NotificationManager.shared.reportLinkedFolders()
 
         // Register bundled fonts (e.g. JetBrains Mono Nerd Font)
         FontManager.shared.registerBundledFonts()

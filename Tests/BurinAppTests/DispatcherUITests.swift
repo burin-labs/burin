@@ -38,6 +38,7 @@ final class DispatcherUITests: XCTestCase {
 
         let sut = SessionDrawer(
             chatHistory: history,
+            shownChat: nil,
             onSelect: { _ in },
             onNew: {},
             onDelete: { _ in },

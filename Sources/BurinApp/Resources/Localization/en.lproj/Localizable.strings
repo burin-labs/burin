@@ -36,7 +36,6 @@
 "$/run" = "$/run";
 "%@" = "%1$@";
 "%@\n\n%@\n\n%@" = "%1$@\n\n%2$@\n\n%3$@";
-"%@\n\nThis was raw model output, not a confirmed tool execution." = "%1$@\n\nThis was raw model output, not a confirmed tool execution.";
 "%@\n%@" = "%1$@\n%2$@";
 "%@ %@" = "%1$@ %2$@";
 "%@ %@: %@" = "%1$@ %2$@: %3$@";
@@ -80,7 +79,6 @@
 "%@ publishes that it trains on API traffic." = "%1$@ publishes that it trains on API traffic.";
 "%@ saved" = "%1$@ saved";
 "%@ setup: %@" = "%1$@ setup: %2$@";
-"%@ streaming" = "%1$@ streaming";
 "%@ token context" = "%1$@ token context";
 "%@ tokens" = "%1$@ tokens";
 "%@ total" = "%1$@ total";
@@ -898,6 +896,8 @@
 "Could not save privacy choices. Check that your Burin settings file is writable." = "Could not save privacy choices. Check that your Burin settings file is writable.";
 "Could not save your note: no session is running." = "Could not save your note: no session is running.";
 "Could not save your note: this agent does not support audit notes." = "Could not save your note: this agent does not support audit notes.";
+"Burin can't save its data for this project" = "Burin can't save its data for this project";
+"%@ is a link. Replace it with a real folder." = "%1$@ is a link. Replace it with a real folder.";
 "Could not write theme file: %@" = "Could not write theme file: %1$@";
 "Couldn't load the marketplace" = "Couldn't load the marketplace";
 "Craft what you love." = "Craft what you love.";
@@ -1750,7 +1750,6 @@
 "Model call %lld" = "Model call %1$lld";
 "Model call %lld, %@%@%@" = "Model call %1$lld, %2$@%3$@%4$@";
 "Model calls avoided" = "Model calls avoided";
-"Model draft" = "Model draft";
 "Model history projected" = "Model history projected";
 "Model is pinned by the persona policy." = "Model is pinned by the persona policy.";
 "Model items per pass: %lld" = "Model items per pass: %1$lld";
@@ -2272,7 +2271,6 @@
 "Plan step count" = "Plan step count";
 "Plan without executing" = "Plan without executing";
 "Plan-only" = "Plan-only";
-"Planned action" = "Planned action";
 "Play a subtle system sound when an agent run completes, fails, or is cancelled." = "Play a subtle system sound when an agent run completes, fails, or is cancelled.";
 "Play sound" = "Play sound";
 "Port" = "Port";
@@ -2901,7 +2899,6 @@
 "Show or hide replace controls" = "Show or hide replace controls";
 "Show or hide replace options" = "Show or hide replace options";
 "Show or hide the assistant" = "Show or hide the assistant";
-"Show or hide the debug bar" = "Show or hide the debug bar";
 "Show or hide the diff" = "Show or hide the diff";
 "Show or hide the document symbol outline" = "Show or hide the document symbol outline";
 "Show or hide the performance overlay" = "Show or hide the performance overlay";
@@ -3886,7 +3883,7 @@
 "You stopped the recording." = "You stopped the recording.";
 "Check command, such as make test" = "Check command, such as make test";
 "The run passes when this command exits 0 in the agent's copy of the project." = "The run passes when this command exits 0 in the agent's copy of the project.";
-"Record a run above. Runs saved in this project's .harn-runs folder also appear here." = "Record a run above. Runs saved in this project's .harn-runs folder also appear here.";
+"Record a run above. Older runs in this project's .harn-runs folder are no longer listed." = "Record a run above. Older runs in this project's .harn-runs folder are no longer listed.";
 "This project isn't trusted, so the agent can read it but can't change its files." = "This project isn't trusted, so the agent can read it but can't change its files.";
 "Looking up how this project is checked…" = "Looking up how this project is checked…";
 "Your command. Leave it empty to record with no check." = "Your command. Leave it empty to record with no check.";

@@ -32,22 +32,14 @@ public enum ProjectForegroundActivity {
     }
 
     public static func beginRun(projectRoot: String) -> String? {
-        guard ProjectHousekeeping.link(on: activeRuns, in: projectRoot) == nil else { return nil }
-        let dir = activeRunsDirectory(projectRoot: projectRoot)
-        do {
-            try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-        } catch {
-            return nil
-        }
-
         let token = UUID().uuidString.lowercased()
-        let path = (dir as NSString).appendingPathComponent(token)
         let payload = """
         pid=\(ProcessInfo.processInfo.processIdentifier)
         started_at=\(Date().timeIntervalSince1970)
         """
-        let data = payload.data(using: .utf8)
-        guard FileManager.default.createFile(atPath: path, contents: data) else {
+        do {
+            try ProjectHousekeeping.write(Data(payload.utf8), to: "\(activeRuns)/\(token)", in: projectRoot)
+        } catch {
             return nil
         }
         return token

@@ -36,6 +36,7 @@ extension L10n {
         static let recentProjects = String(localized: "Recent Projects")
         static let noRecentProjects = String(localized: "No Recent Projects")
         static let clearRecentProjects = String(localized: "Clear Recent Projects")
+        static let showDebugBar = String(localized: "Show Debug Bar")
         static let burinHome = String(localized: "Burin Home")
         static let editRunConfigurations = String(localized: "Edit Run Configurations...")
         static let pull = String(localized: "Pull")

@@ -50,7 +50,6 @@ final class ProjectHousekeepingAppTests: XCTestCase {
             for strategy in [WorktreeSyncStrategy.copy, .auto] {
                 for replaces in [true, false] {
                     for (linked, path, target) in [("cache", "cache/sub", other), ("cache", "cache", other), ("cache/sub", "cache", other.appendingPathComponent("sub"))] {
-                        if platform == .linux, linked == "cache/sub" { continue }
                         try link(linked, to: target)
                         let manifest = WorktreeSyncManifest(paths: [
                             WorktreeSyncPath(path: path, strategy: strategy, deleteExtraneous: replaces)

@@ -270,7 +270,7 @@ extension HarnHostServer {
         }
         let path = persistJSON(
             bundleValue,
-            into: workflowDirectory(projectRoot: projectRoot, prNumber: prNumber),
+            into: workflowDirectory(prNumber: prNumber),
             filename: "bundle.json",
             projectRoot: projectRoot
         )
@@ -286,16 +286,15 @@ extension HarnHostServer {
         }
         let path = persistJSON(
             reportValue,
-            into: workflowDirectory(projectRoot: projectRoot, prNumber: prNumber),
+            into: workflowDirectory(prNumber: prNumber),
             filename: "report.json",
             projectRoot: projectRoot
         )
         return .string(path)
     }
 
-    private func workflowDirectory(projectRoot: String, prNumber: Int) -> String {
-        (projectRoot as NSString)
-            .appendingPathComponent(".burin/workflows/pr-monitor/pr-\(prNumber)")
+    private func workflowDirectory(prNumber: Int) -> String {
+        ".burin/workflows/pr-monitor/pr-\(prNumber)"
     }
 
     private func persistJSON(
@@ -305,19 +304,14 @@ extension HarnHostServer {
         projectRoot: String
     ) -> String {
         do {
-            try BurinGitignoreManager.ensureProjectBurinDirectory(projectRoot: projectRoot)
-            try FileManager.default.createDirectory(
-                atPath: directory,
-                withIntermediateDirectories: true
-            )
-            let path = (directory as NSString).appendingPathComponent(filename)
             let raw = ACPValueJSONBridge.jsonObject(of: value) ?? [:]
             let data = try JSONSerialization.data(
                 withJSONObject: raw,
                 options: [.prettyPrinted, .sortedKeys]
             )
-            try data.write(to: URL(fileURLWithPath: path), options: .atomic)
-            return path
+            let path = "\(directory)/\(filename)"
+            try ProjectHousekeeping.write(data, to: path, in: projectRoot)
+            return (projectRoot as NSString).appendingPathComponent(path)
         } catch {
             return ""
         }

@@ -126,6 +126,13 @@ final class ProjectFolder {
     }
     #endif
 
+    /// Best effort: a disk without permissions must not stop Burin.
+    func restrictToOwner() {
+        var found = stat()
+        guard fstat(descriptor, &found) == 0, found.st_mode & 0o777 != 0o700 else { return }
+        _ = fchmod(descriptor, 0o700)
+    }
+
     // MARK: - Removing and moving
 
     func remove(_ name: String) throws {
@@ -222,6 +229,15 @@ final class ProjectFolder {
         return ProjectFile.Outcome(leftOtherName: hasOtherName)
     }
 
+    func append(_ data: Data, name: String, path: String) throws {
+        let flags = O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC
+        let file = openat(descriptor, name, flags, 0o666)
+        guard file >= 0 else { throw Failure.system(path, code: errno) }
+        let handle = FileHandle(fileDescriptor: file, closeOnDealloc: true)
+        guard try entry(name)?.kind == .file else { throw Failure.notAFile(path) }
+        try handle.write(contentsOf: data)
+    }
+
     private static func temporaryName() -> String { ".burin-\(UUID().uuidString)" }
 
     /// Puts a complete new file in the old one's place, in one step.
@@ -316,6 +332,7 @@ final class ProjectFolder {
 
     private let path: String
     init(path: String) { self.path = path }
+    func restrictToOwner() {}
     var identity: Identity {
         get throws {
             guard let found = Identity(path: path) else { throw ProjectFile.Failure.system(path, code: ENOENT) }
@@ -359,6 +376,14 @@ final class ProjectFolder {
     ) throws -> ProjectFile.Outcome {
         try data.write(to: URL(fileURLWithPath: full(name)), options: .atomic)
         return ProjectFile.Outcome()
+    }
+
+    func append(_ data: Data, name: String, path: String) throws {
+        if try entry(name) == nil { try Data().write(to: URL(fileURLWithPath: full(name))) }
+        let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: full(name)))
+        defer { try? handle.close() }
+        try handle.seekToEnd()
+        try handle.write(contentsOf: data)
     }
 }
 #endif

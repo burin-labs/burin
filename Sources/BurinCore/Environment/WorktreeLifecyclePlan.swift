@@ -145,12 +145,7 @@ public enum WorktreeLifecyclePlanStore {
         projectRoot: String,
         fileManager: FileManager = .default
     ) throws {
-        let planPath = path(projectRoot: projectRoot)
-        let parent = (planPath as NSString).deletingLastPathComponent
-        if !fileManager.fileExists(atPath: parent) {
-            try fileManager.createDirectory(atPath: parent, withIntermediateDirectories: true)
-        }
-        try serialize(plan).write(toFile: planPath, atomically: true, encoding: .utf8)
+        try ProjectHousekeeping.write(Data(serialize(plan).utf8), to: ".burin/\(WorktreeLifecyclePlan.fileName)", in: projectRoot)
     }
 
     public static func defaultPlan(

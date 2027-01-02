@@ -368,7 +368,6 @@ extension ConversationManager {
         }
 
         activeVMBridge = nil
-        currentACPSessionId = nil
         currentHarnRegistrySessionId = nil
         agentLog.info("[AgentLoop] Harn pipeline '\(pipelineName)' completed")
         agentProgress = nil
@@ -449,7 +448,6 @@ extension ConversationManager {
         defer {
             if activeVMBridge === vmBridge {
                 activeVMBridge = nil
-                currentACPSessionId = nil
                 currentHarnRegistrySessionId = nil
             }
         }
@@ -537,7 +535,6 @@ extension ConversationManager {
                 Self.markAgentLoopStopped(harnSessionId)
                 return .cancelled
             }
-            currentACPSessionId = vmBridge.sessionId
             representedSessionID = vmBridge.sessionId
             publishNotebookRecap(receipt.canonicalRecap?.snapshot)
             pendingSideChatFork = nil
@@ -569,7 +566,7 @@ extension ConversationManager {
                     guard isCurrentAgentLoopAttempt(generation) else { return .cancelled }
                     restoreMessageHistory(restoredHistory)
                 }
-                surfaceFinalResponseIfNeeded(from: bridge.trace, delegate: delegate)
+                surfaceFinalResponseIfNeeded(delegate: delegate)
                 if case .notFinished(let message) = naturalEnd {
                     HarnSessionRegistry.shared.updateState(id: harnSessionId, state: .failed, failureReason: message)
                     return .failed(HarnTurnFailure(message: message))
@@ -726,22 +723,10 @@ extension ConversationManager {
         context.hostCallbacks = hostCallbacks
     }
 
-    /// If the pipeline trace contains a final visible response that was never
-    /// streamed to the conversation as a chat bubble, create one now.
-    private func surfaceFinalResponseIfNeeded(from trace: PipelineTrace, delegate: IDEAgentDelegate) {
-        let lastVisibleLLMText: String? = trace.steps.reversed().lazy.compactMap { step in
-            step.events.reversed().first(where: {
-                $0.kind == .llm && !$0.streamingText.isEmpty && ($0.metadata["user_visible"] as? Bool) == true
-            })?.streamingText
-        }.first
-        let trimmedLLMText = lastVisibleLLMText?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let publishedResultText = pipelineResultText?.trimmingCharacters(in: .whitespacesAndNewlines)
-        // `host.runtime.set_result` is the pipeline's semantic output. The raw
-        // LLM trace is only a recovery source and may still carry protocol
-        // control wrappers such as a terminal-only `<done>` block.
-        let visibleResponseText = publishedResultText?.isEmpty == false
-            ? publishedResultText
-            : trimmedLLMText
+    /// If the pipeline published a result (`host.runtime.set_result`) that was
+    /// never streamed to the conversation as a chat bubble, create one now.
+    private func surfaceFinalResponseIfNeeded(delegate: IDEAgentDelegate) {
+        let visibleResponseText = pipelineResultText?.trimmingCharacters(in: .whitespacesAndNewlines)
 
         if chatMode == .plan, recordPlannerPlanIfNeeded(from: visibleResponseText) {
             return
@@ -762,7 +747,6 @@ extension ConversationManager {
         }
         guard !hasAssistantText else { return }
 
-        // Extract visible text from the last user_visible LLM span's streaming output.
         guard let visibleText = visibleResponseText, !visibleText.isEmpty else {
             // A turn that reached its natural end without producing anything the
             // user can read is still an outcome, and until now it was the only

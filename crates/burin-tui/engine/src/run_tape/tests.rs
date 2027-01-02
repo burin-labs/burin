@@ -35,6 +35,23 @@ fn run_in_home(case: &str, home: &Path) -> String {
     stderr
 }
 
+/// Only the owner can open a closed recording or anything in it.
+#[cfg(unix)]
+fn assert_private_recording(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    assert!(dir.join(TAPE_FILE_NAME).is_file());
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(path) = pending.pop() {
+        let meta = std::fs::metadata(&path).unwrap();
+        let expected = if meta.is_dir() { 0o700 } else { 0o600 };
+        let mode = meta.permissions().mode() & 0o777;
+        assert_eq!(mode, expected, "{} has mode {mode:o}", path.display());
+        if meta.is_dir() {
+            pending.extend(std::fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+        }
+    }
+}
+
 fn artifact_bytes(dir: &Path) -> Vec<Vec<u8>> {
     [
         TAPE_FILE_NAME,
@@ -132,6 +149,24 @@ fn an_owned_seed_survives_retention_under_a_symlinked_home() {
     let home = links.path().join("home");
     std::os::unix::fs::symlink(real.path(), &home).unwrap();
     run_in_home("retention", &home);
+}
+
+/// A working copy has the trust its project has when the run starts.
+#[cfg(unix)]
+#[test]
+fn a_copy_is_trusted_only_while_its_project_is() {
+    run_in_isolated_home("project-trust");
+}
+
+#[test]
+fn a_replay_stopped_by_lost_trust_says_so() {
+    let refusal = super::trust_taken_away(&harn_vm::run_tape::BranchDivergence {
+        call: 2,
+        what: "tool call".into(),
+        detail: "the recording made no such call".into(),
+    });
+    assert_eq!(refusal["message"], super::TRUST_TAKEN_AWAY);
+    assert_eq!(refusal["diagnostic"], "the recording made no such call");
 }
 
 #[test]
@@ -248,11 +283,25 @@ fn recording_refusal_child() {
         &RunFlags::default(),
     )
     .unwrap();
-    if ["retained-branch", "local-burin-state", "retention"].contains(&case.as_str()) {
+    if [
+        "retained-branch",
+        "local-burin-state",
+        "retention",
+        "project-trust",
+    ]
+    .contains(&case.as_str())
+    {
         run_workspace_probe(first.workspace_root(), "baseline", None);
+    }
+    if case == "recording-only" {
+        // Harn keeps long texts in files of their own below the tape.
+        std::fs::create_dir_all(run_dir.join("run.tape.cas")).unwrap();
+        std::fs::write(run_dir.join("run.tape.cas/text"), "recorded").unwrap();
     }
     first.finish(None);
     drop(first);
+    #[cfg(unix)]
+    assert_private_recording(&run_dir);
 
     match case.as_str() {
         "recording-only" => return,
@@ -648,6 +697,84 @@ fn recording_refusal_child() {
             .unwrap();
             run_workspace_probe(branch.workspace_root(), "branch", super::armed_branch());
             branch.finish(None);
+            return;
+        }
+        "project-trust" => {
+            use burin_tui_util::workspace_trust::{
+                allows_project_programs, record_workspace_trust, workspace_trust_path,
+                TrustDecision,
+            };
+            const NOW: &str = "2027-01-01T00:00:00Z";
+            let root = project.to_str().unwrap();
+            // Started in a folder nobody trusts, so only the copy's origin counts.
+            let elsewhere = home.join("elsewhere");
+            std::fs::create_dir(&elsewhere).unwrap();
+            let replay = |from: &Path| {
+                let request = StudioRequest {
+                    branch_from: Some(from.to_path_buf()),
+                    live_after: Some(0),
+                    ..StudioRequest::default()
+                };
+                let flags = RunFlags::default();
+                let run = StudioRun::start(&request, &elsewhere, None, None, "agent", &flags);
+                let run = run.unwrap();
+                let trusted = allows_project_programs(run.workspace_root());
+                assert_eq!(run.is_trusted(), trusted);
+                (trusted, run.trust_taken_away)
+            };
+            assert_eq!(replay(&run_dir), (false, false), "never trusted");
+
+            record_workspace_trust(root, TrustDecision::Trust, NOW).unwrap();
+            let ledger = std::fs::read(workspace_trust_path()).unwrap();
+            let trusted_dir = home.join("runs/trusted");
+            let request = StudioRequest {
+                record: Some(trusted_dir.clone()),
+                ..StudioRequest::default()
+            };
+            let flags = RunFlags::default();
+            let mut run =
+                StudioRun::start(&request, &project, Some("task"), None, "agent", &flags).unwrap();
+            assert!(run.is_trusted());
+            assert!(allows_project_programs(run.workspace_root()));
+            run_workspace_probe(run.workspace_root(), "trusted", None);
+            run.finish(None);
+            drop(run);
+            assert_eq!(replay(&trusted_dir), (true, false), "trusted");
+
+            let load = |dir: &Path| super::StudioRunFile::load(dir).unwrap().workspace;
+            let first_seed = load(&run_dir).storage_path().to_path_buf();
+            let seed = load(&trusted_dir).storage_path().to_path_buf();
+            assert!(!allows_project_programs(&first_seed.join("workspace")));
+            assert!(!allows_project_programs(seed.parent().unwrap()));
+            assert_eq!(
+                std::fs::read(workspace_trust_path()).unwrap(),
+                ledger,
+                "a run must not record trust"
+            );
+
+            // A recording that brings its own copy can't vouch for it.
+            let brought = home.canonicalize().unwrap().join("brought");
+            let name = seed.file_name().unwrap().to_str().unwrap();
+            std::fs::create_dir(&brought).unwrap();
+            let origin = seed.with_file_name(format!("{name}.origin"));
+            for from in [&seed, &origin, &trusted_dir] {
+                let copied = Command::new("cp")
+                    .arg("-Rp")
+                    .arg(from)
+                    .arg(&brought)
+                    .status();
+                assert!(copied.unwrap().success());
+            }
+            let brought_dir = brought.join("trusted");
+            let run_file = brought_dir.join(RUN_FILE_NAME);
+            let mut recorded: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&run_file).unwrap()).unwrap();
+            recorded["workspace"]["storage_root"] = brought.join(name).to_str().unwrap().into();
+            std::fs::write(&run_file, recorded.to_string()).unwrap();
+            assert_eq!(replay(&brought_dir), (false, false), "not Burin's own copy");
+
+            record_workspace_trust(root, TrustDecision::Forget, NOW).unwrap();
+            assert_eq!(replay(&trusted_dir), (false, true), "trust taken away");
             return;
         }
         "newer-tape" | "older-tape" => {

@@ -36,7 +36,6 @@
 "$/run" = "$/run";
 "%@" = "%1$@";
 "%@\n\n%@\n\n%@" = "%1$@\n\n%2$@\n\n%3$@";
-"%@\n\nThis was raw model output, not a confirmed tool execution." = "%1$@\n\nEsta foi a saída bruta do modelo, não uma execução de ferramenta confirmada.";
 "%@\n%@" = "%1$@\n%2$@";
 "%@ %@" = "%1$@ %2$@";
 "%@ %@: %@" = "%1$@ %2$@: %3$@";
@@ -80,7 +79,6 @@
 "%@ publishes that it trains on API traffic." = "%1$@ publica que treina em tráfego de API.";
 "%@ saved" = "%1$@ salvos";
 "%@ setup: %@" = "Configuração de %1$@: %2$@";
-"%@ streaming" = "%1$@ transmitindo";
 "%@ token context" = "%1$@ contexto de tokens";
 "%@ tokens" = "%1$@ tokens";
 "%@ total" = "%1$@ no total";
@@ -898,6 +896,8 @@
 "Could not save privacy choices. Check that your Burin settings file is writable." = "Não foi possível salvar as opções de privacidade. Verifique se o arquivo de configurações do Burin é gravável.";
 "Could not save your note: no session is running." = "Não foi possível salvar sua nota: nenhuma sessão está em execução.";
 "Could not save your note: this agent does not support audit notes." = "Não foi possível salvar sua nota: este agente não suporta notas de auditoria.";
+"Burin can't save its data for this project" = "O Burin não consegue salvar os dados dele para este projeto";
+"%@ is a link. Replace it with a real folder." = "%1$@ é um link. Substitua-o por uma pasta real.";
 "Could not write theme file: %@" = "Não foi possível gravar o arquivo de tema: %1$@";
 "Couldn't load the marketplace" = "Não foi possível carregar o marketplace";
 "Craft what you love." = "Crie o que você ama.";
@@ -1750,7 +1750,6 @@
 "Model call %lld" = "Chamada do modelo %1$lld";
 "Model call %lld, %@%@%@" = "Chamada do modelo %1$lld, %2$@%3$@%4$@";
 "Model calls avoided" = "Chamadas ao modelo evitadas";
-"Model draft" = "Rascunho do modelo";
 "Model history projected" = "Histórico do modelo projetado";
 "Model is pinned by the persona policy." = "O modelo está fixado pela política de persona.";
 "Model items per pass: %lld" = "Itens do modelo por passagem: %1$lld";
@@ -2272,7 +2271,6 @@
 "Plan step count" = "Contagem de etapas do plano";
 "Plan without executing" = "Planejar sem executar";
 "Plan-only" = "Apenas plano";
-"Planned action" = "Ação planejada";
 "Play a subtle system sound when an agent run completes, fails, or is cancelled." = "Reproduza um som de sistema sutil quando uma execução do agente for concluída, falhar ou for cancelada.";
 "Play sound" = "Reproduzir som";
 "Port" = "Porta";
@@ -2901,7 +2899,6 @@
 "Show or hide replace controls" = "Mostrar ou ocultar controles de substituição";
 "Show or hide replace options" = "Mostrar ou ocultar opções de substituição";
 "Show or hide the assistant" = "Mostrar ou ocultar o assistente";
-"Show or hide the debug bar" = "Mostrar ou ocultar a barra de depuração";
 "Show or hide the diff" = "Mostrar ou ocultar o diff";
 "Show or hide the document symbol outline" = "Mostrar ou ocultar o contorno de símbolos do documento";
 "Show or hide the performance overlay" = "Mostrar ou ocultar a sobreposição de desempenho";
@@ -3886,7 +3883,7 @@
 "You stopped the recording." = "Você parou a gravação.";
 "Check command, such as make test" = "Comando de verificação, como make test";
 "The run passes when this command exits 0 in the agent's copy of the project." = "A execução passa quando este comando termina com 0 na cópia do projeto do agente.";
-"Record a run above. Runs saved in this project's .harn-runs folder also appear here." = "Grave uma execução acima. Execuções salvas na pasta .harn-runs deste projeto também aparecem aqui.";
+"Record a run above. Older runs in this project's .harn-runs folder are no longer listed." = "Grave uma execução acima. Execuções antigas na pasta .harn-runs deste projeto não são mais listadas.";
 "This project isn't trusted, so the agent can read it but can't change its files." = "Este projeto não é confiável, então o agente pode lê-lo, mas não alterar seus arquivos.";
 "Looking up how this project is checked…" = "Procurando como este projeto é verificado…";
 "Your command. Leave it empty to record with no check." = "Seu comando. Deixe vazio para gravar sem verificação.";

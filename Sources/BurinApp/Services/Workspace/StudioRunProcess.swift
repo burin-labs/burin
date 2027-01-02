@@ -54,8 +54,12 @@ struct StudioRunProcess {
                       output: output.withLock { $0.joined(separator: "\n") })
     }
 
-    /// A new directory in `parent`, named for the time.
-    static func directory(in parent: URL, prefix: String) -> URL {
+    /// A new directory among the project's recorded runs, named for the time.
+    /// Only the person can read it: the runtime sees to that for the directory
+    /// itself, and this for the folders above it.
+    static func directory(projectRoot: String, prefix: String) -> URL {
+        let parent = TestbenchTapeDiscovery.folder(projectRoot: projectRoot)
+        for folder in [parent.deletingLastPathComponent(), parent] { try? SecureDirectory.ensure(at: folder.path) }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyyMMdd-HHmmss"

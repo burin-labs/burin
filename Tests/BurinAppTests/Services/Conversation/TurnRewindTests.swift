@@ -49,7 +49,7 @@ final class TurnRewindTests: XCTestCase {
         manager.openProject(projectRoot.path)
         manager.projectRoot = projectRoot.path
         manager.rewindSettingsPath = projectRoot.appendingPathComponent("config.json").path
-        manager.savedConversationID = conversationId
+        manager.savedChatID = conversationId
         var turn = ChatEntry(kind: .userMessage, text: "edit lib")
         turn.historyAnchor = HarnHistoryAnchor(sessionId: "parent-session", sourceEventId: "source-1")
         turn.callerMessageId = "message-1"

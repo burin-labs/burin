@@ -236,7 +236,6 @@ final class ChromeColorRoleTests: XCTestCase {
     ) -> BurinThemeColor {
         switch mode {
         case .agent: accents.agent
-        case .research: accents.research
         case .plan: accents.plan
         case .architect: accents.architect
         case .ask: accents.ask

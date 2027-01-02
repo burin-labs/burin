@@ -79,7 +79,7 @@ final class AssistantAccessTests: XCTestCase {
 
     func testEveryExistingModeProjectsToAnAccessLimit() {
         let expected: [(ChatMode, AssistantAccess)] = [
-            (.agent, .automatic), (.ask, .readOnly), (.research, .readOnly),
+            (.agent, .automatic), (.ask, .readOnly),
             (.plan, .plan), (.architect, .plan)
         ]
         XCTAssertEqual(expected.count, ChatMode.allCases.count)

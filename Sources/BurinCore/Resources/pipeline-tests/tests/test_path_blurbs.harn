@@ -1504,7 +1504,7 @@ pipeline test_a_reused_ignore_answer_covers_only_its_own_names(harness: Harness)
       assert(first.ok && first.ignored["left-out.txt"], json_stringify(first))
       const both = ignored_paths(harness, root, ["left-out.txt", "also-out.txt"], false, first)
       assert(both.ok && both.ignored["left-out.txt"], "the earlier name stays ignored")
-      assert(both.ignored["also-out.txt"] ?? false, "a new name is asked about")
+      assert(both.ignored["also-out.txt"], "a new name is asked about")
       const failed = {ok: false, source: "git_failed", ignored: {}, unanswered: {}, names: {}}
       const after = ignored_paths(harness, root, ["also-out.txt"], false, failed)
       assert_eq(after.ok, false, "a failed answer is not repaired by a later one")

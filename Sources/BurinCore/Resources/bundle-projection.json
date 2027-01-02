@@ -583,21 +583,6 @@
     {
       "kind": "resource",
       "minBytes": 1,
-      "path": "pipelines/lib/context/builder-shards/cross-cutting-helpers.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/context/builder-shards/mod.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/context/builder-shards/pack-artifacts.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
       "path": "pipelines/lib/context/builder-shards/system-prompt.harn"
     },
     {
@@ -703,11 +688,6 @@
     {
       "kind": "resource",
       "minBytes": 1,
-      "path": "pipelines/lib/context/primitives/base-context.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
       "path": "pipelines/lib/context/primitives/mod.harn"
     },
     {
@@ -804,11 +784,6 @@
       "kind": "resource",
       "minBytes": 1,
       "path": "pipelines/lib/context/system-prompt-parts.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/context/task-context.harn"
     },
     {
       "kind": "resource",
@@ -2369,11 +2344,6 @@
       "kind": "resource",
       "minBytes": 1,
       "path": "pipelines/lib/runtime/required-check-runs.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/lib/runtime/research.harn"
     },
     {
       "kind": "resource",
@@ -4114,11 +4084,6 @@
       "kind": "resource",
       "minBytes": 1,
       "path": "pipelines/mode/plan-system.harn.prompt"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/mode/research.harn"
     },
     {
       "kind": "resource",

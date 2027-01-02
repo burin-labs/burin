@@ -36,7 +36,6 @@
 "$/run" = "$/run";
 "%@" = "%1$@";
 "%@\n\n%@\n\n%@" = "%1$@\n\n%2$@\n\n%3$@";
-"%@\n\nThis was raw model output, not a confirmed tool execution." = "%1$@\n\n이것은 원시 모델 출력이며, 확인된 도구 실행이 아닙니다.";
 "%@\n%@" = "%1$@\n%2$@";
 "%@ %@" = "%1$@ %2$@";
 "%@ %@: %@" = "%1$@ %2$@: %3$@";
@@ -80,7 +79,6 @@
 "%@ publishes that it trains on API traffic." = "%1$@은(는) API 트래픽으로 학습한다고 공개합니다.";
 "%@ saved" = "%1$@ 저장됨";
 "%@ setup: %@" = "%1$@ 설정: %2$@";
-"%@ streaming" = "%1$@ 스트리밍";
 "%@ token context" = "%1$@ 토큰 컨텍스트";
 "%@ tokens" = "%1$@ 토큰";
 "%@ total" = "%1$@ 총계";
@@ -898,6 +896,8 @@
 "Could not save privacy choices. Check that your Burin settings file is writable." = "개인정보 설정을 저장할 수 없습니다. Burin 설정 파일에 쓰기 권한이 있는지 확인하세요.";
 "Could not save your note: no session is running." = "메모를 저장할 수 없습니다: 실행 중인 세션이 없습니다.";
 "Could not save your note: this agent does not support audit notes." = "메모를 저장할 수 없습니다: 이 에이전트는 감사 메모를 지원하지 않습니다.";
+"Burin can't save its data for this project" = "Burin이 이 프로젝트의 데이터를 저장할 수 없습니다";
+"%@ is a link. Replace it with a real folder." = "%1$@은(는) 링크입니다. 실제 폴더로 바꾸세요.";
 "Could not write theme file: %@" = "테마 파일을 쓸 수 없습니다: %1$@";
 "Couldn't load the marketplace" = "마켓플레이스를 불러올 수 없습니다";
 "Craft what you love." = "좋아하는 것을 만들어 보세요.";
@@ -1750,7 +1750,6 @@
 "Model call %lld" = "모델 호출 %1$lld";
 "Model call %lld, %@%@%@" = "모델 호출 %1$lld, %2$@%3$@%4$@";
 "Model calls avoided" = "회피된 모델 호출 수";
-"Model draft" = "모델 초안";
 "Model history projected" = "모델 기록 예상치";
 "Model is pinned by the persona policy." = "모델은 persona 정책에 의해 고정되어 있습니다.";
 "Model items per pass: %lld" = "패스당 모델 항목 수: %1$lld";
@@ -2272,7 +2271,6 @@
 "Plan step count" = "계획 단계 수";
 "Plan without executing" = "실행하지 않고 계획";
 "Plan-only" = "계획 전용";
-"Planned action" = "예정된 작업";
 "Play a subtle system sound when an agent run completes, fails, or is cancelled." = "에이전트 실행이 완료되거나 실패하거나 취소되면 미묘한 시스템 사운드를 재생합니다.";
 "Play sound" = "사운드 재생";
 "Port" = "포트";
@@ -2901,7 +2899,6 @@
 "Show or hide replace controls" = "바꾸기 컨트롤 표시 또는 숨기기";
 "Show or hide replace options" = "바꾸기 옵션 표시 또는 숨기기";
 "Show or hide the assistant" = "어시스턴트 표시 또는 숨기기";
-"Show or hide the debug bar" = "디버그 바 표시 또는 숨기기";
 "Show or hide the diff" = "diff 표시 또는 숨기기";
 "Show or hide the document symbol outline" = "문서 심볼 개요 표시 또는 숨기기";
 "Show or hide the performance overlay" = "성능 오버레이 표시 또는 숨기기";
@@ -3886,7 +3883,7 @@
 "You stopped the recording." = "기록을 중지했습니다.";
 "Check command, such as make test" = "검사 명령(예: make test)";
 "The run passes when this command exits 0 in the agent's copy of the project." = "에이전트의 프로젝트 사본에서 이 명령이 0으로 끝나면 통과입니다.";
-"Record a run above. Runs saved in this project's .harn-runs folder also appear here." = "위에서 실행을 기록하세요. 이 프로젝트의 .harn-runs 폴더에 저장된 실행도 여기에 표시됩니다.";
+"Record a run above. Older runs in this project's .harn-runs folder are no longer listed." = "위에서 실행을 기록하세요. 이 프로젝트의 .harn-runs 폴더에 있는 이전 실행은 더 이상 표시되지 않습니다.";
 "This project isn't trusted, so the agent can read it but can't change its files." = "이 프로젝트는 신뢰되지 않아 에이전트가 읽을 수는 있지만 파일을 변경할 수 없습니다.";
 "Looking up how this project is checked…" = "이 프로젝트의 검사 방법을 찾는 중…";
 "Your command. Leave it empty to record with no check." = "직접 입력한 명령입니다. 비워 두면 검사 없이 기록합니다.";

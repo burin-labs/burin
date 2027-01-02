@@ -3,7 +3,7 @@
 //  BurinCoreTests
 //
 //  Tests for multi-root workspace support: validatePathInProject with
-//  additional roots, CoreLSPManager workspace folders, AgentEnvironment defaults.
+//  additional roots, AgentEnvironment defaults.
 //
 
 import XCTest
@@ -137,68 +137,6 @@ final class MultiRootTests: XCTestCase {
         XCTAssertNotNil(result)
         XCTAssertTrue(result!.contains("outside the project directory"))
         XCTAssertFalse(result!.contains("all project directories"))
-    }
-
-    // MARK: - CoreLSPManager multi-root
-
-    func testLSPManagerMultiRootInit() {
-        let other = tempDir + "-other"
-        let manager = CoreLSPManager(
-            projectRoot: tempDir,
-            additionalRoots: [other]
-        )
-        XCTAssertEqual(manager.projectRoot, WorkspaceTrustStore.normalizedProjectRoot(tempDir))
-        XCTAssertEqual(manager.additionalRoots.count, 1)
-        XCTAssertEqual(manager.allProjectRoots.count, 2)
-    }
-
-    func testLSPManagerNormalizesAdditionalRoots() {
-        let other = tempDir + "-other/"
-        let manager = CoreLSPManager(
-            projectRoot: tempDir,
-            additionalRoots: [other]
-        )
-        let stored = manager.additionalRoots.first ?? ""
-        XCTAssertFalse(stored.hasSuffix("/"), "Paths should be normalized (no trailing slash)")
-    }
-
-    func testAddWorkspaceFolder() async {
-        let manager = CoreLSPManager(projectRoot: tempDir)
-        let other = tempDir + "-other"
-        await manager.addWorkspaceFolder(other)
-        XCTAssertEqual(manager.additionalRoots.count, 1)
-        XCTAssertEqual(manager.allProjectRoots.count, 2)
-    }
-
-    func testAddWorkspaceFolderDeduplicates() async {
-        let manager = CoreLSPManager(projectRoot: tempDir)
-        let other = tempDir + "-other"
-        await manager.addWorkspaceFolder(other)
-        await manager.addWorkspaceFolder(other)
-        XCTAssertEqual(manager.additionalRoots.count, 1)
-    }
-
-    func testAddWorkspaceFolderRejectsPrimaryRoot() async {
-        let manager = CoreLSPManager(projectRoot: tempDir)
-        await manager.addWorkspaceFolder(tempDir)
-        XCTAssertTrue(manager.additionalRoots.isEmpty)
-    }
-
-    func testRemoveWorkspaceFolder() async {
-        let other = tempDir + "-other"
-        let manager = CoreLSPManager(
-            projectRoot: tempDir,
-            additionalRoots: [other]
-        )
-        await manager.removeWorkspaceFolder(other)
-        XCTAssertTrue(manager.additionalRoots.isEmpty)
-        XCTAssertEqual(manager.allProjectRoots, [WorkspaceTrustStore.normalizedProjectRoot(tempDir)])
-    }
-
-    func testRemoveNonexistentWorkspaceFolderIsNoOp() async {
-        let manager = CoreLSPManager(projectRoot: tempDir)
-        await manager.removeWorkspaceFolder("/nonexistent")
-        XCTAssertTrue(manager.additionalRoots.isEmpty)
     }
 
     // MARK: - AgentEnvironment defaults

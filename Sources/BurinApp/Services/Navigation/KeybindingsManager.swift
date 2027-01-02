@@ -150,7 +150,8 @@ class KeybindingsManager: ObservableObject {
         Keybinding(key: "]", modifiers: NSEvent.ModifierFlags([.command, .shift]).rawValue, action: .nextTab),
         Keybinding(key: "[", modifiers: NSEvent.ModifierFlags([.command, .shift]).rawValue, action: .previousTab),
         // System
-        Keybinding(key: "`", modifiers: NSEvent.ModifierFlags.command.rawValue, action: .toggleTerminal),
+        // Command-` is the system's key for the next window.
+        Keybinding(key: "`", modifiers: NSEvent.ModifierFlags.control.rawValue, action: .toggleTerminal),
         Keybinding(key: "r", modifiers: NSEvent.ModifierFlags([.command, .shift]).rawValue, action: .restartLSP),
         // Editor editing
         Keybinding(key: "/", modifiers: NSEvent.ModifierFlags.command.rawValue, action: .toggleLineComment),

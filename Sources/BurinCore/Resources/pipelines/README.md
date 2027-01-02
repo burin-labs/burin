@@ -33,7 +33,7 @@ rules.
 ## Top-level map
 
 - `mode/` — entry modes and the dispatcher (`dispatcher.harn`, `auto.harn`,
-  `bootstrap.harn`, `research.harn`, `evaluator.harn`) that pick how a turn runs.
+  `assistant.harn`, `evaluator.harn`) that pick how a turn runs.
 - `agent/` — the core agent loop (`loop.harn`) and sitrep.
 - `workspace/` — per-session workspace lifecycle: scan, setup, env, skills,
   teardown, context profile.

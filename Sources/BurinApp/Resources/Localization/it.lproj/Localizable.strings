@@ -36,7 +36,6 @@
 "$/run" = "$/run";
 "%@" = "%1$@";
 "%@\n\n%@\n\n%@" = "%1$@\n\n%2$@\n\n%3$@";
-"%@\n\nThis was raw model output, not a confirmed tool execution." = "%1$@\n\nQuesto era un output grezzo del modello, non un'esecuzione confermata di uno strumento.";
 "%@\n%@" = "%1$@\n%2$@";
 "%@ %@" = "%1$@ %2$@";
 "%@ %@: %@" = "%1$@ %2$@: %3$@";
@@ -80,7 +79,6 @@
 "%@ publishes that it trains on API traffic." = "%1$@ pubblica che si addestra sul traffico API.";
 "%@ saved" = "%1$@ salvato";
 "%@ setup: %@" = "Configurazione %1$@: %2$@";
-"%@ streaming" = "streaming %1$@";
 "%@ token context" = "Contesto di %1$@ token";
 "%@ tokens" = "%1$@ token";
 "%@ total" = "%1$@ totale";
@@ -898,6 +896,8 @@
 "Could not save privacy choices. Check that your Burin settings file is writable." = "Impossibile salvare le scelte sulla privacy. Verifica che il file delle impostazioni di Burin sia scrivibile.";
 "Could not save your note: no session is running." = "Impossibile salvare la tua nota: non è in esecuzione alcuna sessione.";
 "Could not save your note: this agent does not support audit notes." = "Impossibile salvare la tua nota: questo agente non supporta le note di audit.";
+"Burin can't save its data for this project" = "Burin non può salvare i propri dati per questo progetto";
+"%@ is a link. Replace it with a real folder." = "%1$@ è un collegamento. Sostituiscilo con una cartella reale.";
 "Could not write theme file: %@" = "Impossibile scrivere il file del tema: %1$@";
 "Couldn't load the marketplace" = "Impossibile caricare il marketplace";
 "Craft what you love." = "Crea ciò che ami.";
@@ -1750,7 +1750,6 @@
 "Model call %lld" = "Chiamata del modello %1$lld";
 "Model call %lld, %@%@%@" = "Chiamata del modello %1$lld, %2$@%3$@%4$@";
 "Model calls avoided" = "Chiamate al modello evitate";
-"Model draft" = "Bozza del modello";
 "Model history projected" = "Storico del modello proiettato";
 "Model is pinned by the persona policy." = "Il modello è bloccato dalla policy della persona.";
 "Model items per pass: %lld" = "Elementi del modello per passaggio: %1$lld";
@@ -2272,7 +2271,6 @@
 "Plan step count" = "Conteggio dei passaggi del piano";
 "Plan without executing" = "Pianifica senza eseguire";
 "Plan-only" = "Solo piano";
-"Planned action" = "Azione pianificata";
 "Play a subtle system sound when an agent run completes, fails, or is cancelled." = "Riproduci un suono di sistema discreto quando un'esecuzione dell'agente termina, fallisce o viene annullata.";
 "Play sound" = "Riproduci suono";
 "Port" = "Porta";
@@ -2901,7 +2899,6 @@
 "Show or hide replace controls" = "Mostra o nascondi i controlli di sostituzione";
 "Show or hide replace options" = "Mostra o nascondi le opzioni di sostituzione";
 "Show or hide the assistant" = "Mostra o nascondi l'assistente";
-"Show or hide the debug bar" = "Mostra o nascondi la barra di debug";
 "Show or hide the diff" = "Mostra o nascondi il diff";
 "Show or hide the document symbol outline" = "Mostra o nascondi il riquadro dei simboli del documento";
 "Show or hide the performance overlay" = "Mostra o nascondi la sovrapposizione prestazioni";
@@ -3886,7 +3883,7 @@
 "You stopped the recording." = "Hai interrotto la registrazione.";
 "Check command, such as make test" = "Comando di controllo, ad esempio make test";
 "The run passes when this command exits 0 in the agent's copy of the project." = "L'esecuzione è superata quando questo comando termina con 0 nella copia del progetto dell'agente.";
-"Record a run above. Runs saved in this project's .harn-runs folder also appear here." = "Registra un'esecuzione qui sopra. Anche le esecuzioni salvate nella cartella .harn-runs di questo progetto appaiono qui.";
+"Record a run above. Older runs in this project's .harn-runs folder are no longer listed." = "Registra un'esecuzione qui sopra. Le esecuzioni precedenti nella cartella .harn-runs di questo progetto non sono più elencate.";
 "This project isn't trusted, so the agent can read it but can't change its files." = "Questo progetto non è attendibile, quindi l'agente può leggerlo ma non modificarne i file.";
 "Looking up how this project is checked…" = "Ricerca di come viene controllato questo progetto…";
 "Your command. Leave it empty to record with no check." = "Il tuo comando. Lascialo vuoto per registrare senza controllo.";

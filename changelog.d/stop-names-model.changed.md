@@ -1,0 +1,2 @@
+- When a run stops because of the model, a limit or a failing check, the message now says to type `/model` to use another model. At a spend or token limit it also names `/limit`.
+- After you choose "Stop the turn" at a limit, the message names the limit that stopped the run. It used to say "spend limit" for step and time limits too.
