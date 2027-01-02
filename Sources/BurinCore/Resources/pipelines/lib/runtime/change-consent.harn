@@ -174,13 +174,7 @@ pub fn begin_change_consent_turn(harness: Harness, session_id: string, message: 
 fn ask_with_choices(question: string, choices: list<string>, yes: list<string>) -> any {
   return host_call(
     "interaction.ask",
-    {
-      question: question,
-      type: "approval",
-      options: choices,
-      yes_options: yes,
-      multiple: false,
-    },
+    {question: question, type: "approval", options: choices, yes_options: yes, multiple: false},
   )
 }
 

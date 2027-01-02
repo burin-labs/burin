@@ -120,6 +120,8 @@ async fn turn(prompt: &str, model: Vec<Value>, answer: Vec<KeyCode>) -> Turn {
     let mut app = App::new_with_project_root(&root);
     app.session_id = Some(opened.session_id);
     app.host_session_controls = responder.session_controls();
+    // The level a new session starts at, so an edit asks no permission of its own.
+    app.set_approval_rung(app.approval_rung);
 
     let (keys, mut input) = unbounded_channel();
     let press = |keys: &tokio::sync::mpsc::UnboundedSender<AppInput>, code| {
