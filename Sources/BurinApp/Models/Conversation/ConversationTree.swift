@@ -144,18 +144,6 @@ class ConversationTree: ObservableObject {
         invalidate()
     }
 
-    /// Rollback: make this node the last in the active path by removing its children from the active path
-    /// (children are preserved in the tree for potential future navigation)
-    func rollbackTo(nodeId: UUID) {
-        guard var node = nodes[nodeId] else { return }
-        // Clear children so this becomes the leaf of the active path
-        // We keep the child nodes in the dictionary but detach them
-        node.children = []
-        node.activeChildIndex = 0
-        nodes[nodeId] = node
-        invalidate()
-    }
-
     /// Branch count for a node: which sibling is active and how many total siblings exist
     func branchCount(for nodeId: UUID) -> (current: Int, total: Int) {
         guard let node = nodes[nodeId], let parentId = node.parentId,

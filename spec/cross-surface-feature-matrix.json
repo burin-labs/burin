@@ -589,7 +589,7 @@
       "description": "Surgical per-tool-call workspace rollback via harn HQ2 FS snapshots",
       "ide": {
         "status": "supported",
-        "seam": "Sources/BurinApp/Services/Conversation/ConversationManager+Restore.swift restoreToolCall over Sources/BurinCore/Harn/HarnVMBridge+Restore.swift, with tool-call row restore actions in AgentModeView+Subviews.swift"
+        "seam": "Sources/BurinApp/Services/Conversation/ConversationManager+Restore.swift undoFileChanges over Sources/BurinCore/Harn/HarnVMBridge+Restore.swift, shown on tool-call rows in AgentModeView+StreamingUI.swift"
       },
       "tui": {
         "status": "supported",

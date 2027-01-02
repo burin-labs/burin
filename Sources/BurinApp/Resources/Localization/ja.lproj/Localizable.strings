@@ -2593,7 +2593,6 @@
 "Restore" = "復元";
 "Restore Selected" = "選択項目を復元";
 "Restore checkpoint" = "チェックポイントを復元";
-"Restore tool call" = "ツール呼び出しを復元";
 "Restore?" = "復元しますか？";
 "Result" = "結果";
 "Result:" = "結果:";
@@ -2615,7 +2614,6 @@
 "Retask…" = "再タスク…";
 "Retention is set by the account/project data_retention mode, not by the Converse request Harn sends. AWS documents store: false on its Responses surface as insufficient for guaranteed zero retention." = "保持はConverseリクエストをHarnが送る方法ではなく、アカウント/プロジェクトの data_retention モードで決まります。AWSはResponsesの表面で store: false を、ゼロ保持を保証するには不十分だと文書化しています。";
 "Retry" = "再試行";
-"Retry from here" = "ここから再試行";
 "Retry gaps" = "ギャップを再試行";
 "Retry requested for known context gaps." = "既知のコンテキストの欠落について再試行が要求されました。";
 "Reuse last debug prompt on play" = "再生時に最後のデバッグプロンプトを再利用";
@@ -2651,10 +2649,7 @@
 "Revoked" = "取り消し済み";
 "Revoking" = "取り消し中";
 "Rewind" = "巻き戻し";
-"Rewind to Before This Turn..." = "このターンの前に巻き戻す...";
 "Rewind to before a message" = "メッセージの前に巻き戻す";
-"Rewind to before this turn" = "このターンの前に巻き戻す";
-"Rewind to before turn" = "ターンの前に巻き戻す";
 "Richness" = "豊かさ";
 "Right" = "右";
 "Right away" = "すぐに";
@@ -2662,7 +2657,6 @@
 "Risk / privacy notes" = "リスク / プライバシーに関する注意";
 "Risky capabilities" = "危険な機能";
 "Rollback target" = "ロールバック対象";
-"Rollback to here" = "ここまでロールバック";
 "Rollout policy" = "展開ポリシー";
 "Room: %@\nToken shortDigest: %@\n\nOnce you accept, your edits and cursor position will stream to everyone in this room. Only join sessions you trust." = "ルーム: %1$@\nToken shortDigest: %2$@\n\n受諾すると、このルーム内の全員にあなたの編集内容とカーソル位置がストリーミングされます。信頼できるセッションのみに参加してください。";
 "Routes one persistent chat input across saved sessions and hides the normal tab strip behind a session drawer." = "1つの永続的なチャット入力を保存済みセッション全体でルーティングし、通常のタブバーをセッションドロワーの背後に隠します。";
@@ -3755,10 +3749,12 @@
 "Conversation only" = "会話のみ";
 "Rewind with files" = "ファイルも巻き戻す";
 "Rewind to before this message" = "このメッセージの直前まで巻き戻す";
+"Undo this step's file changes" = "このステップのファイル変更を元に戻す";
+"Only files change; the chat stays as it is. Later changes to the same files are lost too." = "変わるのはファイルだけで、チャットはそのまま残ります。同じファイルへのその後の変更も失われます。";
+"This step can no longer be undone. Files were not changed." = "このステップはもう元に戻せません。ファイルは変更されていません。";
 "The current conversation stays available as its own branch." = "現在の会話は別のブランチとして引き続き利用できます。";
 "Ask first" = "先に確認する";
 "Wait for the rewind to finish before sending." = "巻き戻しが完了してから送信してください。";
-"Preview rewind to before this message" = "このメッセージの直前までの巻き戻しをプレビュー";
 "Could not fork the conversation before that message (%@). Nothing was changed." = "このメッセージの直前で会話を分岐できませんでした（%@）。何も変更されていません。";
 "The rewind of “%@” finished in its own branch after you switched away." = "「%@」の巻き戻しは、会話を切り替えた後に別のブランチで完了しました。";
 "%@ (rewound)" = "%@（巻き戻し）";

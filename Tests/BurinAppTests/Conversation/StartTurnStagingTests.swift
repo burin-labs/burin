@@ -102,10 +102,9 @@ final class StartTurnStagingTests: XCTestCase {
         XCTAssertTrue(conversation.entries.contains { $0.text.hasPrefix("Images weren't attached") })
     }
 
-    /// "Retry from here" on a sketch turn must re-send the sketch, not only
-    /// the bubble's summary, including after a rollback to an earlier sketch,
-    /// and must never attach one message's sketch to another.
-    func testRetryAndRollbackUseTheAdmittedRowsContent() {
+    /// Retry on a sketch turn must re-send the sketch, not only the bubble's
+    /// summary, and must never attach one message's sketch to another.
+    func testRetryUsesTheAdmittedRowsContent() {
         let suite = "StartTurnStagingTests-\(UUID().uuidString)"
         let defaults = TestUserDefaults.suite(suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -114,17 +113,33 @@ final class StartTurnStagingTests: XCTestCase {
         var entry = ChatEntry(kind: .userMessage, text: "Sketch from iPad")
         entry.userTurnContent = UserTurnContent(prompt: "[Loaded Skills]\nKeep evidence.\n\nSketch from iPad", attachments: sketch)
         let sketchNode = conversation.tree.append(entry: entry, parentId: nil)
-        let laterNode = conversation.tree.append(entry: ChatEntry(kind: .userMessage, text: "plain follow-up"), parentId: nil)
-        conversation.rebuildMessageHistory()
-        XCTAssertEqual(conversation.messageHistory.last?["content"] as? String, "plain follow-up")
-        XCTAssertNil(conversation.tree.nodes[laterNode]?.entry.userTurnContent)
-        conversation.tree.rollbackTo(nodeId: sketchNode)
-        XCTAssertNotEqual(conversation.tree.activePath().last?.id, laterNode)
         conversation.rebuildMessageHistory()
         XCTAssertEqual(conversation.tree.nodes[sketchNode]?.entry.userTurnContent, entry.userTurnContent)
         let replay = conversation.messageHistory.last?["content"] as? [[String: Any]]
         XCTAssertEqual(replay?.first?["uri"] as? String, "burin-sketch://s1")
         XCTAssertEqual(replay?.last?["text"] as? String, entry.userTurnContent?.prompt)
+        let laterNode = conversation.tree.append(entry: ChatEntry(kind: .userMessage, text: "plain follow-up"), parentId: nil)
+        conversation.rebuildMessageHistory()
+        XCTAssertEqual(conversation.messageHistory.last?["content"] as? String, "plain follow-up")
+        XCTAssertNil(conversation.tree.nodes[laterNode]?.entry.userTurnContent)
+    }
+
+    /// A retry sends the newest message, so an older answer must not offer it,
+    /// and a caveat or notice under the newest one must not take it away.
+    func testOnlyTheNewestAnswerOffersRetry() {
+        let suite = "StartTurnStagingTests-\(UUID().uuidString)"
+        let defaults = TestUserDefaults.suite(suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let conversation = ConversationManager(defaults: defaults)
+        conversation.entries = [
+            ChatEntry(kind: .userMessage, text: "one"), ChatEntry(kind: .assistantText, text: "first"),
+            ChatEntry(kind: .userMessage, text: "two"), ChatEntry(kind: .assistantText, text: "second"),
+            .uncheckedFinishNotice()
+        ]
+        conversation.appendTurnRewindNotice("Files were not changed.")
+        XCTAssertEqual(conversation.entries.filter { conversation.canRetry($0) }.map(\.text), ["second"])
+        conversation.isProcessing = true
+        XCTAssertTrue(conversation.entries.filter { conversation.canRetry($0) }.isEmpty)
     }
 
     func testAssemblyBindsInputBeforeSuspensionAndPreservesLaterComposerDraft() {

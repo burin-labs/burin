@@ -2,116 +2,53 @@
 //  ConversationManager+Restore.swift
 //  burin
 //
+//  Undo the file changes of one step. The chat stays as it is.
+//
 
 import Foundation
 import BurinCore
 
 extension ConversationManager {
-    func restoreToolCall(_ entry: ToolCallEntry, mode: RestoreMode) {
-        let toolCallId = entry.id.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !toolCallId.isEmpty else { return }
-        guard let bridge = activeVMBridge else {
-            appendToolCallRestoreNotice(toolCallId: toolCallId, mode: mode, result: .unavailable)
-            return
-        }
+    /// The undo for a step that changed files. Harn holds the earlier contents
+    /// only until the run that made the change ends, so there is none after that.
+    func undoFileChanges(of step: ToolCallEntry) -> (() -> Void)? {
+        guard undoBridge(for: step) != nil else { return nil }
+        return { [weak self] in self?.applyUndo(of: step) }
+    }
 
-        let keepFirstMessageCount: Int?
-        if mode.truncatesConversation {
-            guard let count = transcriptStore.messageCount(beforeToolCall: toolCallId) else {
-                appendToolCallRestoreNotice(toolCallId: toolCallId, mode: mode, result: .unavailable)
-                return
-            }
-            keepFirstMessageCount = count
-        } else {
-            keepFirstMessageCount = nil
-        }
+    private func undoBridge(for step: ToolCallEntry) -> HarnVMBridge? {
+        guard isProcessing, let activeVMBridgeSince, step.startedAt >= activeVMBridgeSince,
+              step.lifecycle == .completed,
+              [.edit, .delete, .move].contains(step.kind ?? ToolPresentationRegistry.kind(forName: step.name))
+        else { return nil }
+        return activeVMBridge
+    }
 
-        answer(from: { () -> ToolCallRestoreNoticeResult in
+    private func applyUndo(of step: ToolCallEntry) {
+        // The run can end while the question is on screen.
+        let bridge = undoBridge(for: step)
+        answer(from: { () -> (text: String, failed: Bool) in
             do {
-                let summary = try await bridge.restoreToolCall(
-                    toolCallId: toolCallId,
-                    mode: mode,
-                    keepFirstMessageCount: keepFirstMessageCount
-                )
-                return summary.map { .completed($0) } ?? .unavailable
+                guard let summary = try await bridge?.restoreToolCall(toolCallId: step.id) else {
+                    return (L10n.Rewind.undoStepTooLate, true)
+                }
+                return (Self.describeUndo(summary), !summary.skippedPathsWithReasons.isEmpty)
             } catch {
-                return .failed(error.localizedDescription)
+                return (L10n.Rewind.notRestored(error.localizedDescription), true)
             }
         }, show: { [weak self] result in
-            self?.appendToolCallRestoreNotice(toolCallId: toolCallId, mode: mode, result: result)
-        }, failure: { [self] result in
-            if case .completed = result { return nil }
-            return toolCallRestoreNotice(toolCallId: toolCallId, mode: mode, result: result)
-        })
+            self?.appendTurnRewindNotice(result.text)
+        }, failure: { $0.failed ? $0.text : nil })
     }
 
-    private func appendToolCallRestoreNotice(
-        toolCallId: String,
-        mode: RestoreMode,
-        result: ToolCallRestoreNoticeResult
-    ) {
-        let message = toolCallRestoreNotice(toolCallId: toolCallId, mode: mode, result: result)
-        var entry = ChatEntry(kind: .assistantText, text: message, stream: .activity)
-        entry.origin = .system
-        tree.append(entry: entry, parentId: nil)
-        appendConversationLogEntry(entry)
-    }
-
-    private func toolCallRestoreNotice(
-        toolCallId: String,
-        mode: RestoreMode,
-        result: ToolCallRestoreNoticeResult
-    ) -> String {
-        let subject = "\(mode.displayName) restore for tool call \(shortRestoreToolCallId(toolCallId))"
-        switch result {
-        case .completed(let summary):
-            let details = restoreSummaryDetails(summary)
-            return details.isEmpty ? "\(subject) completed." : "\(subject) completed: \(details.joined(separator: "; "))."
-        case .unavailable: return "\(subject) could not be sent."
-        case .failed(let reason): return "\(subject) failed: \(reason)."
-        }
-    }
-
-    private func restoreSummaryDetails(_ summary: HarnRestoreSummary) -> [String] {
-        var details: [String] = []
-        if let files = summary.files {
-            let restored = countLabel(
-                files.restoredPaths.count,
-                singular: "path restored",
-                plural: "paths restored"
+    private static func describeUndo(_ summary: HarnToolCallRestoreSummary) -> String {
+        let restored = summary.restoredPaths, skipped = summary.skippedPathsWithReasons
+        guard !restored.isEmpty || !skipped.isEmpty else { return L10n.Rewind.filesUnchanged }
+        return [
+            restored.isEmpty ? nil : L10n.Rewind.restoredFiles(restored.count, paths: restored.joined(separator: ", ")),
+            skipped.isEmpty ? nil : L10n.Rewind.failedFiles(
+                skipped.count, paths: skipped.map { "\($0.path) (\($0.reason))" }.joined(separator: ", ")
             )
-            if files.skippedPathsWithReasons.isEmpty {
-                details.append(restored)
-            } else {
-                let skipped = countLabel(
-                    files.skippedPathsWithReasons.count,
-                    singular: "path skipped",
-                    plural: "paths skipped"
-                )
-                details.append("\(restored), \(skipped)")
-            }
-        }
-        if let transcript = summary.transcript {
-            details.append(countLabel(
-                transcript.removedMessageCount,
-                singular: "transcript message removed",
-                plural: "transcript messages removed"
-            ))
-        }
-        return details
+        ].compactMap { $0 }.joined(separator: " ")
     }
-
-    private func countLabel(_ count: Int, singular: String, plural: String) -> String {
-        "\(count) \(count == 1 ? singular : plural)"
-    }
-
-    private func shortRestoreToolCallId(_ id: String) -> String {
-        String(id.prefix(12))
-    }
-}
-
-private enum ToolCallRestoreNoticeResult {
-    case completed(HarnRestoreSummary)
-    case unavailable
-    case failed(String)
 }

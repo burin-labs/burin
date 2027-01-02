@@ -90,95 +90,14 @@ public enum HarnCheckpointContract {
     }
 }
 
-public struct HarnSessionTruncateSummary: Sendable, Equatable {
-    public let keptMessageCount: Int
-    public let removedMessageCount: Int
-    public let newTipTurnId: String?
-
-    public init(
-        keptMessageCount: Int,
-        removedMessageCount: Int,
-        newTipTurnId: String?
-    ) {
-        self.keptMessageCount = keptMessageCount
-        self.removedMessageCount = removedMessageCount
-        self.newTipTurnId = newTipTurnId
-    }
-}
-
-public struct HarnRestoreSummary: Sendable, Equatable {
-    public let mode: RestoreMode
-    public let files: HarnToolCallRestoreSummary?
-    public let transcript: HarnSessionTruncateSummary?
-
-    public init(
-        mode: RestoreMode,
-        files: HarnToolCallRestoreSummary?,
-        transcript: HarnSessionTruncateSummary?
-    ) {
-        self.mode = mode
-        self.files = files
-        self.transcript = transcript
-    }
-}
-
 extension HarnVMBridge {
-    public func restoreToolCall(
-        toolCallId: String,
-        mode: RestoreMode,
-        paths: [String] = [],
-        keepFirstMessageCount: Int? = nil
-    ) async throws -> HarnRestoreSummary? {
-        let trimmedToolCallId = toolCallId.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard isRunning, let sessionId, !trimmedToolCallId.isEmpty else {
-            return nil
-        }
-        let keepFirst: Int?
-        if mode.truncatesConversation {
-            guard let keepFirstMessageCount else {
-                return nil
-            }
-            keepFirst = keepFirstMessageCount
-        } else {
-            keepFirst = nil
-        }
-
-        var files: HarnToolCallRestoreSummary?
-        if mode.restoresFiles {
-            let response = try await sendRequest(
-                method: HarnCheckpointContract.restoreToolCallMethod,
-                params: HarnCheckpointContract.restoreToolCallParams(
-                    sessionId: sessionId,
-                    toolCallId: trimmedToolCallId,
-                    paths: paths
-                )
-            )
-            files = try HarnCheckpointContract.restoreToolCallSummary(from: response)
-        }
-
-        var transcript: HarnSessionTruncateSummary?
-        if let keepFirst {
-            let response = try await sendRequest(
-                method: ACPAgentMethod.sessionTruncate.rawValue,
-                params: .object([
-                    "sessionId": .string(sessionId),
-                    "keepFirst": .int(keepFirst),
-                    "reason": .string("restore_tool_call")
-                ])
-            )
-            transcript = Self.sessionTruncateSummary(from: response)
-        }
-
-        return HarnRestoreSummary(mode: mode, files: files, transcript: transcript)
-    }
-
-    private static func sessionTruncateSummary(from value: ACPValue) -> HarnSessionTruncateSummary {
-        let fields = value.objectValue ?? [:]
-        return HarnSessionTruncateSummary(
-            keptMessageCount: fields["keptTurnCount"]?.intValue ?? 0,
-            removedMessageCount: fields["removedTurnCount"]?.intValue ?? 0,
-            newTipTurnId: fields["newTipTurnId"]?.stringValue
+    /// Nil when Harn is no longer running; nothing was sent then.
+    public func restoreToolCall(toolCallId: String) async throws -> HarnToolCallRestoreSummary? {
+        guard isRunning, let sessionId else { return nil }
+        let response = try await sendRequest(
+            method: HarnCheckpointContract.restoreToolCallMethod,
+            params: HarnCheckpointContract.restoreToolCallParams(sessionId: sessionId, toolCallId: toolCallId, paths: [])
         )
+        return try HarnCheckpointContract.restoreToolCallSummary(from: response)
     }
-
 }

@@ -2593,7 +2593,6 @@
 "Restore" = "Restore";
 "Restore Selected" = "Restore Selected";
 "Restore checkpoint" = "Restore checkpoint";
-"Restore tool call" = "Restore tool call";
 "Restore?" = "Restore?";
 "Result" = "Result";
 "Result:" = "Result:";
@@ -2615,7 +2614,6 @@
 "Retask…" = "Retask…";
 "Retention is set by the account/project data_retention mode, not by the Converse request Harn sends. AWS documents store: false on its Responses surface as insufficient for guaranteed zero retention." = "Retention is set by the account/project data_retention mode, not by the Converse request Harn sends. AWS documents store: false on its Responses surface as insufficient for guaranteed zero retention.";
 "Retry" = "Retry";
-"Retry from here" = "Retry from here";
 "Retry gaps" = "Retry gaps";
 "Retry requested for known context gaps." = "Retry requested for known context gaps.";
 "Reuse last debug prompt on play" = "Reuse last debug prompt on play";
@@ -2651,10 +2649,7 @@
 "Revoked" = "Revoked";
 "Revoking" = "Revoking";
 "Rewind" = "Rewind";
-"Rewind to Before This Turn..." = "Rewind to Before This Turn...";
 "Rewind to before a message" = "Rewind to before a message";
-"Rewind to before this turn" = "Rewind to before this turn";
-"Rewind to before turn" = "Rewind to before turn";
 "Richness" = "Richness";
 "Right" = "Right";
 "Right away" = "Right away";
@@ -2662,7 +2657,6 @@
 "Risk / privacy notes" = "Risk / privacy notes";
 "Risky capabilities" = "Risky capabilities";
 "Rollback target" = "Rollback target";
-"Rollback to here" = "Rollback to here";
 "Rollout policy" = "Rollout policy";
 "Room: %@\nToken shortDigest: %@\n\nOnce you accept, your edits and cursor position will stream to everyone in this room. Only join sessions you trust." = "Room: %1$@\nToken shortDigest: %2$@\n\nOnce you accept, your edits and cursor position will stream to everyone in this room. Only join sessions you trust.";
 "Routes one persistent chat input across saved sessions and hides the normal tab strip behind a session drawer." = "Routes one persistent chat input across saved sessions and hides the normal tab strip behind a session drawer.";
@@ -3755,10 +3749,12 @@
 "Conversation only" = "Conversation only";
 "Rewind with files" = "Rewind with files";
 "Rewind to before this message" = "Rewind to before this message";
+"Undo this step's file changes" = "Undo this step's file changes";
+"Only files change; the chat stays as it is. Later changes to the same files are lost too." = "Only files change; the chat stays as it is. Later changes to the same files are lost too.";
+"This step can no longer be undone. Files were not changed." = "This step can no longer be undone. Files were not changed.";
 "The current conversation stays available as its own branch." = "The current conversation stays available as its own branch.";
 "Ask first" = "Ask first";
 "Wait for the rewind to finish before sending." = "Wait for the rewind to finish before sending.";
-"Preview rewind to before this message" = "Preview rewind to before this message";
 "Could not fork the conversation before that message (%@). Nothing was changed." = "Could not fork the conversation before that message (%@). Nothing was changed.";
 "The rewind of “%@” finished in its own branch after you switched away." = "The rewind of “%@” finished in its own branch after you switched away.";
 "%@ (rewound)" = "%@ (rewound)";

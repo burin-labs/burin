@@ -2,7 +2,7 @@
 //  ConversationManager+Retry.swift
 //  burin
 //
-//  Conversation retry and rollback helpers.
+//  Conversation retry helpers.
 //
 
 import Foundation
@@ -40,11 +40,12 @@ extension ConversationManager {
         }
     }
 
-    /// Roll back the conversation to a specific entry, removing everything after it.
-    func rollbackTo(entryId: UUID) {
-        guard !isProcessing else { return }
-        tree.rollbackTo(nodeId: entryId)
-        rebuildMessageHistory()
+    /// Only on the newest answer: a retry always sends the newest message again.
+    func canRetry(_ entry: ChatEntry) -> Bool {
+        !isProcessing && entry.id == entries.last(where: {
+            $0.kind == .assistantText && $0.stream == .conversation && !$0.isInternalStep
+                && $0.advisoryKind == nil && !$0.isUncheckedFinishNotice
+        })?.id
     }
 
     /// Rebuild `messageHistory` from visible conversation entries.

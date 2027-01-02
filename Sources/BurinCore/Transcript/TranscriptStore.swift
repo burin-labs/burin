@@ -704,27 +704,6 @@ private extension TranscriptStore {
 extension TranscriptStore: ObservableObject {}
 #endif
 
-extension TranscriptStore {
-    /// Count transcript messages before a tool call's first row. Harn's
-    /// `session/truncate.keepFirst` keeps this many messages, so this is the
-    /// restore point for conversation-only and combined restore modes.
-    public func messageCount(beforeToolCall toolCallId: String) -> Int? {
-        mutex.withLock { state in
-            var count = 0
-            for entry in state.entries {
-                if case .toolCall(let toolCall) = entry,
-                   toolCall.id == toolCallId {
-                    return count
-                }
-                if entry.isHarnTranscriptMessage {
-                    count += 1
-                }
-            }
-            return nil
-        }
-    }
-}
-
 // MARK: - Channel + drain audit upserts
 
 /// The append-with-dedupe handlers for the channel and drain audit
@@ -791,14 +770,3 @@ private extension TranscriptStore {
     }
 }
 #endif
-
-private extension TranscriptEntry {
-    var isHarnTranscriptMessage: Bool {
-        switch self {
-        case .userMessage, .assistantText:
-            return true
-        default:
-            return false
-        }
-    }
-}

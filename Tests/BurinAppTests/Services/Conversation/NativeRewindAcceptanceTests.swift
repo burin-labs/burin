@@ -85,6 +85,52 @@ final class NativeRewindAcceptanceTests: XCTestCase {
         XCTAssertEqual(forkPlan.entries.first?.action, .delete)
     }
 
+    /// Undo on one step, while the agent waits for an answer: that step's file
+    /// goes back, the other step's file and the chat stay.
+    func testUndoingAStepTakesBackOnlyItsFiles() async throws {
+        try SubprocessIntegrationTestSupport.requireOptIn()
+        let project = try makeGitProject()
+        let manager = try await makeManager(project)
+        defer { manager.cancelCurrentOperation() }
+        let notes = project.appendingPathComponent("notes.txt"), extra = project.appendingPathComponent("extra.txt")
+        try script(manager, project: project, edits: [
+            ["path": "notes.txt", "content": "kept"], ["path": "extra.txt", "content": "undone"]
+        ], thenAsks: true)
+        XCTAssertTrue(manager.startTurn("Write notes.txt and extra.txt", images: [], contentBlocks: []))
+        try await waitUntil("the question") { manager.pendingPlannerQuestion != nil }
+        XCTAssertEqual(try String(contentsOf: extra, encoding: .utf8), "undone")
+        let step = try toolCall(writing: "extra.txt", in: manager)
+        let undo = try XCTUnwrap(manager.undoFileChanges(of: step), "a step that changed a file offers its undo: \(step)")
+
+        let chat = manager.entries.map(\.text)
+        undo()
+        try await waitUntil("the result in the chat") { manager.entries.count > chat.count }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: extra.path), "\(manager.entries.last?.text ?? "")")
+        XCTAssertEqual(try String(contentsOf: notes, encoding: .utf8), "kept")
+        XCTAssertEqual(manager.entries.dropLast().map(\.text), chat)
+        XCTAssertTrue(manager.entries.last?.text.contains("extra.txt") == true, "\(manager.entries.last?.text ?? "")")
+
+        // The run ends: the button goes away, and a yes that comes too late changes nothing.
+        let other = try toolCall(writing: "notes.txt", in: manager)
+        let late = try XCTUnwrap(manager.undoFileChanges(of: other))
+        let running = manager.agentTask
+        manager.cancelCurrentOperation()
+        await running?.value
+        try await waitUntil("the end of the run") { !manager.isProcessing && manager.activeVMBridge == nil }
+        XCTAssertNil(manager.undoFileChanges(of: other))
+        late()
+        try await waitUntil("the refusal") { manager.entries.contains { $0.text == L10n.Rewind.undoStepTooLate } }
+        XCTAssertEqual(try String(contentsOf: notes, encoding: .utf8), "kept")
+    }
+
+    private func toolCall(writing path: String, in manager: ConversationManager) throws -> ToolCallEntry {
+        let calls = manager.transcriptStore.entries.compactMap { entry -> ToolCallEntry? in
+            guard case .toolCall(let call) = entry, call.lifecycle.isTerminal else { return nil }
+            return call
+        }
+        return try XCTUnwrap(calls.last { String(describing: $0.rawInput).contains(path) }, "\(calls.map(\.name))")
+    }
+
     /// Wall time per phase; assertions between phases are excluded.
     private struct PhaseClock {
         private var start = ContinuousClock.now
@@ -100,7 +146,7 @@ final class NativeRewindAcceptanceTests: XCTestCase {
         }
     }
 
-    private func script(_ manager: ConversationManager, project: URL, edits: [[String: String]]) throws {
+    private func script(_ manager: ConversationManager, project: URL, edits: [[String: String]], thenAsks: Bool = false) throws {
         var rows: [[String: Any]] = [
             ["schemaVersion": 1, "strictScopes": false],
             ["id": "auxiliary", "scope": "default", "consume": "sticky", "match": "*", "text": "ok"],
@@ -110,6 +156,10 @@ final class NativeRewindAcceptanceTests: XCTestCase {
         for (index, edit) in edits.enumerated() {
             rows.append(["id": "edit-\(index)", "scope": "agent.main", "consume": "once", "match": "*", "text": "Writing \(edit["path"] ?? "").",
                          "tool_calls": [["name": "edit", "arguments": ["action": "create", "path": edit["path"] ?? "", "content": edit["content"] ?? "", "overwrite": true]]]])
+        }
+        if thenAsks {
+            rows.append(["id": "ask", "scope": "agent.main", "consume": "once", "match": "*", "text": "Waiting for your choice.",
+                         "tool_calls": [["name": "ask_user", "arguments": ["question": "Keep extra.txt?", "options": ["Keep", "Remove"]]]]])
         }
                 rows.append(["id": "done", "scope": "agent.main", "consume": "sticky", "match": "*", "text": "Completed.\n\n##DONE##"])
         let lines = try rows.map { try XCTUnwrap(String(data: JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys]), encoding: .utf8)) }

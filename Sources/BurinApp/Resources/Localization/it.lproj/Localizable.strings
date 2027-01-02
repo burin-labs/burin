@@ -2593,7 +2593,6 @@
 "Restore" = "Ripristina";
 "Restore Selected" = "Ripristina selezionati";
 "Restore checkpoint" = "Ripristina checkpoint";
-"Restore tool call" = "Ripristina chiamata strumento";
 "Restore?" = "Ripristinare?";
 "Result" = "Risultato";
 "Result:" = "Risultato:";
@@ -2615,7 +2614,6 @@
 "Retask…" = "Riassegna…";
 "Retention is set by the account/project data_retention mode, not by the Converse request Harn sends. AWS documents store: false on its Responses surface as insufficient for guaranteed zero retention." = "La conservazione è impostata dalla modalità data_retention dell’account/progetto, non dalla richiesta Converse inviata da Harn. AWS documenta store: false sulla superficie Responses come insufficiente per una conservazione zero garantita.";
 "Retry" = "Riprova";
-"Retry from here" = "Riprova da qui";
 "Retry gaps" = "Riprova i gap";
 "Retry requested for known context gaps." = "Richiesto un nuovo tentativo per le lacune note del contesto.";
 "Reuse last debug prompt on play" = "Riutilizza l'ultimo prompt di debug all'avvio";
@@ -2651,10 +2649,7 @@
 "Revoked" = "Revocato";
 "Revoking" = "Revoca in corso";
 "Rewind" = "Riavvolgi";
-"Rewind to Before This Turn..." = "Riporta indietro a prima di questo turno...";
 "Rewind to before a message" = "Riporta indietro a prima di un messaggio";
-"Rewind to before this turn" = "Riporta indietro a prima di questo turno";
-"Rewind to before turn" = "Riporta indietro a prima del turno";
 "Richness" = "Ricchezza";
 "Right" = "Destra";
 "Right away" = "Subito";
@@ -2662,7 +2657,6 @@
 "Risk / privacy notes" = "Note su rischio / privacy";
 "Risky capabilities" = "Capacità rischiose";
 "Rollback target" = "Destinazione del rollback";
-"Rollback to here" = "Ripristina fino a qui";
 "Rollout policy" = "Politica di rilascio";
 "Room: %@\nToken shortDigest: %@\n\nOnce you accept, your edits and cursor position will stream to everyone in this room. Only join sessions you trust." = "Stanza: %1$@\nToken shortDigest: %2$@\n\nUna volta accettato, le tue modifiche e la posizione del cursore verranno trasmesse in streaming a tutti in questa stanza. Unisciti solo alle sessioni di cui ti fidi.";
 "Routes one persistent chat input across saved sessions and hides the normal tab strip behind a session drawer." = "Instrada un unico input chat persistente attraverso le sessioni salvate e nasconde la normale barra delle schede dietro un pannello di sessione.";
@@ -3755,10 +3749,12 @@
 "Conversation only" = "Solo conversazione";
 "Rewind with files" = "Riavvolgi con i file";
 "Rewind to before this message" = "Riavvolgi a prima di questo messaggio";
+"Undo this step's file changes" = "Annulla le modifiche ai file di questo passaggio";
+"Only files change; the chat stays as it is. Later changes to the same files are lost too." = "Cambiano solo i file; la chat resta com’è. Si perdono anche le modifiche successive agli stessi file.";
+"This step can no longer be undone. Files were not changed." = "Questo passaggio non può più essere annullato. I file non sono stati modificati.";
 "The current conversation stays available as its own branch." = "La conversazione attuale resta disponibile in un ramo separato.";
 "Ask first" = "Chiedi prima";
 "Wait for the rewind to finish before sending." = "Attendi la fine del riavvolgimento prima di inviare.";
-"Preview rewind to before this message" = "Anteprima del riavvolgimento a prima di questo messaggio";
 "Could not fork the conversation before that message (%@). Nothing was changed." = "Impossibile creare un ramo della conversazione prima di quel messaggio (%@). Non è stato modificato nulla.";
 "The rewind of “%@” finished in its own branch after you switched away." = "Il riavvolgimento di «%@» è terminato in un ramo separato dopo il cambio di conversazione.";
 "%@ (rewound)" = "%@ (riavvolta)";

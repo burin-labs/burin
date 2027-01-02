@@ -362,7 +362,7 @@ struct LLMPanelView: View {
                         expansion: conversation.runtimeState.toolCallExpansion,
                         forceSingleCallDetail: forcesDetail,
                         onApplyCodemodPreview: codemodTranscriptApplyHandler,
-                        onRestoreToolCall: { conversation.restoreToolCall($0, mode: $1) },
+                        undoFileChanges: { conversation.undoFileChanges(of: $0) },
                         onCancelCommand: { conversation.cancelToolCall(toolCallId: $0, handleID: $1) }
                     )
                 },
@@ -583,8 +583,7 @@ struct LLMPanelView: View {
             entry: entry,
             branchInfo: conversation.branchCount(for: entry.id),
             projectRoot: conversation.projectRoot,
-            onRollback: { id in conversation.rollbackTo(entryId: id) },
-            onRetry: { conversation.retryLastResponse() },
+            onRetry: conversation.canRetry(entry) ? { conversation.retryLastResponse() } : nil,
             onSwitchBranch: { idx in conversation.switchBranch(nodeId: entry.id, childIndex: idx) },
             onStartSideChat: showsSideChatWorkspace && entry.historyAnchor != nil ? { startSideChat(from: entry.id) } : nil,
             onReplacePendingInject: canSteer ? { id, replacement in
