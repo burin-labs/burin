@@ -118,6 +118,7 @@ class TerminalTabManager: ObservableObject {
 
 struct SingleTerminalView: View {
     @ObservedObject var session: TerminalSession
+    let isInFront: Bool
     @Environment(\.colorScheme) private var colorScheme
 
     private var isDarkTerminal: Bool {
@@ -140,7 +141,7 @@ struct SingleTerminalView: View {
 
     var body: some View {
         PTYTerminalViewRepresentable(
-            session: session, terminal: session.terminal, isDarkTheme: isDarkTerminal, font: font
+            session: session, terminal: session.terminal, isInFront: isInFront, isDarkTheme: isDarkTerminal, font: font
         )
     }
 }
@@ -288,7 +289,9 @@ struct TerminalPaneView: View {
         let layout = tabManager.splitMode == .horizontal
             ? AnyLayout(VStackLayout(spacing: 1)) : AnyLayout(HStackLayout(spacing: 1))
         return layout {
-            ForEach(tabManager.shownSessions) { SingleTerminalView(session: $0) }
+            ForEach(tabManager.shownSessions) { session in
+                SingleTerminalView(session: session, isInFront: session.id == tabManager.activeSessionId)
+            }
         }
         .background(BurinColors.border)
     }
