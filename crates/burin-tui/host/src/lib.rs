@@ -349,6 +349,10 @@ struct HostSessionState {
     /// `runtime.pipeline_input.task_message_id`. Harn echoes it back with the
     /// prompt's canonical history id, which a rewind forks before.
     turn_message_id: Mutex<Option<String>>,
+    /// The mode the turn runs in, projected as `pipeline_input.chat_mode`. The
+    /// app publishes one with every turn. Only headless runs leave it empty:
+    /// they name a mode other than Agent in their own `selected_mode`.
+    turn_mode: Mutex<Option<&'static str>>,
     /// What this run has spent so far, as the driver last priced it. The
     /// worker pool charges it against the same ceiling its workers reserve
     /// from, so the coordinator and its workers share one spend limit.
@@ -381,6 +385,7 @@ impl Default for HostSessionState {
             approval_resolver: Mutex::new(ApprovalResolver::default()),
             turn_task: Mutex::new(String::new()),
             turn_message_id: Mutex::new(None),
+            turn_mode: Mutex::new(None),
             run_spend_usd: Mutex::new(None),
             typed_words: Mutex::new(Vec::new()),
             folders_changed: AtomicBool::new(false),
@@ -613,11 +618,18 @@ impl HostSessionControls {
     /// Publish the prompt that starts the next turn. See
     /// [`HostSessionState::turn_task`].
     pub fn set_turn_task(&self, task: impl Into<String>) {
-        self.set_turn_prompt(task, None);
+        self.set_turn_prompt(task, None, None);
     }
 
-    /// Publish the next turn's prompt with the caller identity Harn echoes.
-    pub fn set_turn_prompt(&self, task: impl Into<String>, message_id: Option<String>) {
+    /// Publish the next turn's prompt with the caller identity Harn echoes and
+    /// the mode the turn runs in.
+    pub fn set_turn_prompt(
+        &self,
+        task: impl Into<String>,
+        message_id: Option<String>,
+        mode: Option<&'static str>,
+    ) {
+        *self.state.turn_mode.lock().expect("turn mode") = mode;
         *self
             .state
             .turn_task
@@ -628,6 +640,10 @@ impl HostSessionControls {
             .turn_message_id
             .lock()
             .expect("turn message id mutex poisoned") = message_id;
+    }
+
+    pub fn turn_mode(&self) -> Option<&'static str> {
+        *self.state.turn_mode.lock().expect("turn mode")
     }
 
     pub fn turn_message_id(&self) -> Option<String> {
@@ -1002,6 +1018,19 @@ impl BurinHostResponder {
         declared && self.offers(capability)
     }
 
+    /// The mode a headless run names in its own input, read the way
+    /// `mode_from_input` in the pipelines reads it. Empty means Agent.
+    fn headless_mode(&self) -> &str {
+        let input = &self.config.pipeline_input_overlay;
+        let named = |key| input.get(key).filter(|value| !value.is_null());
+        if named("plan_only").is_some_and(|plan| *plan != false) {
+            return "plan";
+        }
+        named("selected_mode")
+            .or_else(|| named("chat_mode"))
+            .map_or("", |mode| mode.as_str().unwrap_or("unknown"))
+    }
+
     /// Dispatch a `host/call` by its `name` (`"capability.op"`) and `args`.
     /// Unknown calls fail with a typed method-not-found response. Harn-side
     /// wrappers can catch that explicit unsupported state; `null` is reserved
@@ -1053,6 +1082,20 @@ impl BurinHostResponder {
             "protected_profile" => self.dispatch_protected_profile(op, &args),
             "prmonitor" => pr_monitor::dispatch(op, &args, &self.project_root),
             "workers" => {
+                // A worker changes files on its own. Looking at workers and stopping
+                // them stays open: they run on when the chat leaves Agent mode.
+                let mode = self
+                    .controls
+                    .turn_mode()
+                    .unwrap_or_else(|| self.headless_mode());
+                if !matches!(op, "list" | "status" | "stop")
+                    && !matches!(mode.trim().to_ascii_lowercase().as_str(), "" | "agent")
+                {
+                    return HostResponse::Err {
+                        code: JSONRPC_INVALID_PARAMS,
+                        message: "workers can only be started and directed in Agent mode".into(),
+                    };
+                }
                 let context = workers::StartContext {
                     project_root: &self.project_root,
                     model: self.controls.selected_model().harn_selector(),

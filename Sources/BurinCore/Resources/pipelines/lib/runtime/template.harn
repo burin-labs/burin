@@ -1,5 +1,11 @@
+import { host_folder_is_trusted } from "../host/folder-trust"
 import { MetadataDirectoryContract, host_metadata_directory_contract } from "../host/metadata"
-import { host_file_exists, host_read_text, host_write_file } from "../host/workspace"
+import {
+  host_file_exists,
+  host_project_root,
+  host_read_text,
+  host_write_file,
+} from "../host/workspace"
 import { assertion_apis_for_line, catalog_test_symbol, line_comment_prefix } from "../lang/catalog"
 import {
   default_test_import_block,
@@ -114,6 +120,9 @@ pub fn template_file_path(file_name: string) -> string {
 
 /** Load and parse the template manifest from disk. */
 pub fn load_template_manifest(harness: Harness) -> TemplateManifest? {
+  if !host_folder_is_trusted(harness.env, host_project_root(harness)) {
+    return nil
+  }
   const raw = host_read_text(harness, template_manifest_path()) ?? ""
   guard raw else {
     return nil

@@ -141,6 +141,8 @@ final class ReminderRuleFileTests: XCTestCase {
 
         let store = ReminderRuleStore(watchFileChanges: false)
         store.load(projectRoot: root.path)
+        XCTAssertTrue(store.snapshot().rules.isEmpty, "rules wait until the folder is trusted")
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: root.path)
         let snapshot = store.snapshot()
         XCTAssertEqual(snapshot.rules.map(\.id), ["valid"])
         XCTAssertEqual(snapshot.diagnostics.count, 1)
@@ -159,6 +161,7 @@ final class ReminderRuleFileTests: XCTestCase {
             watchDebounceInterval: 60,
             watcherFactory: watcherFactory.makeWatcher
         )
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: root.path)
         store.load(projectRoot: root.path)
         XCTAssertTrue(store.snapshot().rules.isEmpty)
         let watcher = try XCTUnwrap(watcherFactory.watchers.first)
@@ -199,6 +202,7 @@ final class ReminderRuleFileTests: XCTestCase {
         """.write(to: remindersDir.appendingPathComponent("pre-edit-secret.toml"), atomically: true, encoding: .utf8)
 
         let engine = HooksEngine(reminderRuleStore: ReminderRuleStore(watchFileChanges: false))
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: root.path)
         engine.loadHooks(projectRoot: root.path, workspaceTrust: .trusted)
         let response = await engine.execute(HookExecutionRequest(
             event: .preToolUse,
@@ -231,6 +235,7 @@ final class ReminderRuleFileTests: XCTestCase {
         """.write(to: remindersDir.appendingPathComponent("bad.toml"), atomically: true, encoding: .utf8)
 
         let engine = HooksEngine(reminderRuleStore: ReminderRuleStore(watchFileChanges: false))
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: root.path)
         engine.loadHooks(projectRoot: root.path, workspaceTrust: .trusted)
         let response = await engine.execute(HookExecutionRequest(
             event: .sessionStart,

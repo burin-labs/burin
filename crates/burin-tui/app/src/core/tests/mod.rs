@@ -65,6 +65,7 @@ mod tool_result;
 mod tool_result_extent;
 mod transcript_follow;
 mod turn_failure;
+mod turn_mode;
 mod turn_reduction;
 mod workspace_trust_ask;
 

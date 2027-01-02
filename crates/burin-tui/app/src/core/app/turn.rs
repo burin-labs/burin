@@ -77,6 +77,21 @@ impl App {
             .map(|header| header.elapsed.as_millis() as u64)
     }
 
+    /// Show `mode` and run the next turns in it. Returns what to tell the
+    /// person, which names the running turn's mode when that one differs.
+    pub fn choose_mode(&mut self, mode: burin_tui_state::AgentMode) -> String {
+        self.runtime.set_mode(mode);
+        if self.is_turn_active() && self.turn_mode != mode {
+            burin_tui_util::localized_format!(
+                "Mode set to {mode}. The running turn stays in {running}.",
+                mode = mode.as_str(),
+                running = self.turn_mode.as_str()
+            )
+        } else {
+            burin_tui_util::localized_format!("Mode set to {mode}.", mode = mode.as_str())
+        }
+    }
+
     pub fn has_follow_up_suggestions(&self) -> bool {
         !self.follow_up_suggestions.is_empty()
     }
@@ -186,7 +201,7 @@ impl App {
             text,
             blocks,
             None,
-            self.mid_turn_delivery,
+            self.runtime.mode(),
             PromptQueueOrigin::New,
         )
     }
@@ -218,6 +233,7 @@ impl App {
             None,
             message_id,
             objective,
+            self.runtime.mode(),
             burin_tui_util::session_config::MidTurnDelivery::Steer.plan(),
         )
     }
@@ -229,13 +245,14 @@ impl App {
         text: &str,
         blocks: Vec<Value>,
         echoed_message_id: String,
+        mode: burin_tui_state::AgentMode,
     ) -> Result<()> {
         self.submit_prompt_blocks_inner(
             transport,
             text,
             blocks,
             Some(echoed_message_id),
-            self.mid_turn_delivery,
+            mode,
             PromptQueueOrigin::New,
         )
     }
@@ -250,20 +267,23 @@ impl App {
             &queued.text,
             queued.blocks,
             Some(queued.echoed_message_id),
-            self.mid_turn_delivery,
+            queued.mode,
             PromptQueueOrigin::Retry,
         )
     }
 
+    /// `mode` is the one shown when the person sent the message. A stricter
+    /// one chosen while it waited wins.
     fn submit_prompt_blocks_inner(
         &mut self,
         transport: &dyn AcpClientTransport,
         text: &str,
         blocks: Vec<Value>,
         echoed_message_id: Option<String>,
-        mid_turn_delivery: burin_tui_util::session_config::MidTurnDelivery,
+        mode: burin_tui_state::AgentMode,
         queue_origin: PromptQueueOrigin,
     ) -> Result<()> {
+        let mode = mode.or_stricter(self.runtime.mode());
         if self.pending_privacy_edit.is_some() {
             anyhow::bail!("Model requests are stopped while privacy settings are being applied.");
         }
@@ -294,7 +314,7 @@ impl App {
         // delivery already has, so there is one queue and one delivery path
         // rather than a second holding pen for startup.
         let Some(session_id) = self.session_id.clone() else {
-            self.enqueue_prompt(text, blocks, echoed_message_id, queue_origin);
+            self.enqueue_prompt(text, blocks, echoed_message_id, mode, queue_origin);
             self.set_notice("Queued. It will be sent as soon as the engine is ready.");
             self.scroll = FOLLOW_TRANSCRIPT_TAIL;
             return Ok(());
@@ -318,7 +338,7 @@ impl App {
             || clearing_goal
             || (!self.is_turn_active() && !self.session_inputs_ready())
         {
-            self.enqueue_prompt(text, blocks, echoed_message_id, queue_origin);
+            self.enqueue_prompt(text, blocks, echoed_message_id, mode, queue_origin);
             self.sync_session_inputs(transport)?;
             if self.session_reset_failed() {
                 self.set_ui_notice_sticky(Some(
@@ -352,7 +372,7 @@ impl App {
         if self.is_turn_active() || self.prompt_deliveries.has_live() {
             self.follow_up_suggestions.clear();
             let plan = if self.is_turn_active() {
-                mid_turn_delivery.plan()
+                self.mid_turn_delivery.plan()
             } else {
                 burin_tui_util::session_config::MidTurnDelivery::Queue.plan()
             };
@@ -362,6 +382,7 @@ impl App {
                 text,
                 blocks,
                 echoed_message_id,
+                mode,
                 plan,
             );
         }
@@ -373,7 +394,7 @@ impl App {
         self.timeline.begin_turn();
         let echo_id = self.ensure_prompt_echo(text, echoed_message_id.as_deref());
         let prompt_identity = self.prompt_identity(&echo_id);
-        self.begin_turn_state(text, Some(prompt_identity.clone()));
+        self.begin_turn_state(text, Some(prompt_identity.clone()), mode);
         self.warn_if_shown_chat_was_deleted();
         let mut params = burin_tui_protocol::session_prompt_content_params(&session_id, blocks);
         params["messageId"] = serde_json::json!(prompt_identity);
@@ -389,7 +410,13 @@ impl App {
     /// its prompt or Harn opened it for a delivery prompt. `task` is the
     /// message the turn starts with; `prompt_identity` is the rewind identity
     /// of a prompt this client submitted (`None` for a Harn-opened turn).
-    pub(super) fn begin_turn_state(&mut self, task: &str, prompt_identity: Option<String>) {
+    pub(super) fn begin_turn_state(
+        &mut self,
+        task: &str,
+        prompt_identity: Option<String>,
+        mode: burin_tui_state::AgentMode,
+    ) {
+        self.turn_mode = mode;
         // Harn-held rows open later turns; a failed row has been read.
         self.pending_steering
             .retain(|message| message.status == PendingSteeringStatus::Queued);
@@ -419,7 +446,7 @@ impl App {
         // blank task after the first turn makes Harn record no user turn, and
         // the model resumes the previous task instead (bc#9204).
         self.host_session_controls
-            .set_turn_prompt(task, prompt_identity);
+            .set_turn_prompt(task, prompt_identity, Some(mode.as_str()));
         // The pipeline writes a completion receipt only when its gate decides,
         // so a turn without one would otherwise report the previous turn's
         // verdict at settle time.
@@ -460,18 +487,14 @@ impl App {
         let Some(prompt) = self.queued_plan_execution.take() else {
             return Ok(());
         };
-        let Some(session_id) = self.session_id.clone() else {
+        if self.session_id.is_none() {
             self.queued_plan_execution = Some(prompt);
             anyhow::bail!("cannot execute approved plan before a session is active");
-        };
+        }
         if self.turn_in_flight() {
             self.queued_plan_execution = Some(prompt);
             return Ok(());
         }
-        transport.request(
-            burin_tui_protocol::method::SESSION_SET_MODE,
-            burin_tui_protocol::session_set_mode_params(&session_id, "code"),
-        )?;
         self.runtime.set_mode(burin_tui_state::AgentMode::Agent);
         self.close_overlay();
         if let Err(error) = self.submit_text(transport, &prompt) {
