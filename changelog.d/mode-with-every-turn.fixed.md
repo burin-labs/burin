@@ -1,0 +1,1 @@
+- Every message in the terminal app runs in the mode shown when it was sent, or in a stricter one chosen since. Steering in a stricter mode stops the running answer and starts a new one. Plan, Architect and Ask don't start workers.
