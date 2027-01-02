@@ -67,15 +67,17 @@ struct NativeCodeEditorView: NSViewRepresentable {
     var gutterData: GutterData
     /// Set for the pane that files open in.
     var selection: SelectedFile?
-    /// The document's highlighter, shared with its minimap so one parse tree
-    /// serves both.
-    var highlighter = MultiLanguageHighlighter()
+    /// The document's syntax colors, shared with its other panes and its minimap.
+    var syntax = DocumentSyntax()
     /// Line starts of the open text. The coordinator maintains it; the views
     /// around the editor read it.
     var lineIndex = EditorLineIndex()
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(text: $text, gutterData: gutterData, highlighter: highlighter, lineIndex: lineIndex)
+        let coordinator = Coordinator(text: $text, gutterData: gutterData, syntax: syntax, lineIndex: lineIndex)
+        // By the time the view is on screen a small file is parsed.
+        syntax.prepare(text, language: language, viewer: coordinator)
+        return coordinator
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
@@ -312,6 +314,7 @@ struct NativeCodeEditorView: NSViewRepresentable {
     /// gone by the time the text view leaves the window.
     static func dismantleNSView(_: NSScrollView, coordinator: Coordinator) {
         coordinator.closeFloatingViews()
+        coordinator.stopColoring()
         if let textView = coordinator.textView { coordinator.document?.lastSelection = textView.selectedRange() }
     }
 
@@ -739,7 +742,10 @@ final class NativeEditorDocumentView: NSView {
     let minimumTextWidth: CGFloat = 240
     private var lastResolvedTextWidth: CGFloat = 0
     private var lastMeasuredContentHeight: CGFloat = 0
-    private var isFillingLayout = false
+    /// Until this is false again the document's height is partly a guess.
+    private(set) var isFillingLayout = false
+    /// When something other than a layout slice last kept the main thread busy.
+    private var lastOtherWork: TimeInterval = 0
     private var isPlacingText = false
     /// The line at the top of the view, kept there while layout is unfinished.
     /// Nil at the very top of the document.
@@ -847,22 +853,43 @@ final class NativeEditorDocumentView: NSView {
         scheduleLayoutSlice()
     }
 
+    /// Slices follow each other at once only while nothing else wants the main
+    /// thread. Otherwise they stay short and leave time between them, for a
+    /// frame that is due, wherever in the app it is.
     private func scheduleLayoutSlice() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.004) { [weak self] in
-            self?.layOutSlice()
+        let sliceEnd = ProcessInfo.processInfo.systemUptime
+        // Anything else that was waiting, such as drawing, runs before this.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            if now - sliceEnd > 0.001 { self.lastOtherWork = now }
+            // No timer otherwise: macOS can hold one back for a tenth of a second
+            // or more in an app that is not in front.
+            guard self.isMainThreadShared else { return self.layOutSlice() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.004) { [weak self] in self?.layOutSlice() }
         }
     }
 
+    private var isMainThreadShared: Bool {
+        hasRecentInput || ProcessInfo.processInfo.systemUptime - lastOtherWork < 0.3
+    }
+
+    /// Whether someone typed, scrolled or moved the mouse here a moment ago.
+    private var hasRecentInput: Bool {
+        guard let event = NSApp.currentEvent else { return false }
+        return ProcessInfo.processInfo.systemUptime - event.timestamp < 0.3
+    }
+
     private func layOutSlice() {
+        let signpostState = EditorPerfSignposts.begin("LayOutSlice")
+        defer { EditorPerfSignposts.end("LayOutSlice", signpostState) }
         guard hasTextWithoutLayout else {
-            // Something else finished the layout; the reader may have moved on.
             isFillingLayout = false
-            heldLine = nil
-            return applyContentHeight(measuredTextContentHeight())
+            return useFinishedLayout()
         }
         var isAdvancing = false
         placeText {
-            isAdvancing = layOutText(within: 0.003)
+            isAdvancing = layOutText(within: isMainThreadShared ? 0.003 : 0.006)
             putHeldLineAtTop()
         }
         if isAdvancing, hasTextWithoutLayout {
@@ -871,6 +898,22 @@ final class NativeEditorDocumentView: NSView {
             isFillingLayout = false
             applyContentHeight(measuredTextContentHeight())
             heldLine = nil
+        }
+    }
+
+    /// TextKit, or a scroll, can lay out the last of the text before a slice
+    /// does. The reader may have moved on, so the held line is not put back, but
+    /// the end of the file stays on screen when its height turns out larger.
+    private func useFinishedLayout() {
+        heldLine = nil
+        guard let clipView = scrollView?.contentView else { return }
+        let isAtEnd = clipView.bounds.minY > 0 && clipView.bounds.maxY >= frame.height - 1
+        placeText {
+            applyContentHeight(measuredTextContentHeight())
+            if isAtEnd {
+                clipView.scroll(to: NSPoint(x: clipView.bounds.origin.x, y: max(0, frame.height - clipView.bounds.height)))
+                synchronizeScrollViewChrome()
+            }
         }
     }
 
@@ -1009,6 +1052,7 @@ final class NativeEditorDocumentView: NSView {
     /// text has no layout yet. The document already has its full height, but
     /// TextKit still guesses that the text ends well above that.
     func showTextAtScrollPosition() {
+        if isFillingLayout, !hasTextWithoutLayout, !isPlacingText { return useFinishedLayout() }
         guard !isPlacingText, !textView.isRestoringResponderState, hasTextWithoutLayout,
               let scrollView, let coordinator = textView.editorCoordinator
         else { return }

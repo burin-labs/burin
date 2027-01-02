@@ -294,7 +294,9 @@ public enum EnvironmentPipeline {
             arguments: arguments,
             currentDirectory: projectRoot,
             environment: environment,
-            timeout: nil,
+            // Harn stops itself after `--timeout`. One that does not answer at all
+            // would stay for as long as Burin runs, so it is ended a little later.
+            timeout: config.timeoutSeconds + 5,
             standardInput: .inherit,
             outputMode: .discardStderr
         ), result.exitCode == 0, !result.stdoutData.isEmpty else {

@@ -276,6 +276,7 @@ final class RunConfigurationManagerTests: XCTestCase {
             mayEnd.wait()
             return [RunConfiguration(name: "found", command: "false", isAutoDetected: true)]
         })
+        XCTAssertEqual(reopened.selectedConfig?.name, "two", "at once")
         let opening = Task { await reopened.findConfigurations() }
         await fulfillment(of: [isSearching], timeout: 30)
         XCTAssertEqual(reopened.selectedConfig?.name, "two", "while it searches")

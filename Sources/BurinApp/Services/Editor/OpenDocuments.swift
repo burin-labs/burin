@@ -32,7 +32,12 @@ final class OpenDocuments {
     /// False once the window has closed. App-wide handlers may keep this object
     /// longer, but only its unsaved edits still count as open.
     var isInWindow = true {
-        didSet { if isInWindow != oldValue { Self.record(self) } }
+        didSet {
+            guard isInWindow != oldValue else { return }
+            Self.record(self)
+            guard !isInWindow else { return }
+            for document in all.values where !Self.isInSomeWindow(document) { document.syntax.freeTree() }
+        }
     }
 
     /// One per path a view has asked about.
@@ -149,6 +154,10 @@ final class OpenDocuments {
 
     private static func isOpen(_ document: DocumentModel) -> Bool {
         everywhere.values.contains { $0 === document }
+    }
+
+    private static func isInSomeWindow(_ document: DocumentModel) -> Bool {
+        windows.values.contains { $0.owner != nil && $0.documents.values.contains { $0 === document } }
     }
 
     private static func resolve(_ path: String) -> String {

@@ -364,7 +364,7 @@ final class ChatHistoryReloadTests: XCTestCase {
         await service.removeDeletedConversation(id: gone)
         XCTAssertEqual(service.conversations.map(\.history.harnSessionId), ["keep"])
         store.release()
-        await late.value
+        _ = await late.value
         XCTAssertEqual(service.conversations.map(\.history.harnSessionId), ["keep"], "a late read must not restore it")
         XCTAssertEqual(service.activeCanonicalSessionID(), "keep")
 
@@ -718,7 +718,7 @@ private final class HeldStore: @unchecked Sendable {
             if holds { _ = gate.wait(timeout: .now() + 10) }
             if answer.fails { throw CocoaError(.fileReadCorruptFile) }
             return answer.sessions
-        }, retentionSweeper: { _ in throw CocoaError(.featureUnsupported) })
+        }, retentionSweeper: { _, _ in throw CocoaError(.featureUnsupported) })
         return service
     }
 }

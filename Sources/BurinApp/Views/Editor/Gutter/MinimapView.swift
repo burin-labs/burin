@@ -17,7 +17,7 @@ struct MinimapView: View {
     let selections: [EditorSelection]
     let themeColors: ThemeColors
     let language: String
-    let highlighter: MultiLanguageHighlighter
+    let syntax: DocumentSyntax
     let visibleLineRange: ClosedRange<Int>
     let totalLines: Int
     let onScrollToLine: (Int) -> Void
@@ -55,7 +55,7 @@ struct MinimapView: View {
                     lineStarts: lineStarts,
                     selections: selections,
                     language: language,
-                    highlighter: highlighter,
+                    syntax: syntax,
                     themeColors: themeColors,
                     scaledLineHeight: scaledLineHeight,
                     scaledCharWidth: scaledCharWidth,
@@ -88,14 +88,14 @@ private struct MinimapCanvasView: NSViewRepresentable {
     let lineStarts: [Int]
     let selections: [EditorSelection]
     let language: String
-    let highlighter: MultiLanguageHighlighter
+    let syntax: DocumentSyntax
     let themeColors: ThemeColors
     let scaledLineHeight: CGFloat
     let scaledCharWidth: CGFloat
     let viewportHeight: CGFloat
 
     func makeNSView(context: Context) -> MinimapNSView {
-        let view = MinimapNSView(highlighter: highlighter)
+        let view = MinimapNSView(syntax: syntax)
         view.setContentHuggingPriority(.defaultLow, for: .horizontal)
         view.setContentHuggingPriority(.defaultLow, for: .vertical)
         return view
@@ -233,8 +233,8 @@ private final class MinimapTextView: NSView {
 /// The minimap's code picture. The text is rendered in the background once per
 /// edit, theme or size change and kept in its own layer; caret moves repaint only the
 /// selection bands under it, and scrolling repaints nothing. Colors come from
-/// the editor's own highlighter, so the minimap agrees with the editor and
-/// reuses its parse tree and resolved spans.
+/// the document's own syntax tree, so the minimap agrees with the editor and
+/// reuses its work.
 final class MinimapNSView: NSView {
     struct Source: Equatable {
         var content = ""
@@ -264,13 +264,13 @@ final class MinimapNSView: NSView {
     private var requested: Request?
     private var isRendering = false
     private let textView = MinimapTextView()
-    private let highlighter: MultiLanguageHighlighter
+    private let syntax: DocumentSyntax
 
     /// The picture on screen; nil until the first render finishes.
     var textImage: CGImage? { textView.image }
 
-    init(highlighter: MultiLanguageHighlighter) {
-        self.highlighter = highlighter
+    init(syntax: DocumentSyntax) {
+        self.syntax = syntax
         super.init(frame: .zero)
         textView.autoresizingMask = [.width, .height]
         addSubview(textView)
@@ -342,22 +342,31 @@ final class MinimapNSView: NSView {
     private func startRender() {
         guard let request = requested else { return }
         isRendering = true
-        // Parsing belongs to the main thread, but not inside a view update.
-        Task { [weak self] in
-            guard let image = self?.textPicture(for: request) else { return }
+        Task { [weak self, syntax] in
+            let source = request.source
+            let lines = MinimapTextImage.lines(of: source.content as NSString, limit: source.maxVisibleLine)
+            let end = lines.last.map(NSMaxRange) ?? 0
+            let spans = await syntax.spans(for: source.content, language: source.language, in: NSRange(location: 0, length: end))
+            guard let spans else {
+                // The text has changed since. The old picture stays meanwhile.
+                try? await Task.sleep(for: .milliseconds(200))
+                self?.isRendering = false
+                self?.requested = nil
+                self?.renderIfNeeded()
+                return
+            }
+            guard let image = self?.textPicture(for: request, lines: lines, spans: spans) else { return }
             let rendered = await Task.detached(priority: .userInitiated) { image.render() }.value
             self?.finishRender(rendered, for: request)
         }
     }
 
-    private func textPicture(for request: Request) -> MinimapTextImage {
+    private func textPicture(for request: Request, lines: [NSRange], spans: [SyntaxSpan]) -> MinimapTextImage {
         let source = request.source
-        let lines = MinimapTextImage.lines(of: source.content as NSString, limit: source.maxVisibleLine)
-        let end = lines.last.map(NSMaxRange) ?? 0
         return MinimapTextImage(
             content: source.content,
             lines: lines,
-            spans: highlighter.spans(for: source.content, language: source.language, in: NSRange(location: 0, length: end)),
+            spans: spans,
             fills: request.fills,
             scaledLineHeight: source.scaledLineHeight,
             scaledCharWidth: source.scaledCharWidth,
@@ -378,7 +387,7 @@ final class MinimapNSView: NSView {
     private func minimapColor(for token: TokenType, colors: ThemeColors) -> NSColor {
         switch token {
         case .keyword, .type, .function, .constant, .string, .number, .comment:
-            return highlighter.colorForTokenType(token, colors: colors).withAlphaComponent(0.85)
+            return token.color(in: colors).withAlphaComponent(0.85)
         case .variable, .operator, .punctuation, .text:
             return swuiColorToNSColor(colors.editorForeground).withAlphaComponent(0.5 * 0.85)
         }

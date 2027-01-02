@@ -3976,6 +3976,8 @@
 "%@ is read-only" = "%1$@は読み取り専用です";
 "Overwrite it anyway? It stays read-only afterwards." = "それでも上書きしますか？保存後も読み取り専用のままです。";
 "Overwrite" = "上書き";
+"Loading chats…" = "チャットを読み込み中…";
+"Your saved chats could not be loaded. They are still on this Mac, and you can start a new one." = "保存済みのチャットを読み込めませんでした。チャットはこのMacに残っており、新しいチャットを始められます。";
 "This chat’s messages could not be loaded. They are still saved on this Mac." = "このチャットのメッセージを読み込めませんでした。メッセージはこのMacに保存されています。";
 "“%@” could not be deleted. It is still saved on this Mac." = "「%@」を削除できませんでした。このMacに保存されたままです。";
 "“%@” could not be renamed." = "「%@」の名前を変更できませんでした。";

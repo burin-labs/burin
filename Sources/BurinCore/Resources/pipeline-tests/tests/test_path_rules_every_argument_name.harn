@@ -129,7 +129,7 @@ fn in_project_at(harness: Harness, rules: list, opened_at: any, body: any) {
               is_err(result) ? {thrown: to_string(unwrap_err(result))} : unwrap(result),
             )
           }
-          body(call, root, split(root, "/tests/")[1] + "/")
+          body(call, root, split(root + "/", opened_at(root) + "/")[1])
         },
       )
     },
