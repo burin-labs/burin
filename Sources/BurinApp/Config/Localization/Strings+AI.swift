@@ -163,6 +163,13 @@ extension L10n {
         }
         static func pending(_ count: Int) -> String { String(localized: "\(count) pending") }
         static func accepted(_ count: Int) -> String { String(localized: "\(count) accepted") }
+        static func changedSince(_ path: String) -> String {
+            String(localized: "\(path) has changed since. It was left alone.")
+        }
+        static func notText(_ path: String) -> String { String(localized: "\(path) is not text. It was left alone.") }
+        static func otherFilesChanged(_ paths: [String]) -> String {
+            String(localized: "Other files changed too: \(paths.joined(separator: ", "))")
+        }
         static func rejected(_ count: Int) -> String { String(localized: "\(count) rejected") }
     }
 

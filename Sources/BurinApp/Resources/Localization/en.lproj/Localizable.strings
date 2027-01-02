@@ -4002,3 +4002,6 @@
 "Stop Reply" = "Stop Reply";
 "%@ is open with unsaved changes" = "%1$@ is open with unsaved changes";
 "Choose another name or folder, or cancel and save that file first." = "Choose another name or folder, or cancel and save that file first.";
+"%@ has changed since. It was left alone." = "%1$@ has changed since. It was left alone.";
+"%@ is not text. It was left alone." = "%1$@ is not text. It was left alone.";
+"Other files changed too: %@" = "Other files changed too: %1$@";

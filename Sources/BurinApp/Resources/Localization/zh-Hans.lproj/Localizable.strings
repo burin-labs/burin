@@ -4002,3 +4002,6 @@
 "Stop Reply" = "停止回复";
 "%@ is open with unsaved changes" = "%1$@ 已打开，且有未保存的更改";
 "Choose another name or folder, or cancel and save that file first." = "请选择其他名称或文件夹，或取消并先保存该文件。";
+"%@ has changed since. It was left alone." = "%1$@ 此后已更改，因此保持原样。";
+"%@ is not text. It was left alone." = "%1$@ 不是文本文件，因此保持原样。";
+"Other files changed too: %@" = "其他文件也已更改：%1$@";

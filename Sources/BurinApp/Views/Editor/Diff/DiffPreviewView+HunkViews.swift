@@ -37,7 +37,7 @@ struct PendingEditsBanner: View {
                 quiet: false
             ) {
                 compactButton(L10n.AgentDiff.rejectAll, systemImage: "xmark", fill: BurinColors.diffRejectFill) {
-                    for edit in pendingForFile { editsManager.rejectEdit(id: edit.id) }
+                    for edit in pendingForFile.reversed() { editsManager.rejectEdit(id: edit.id) }
                 }
                 compactButton(L10n.AgentDiff.acceptAll, systemImage: "checkmark", fill: BurinColors.reasoning) {
                     for edit in pendingForFile { editsManager.acceptEdit(id: edit.id) }
@@ -62,6 +62,7 @@ struct PendingEditsBanner: View {
     ) -> some View {
         let additions = edits.reduce(0) { $0 + $1.totalAdditions }
         let deletions = edits.reduce(0) { $0 + $1.totalDeletions }
+        let title = edits.compactMap(\.refusal).first ?? title
         return HStack(alignment: .center, spacing: 8) {
             Image(systemName: quiet ? "pencil" : "pencil.circle.fill")
                 .foregroundColor(quiet ? .secondary : BurinColors.reasoning)
@@ -74,6 +75,7 @@ struct PendingEditsBanner: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .layoutPriority(-1)
+                .help(title)
 
             if additions > 0 {
                 Text("+\(additions)")

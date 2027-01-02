@@ -4001,3 +4001,6 @@
 "Stop Reply" = "Остановить ответ";
 "%@ is open with unsaved changes" = "Файл %1$@ открыт и содержит несохранённые изменения";
 "Choose another name or folder, or cancel and save that file first." = "Выберите другое имя или папку либо отмените и сначала сохраните этот файл.";
+"%@ has changed since. It was left alone." = "Файл %1$@ с тех пор изменился. Он оставлен без изменений.";
+"%@ is not text. It was left alone." = "Файл %1$@ не является текстовым. Он оставлен без изменений.";
+"Other files changed too: %@" = "Также изменены другие файлы: %1$@";

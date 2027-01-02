@@ -4002,3 +4002,6 @@
 "Stop Reply" = "Antwort stoppen";
 "%@ is open with unsaved changes" = "%1$@ ist mit ungespeicherten Änderungen geöffnet";
 "Choose another name or folder, or cancel and save that file first." = "Wählen Sie einen anderen Namen oder Ordner, oder brechen Sie ab und sichern Sie zuerst diese Datei.";
+"%@ has changed since. It was left alone." = "%1$@ wurde seitdem geändert und daher nicht angetastet.";
+"%@ is not text. It was left alone." = "%1$@ ist keine Textdatei und wurde daher nicht angetastet.";
+"Other files changed too: %@" = "Weitere Dateien wurden ebenfalls geändert: %1$@";

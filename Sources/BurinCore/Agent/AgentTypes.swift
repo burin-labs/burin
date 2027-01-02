@@ -122,16 +122,25 @@ public struct AgentProgress: Sendable {
 
 // MARK: - Changed File
 
-public struct ChangedFile {
+public struct ChangedFile: Equatable, Sendable {
     public let path: String
-    public let toolName: String
-    public let summary: String
+    /// Where it is, however the tool call spelled the path.
+    public var fullPath: String
+    public private(set) var toolName: String
+    public private(set) var summary: String
     public let oldContent: String
-    public let newContent: String
+    public internal(set) var newContent: String
     public let existedBefore: Bool
+    /// False for a file whose bytes are not text: `oldContent` can't bring it back.
+    public var hadText = true
+    /// What a deleted file was allowed to do, for putting it back.
+    public var permissions: Int?
+    /// Someone else wrote to the file between two of the agent's changes.
+    public internal(set) var hasOtherChanges = false
 
     public init(
         path: String,
+        fullPath: String? = nil,
         toolName: String,
         summary: String,
         oldContent: String,
@@ -139,10 +148,46 @@ public struct ChangedFile {
         existedBefore: Bool = true
     ) {
         self.path = path
+        self.fullPath = fullPath ?? path
         self.toolName = toolName
         self.summary = summary
         self.oldContent = oldContent
         self.newContent = newContent
         self.existedBefore = existedBefore
+    }
+
+    /// The text before and after. Nil when there was no file.
+    public var before: String? { existedBefore ? oldContent : nil }
+    public var after: String? { toolName == "delete_file" ? nil : newContent }
+
+    /// Whether `next` starts from exactly what this one left.
+    public func leadsTo(_ next: ChangedFile) -> Bool { next.hadText && Self.bytes(after) == Self.bytes(next.before) }
+
+    /// Together one change, from before this one to after `next`.
+    public func followed(by next: ChangedFile) -> ChangedFile {
+        var both = self
+        both.hasOtherChanges = hasOtherChanges || next.hasOtherChanges || !leadsTo(next)
+        (both.toolName, both.summary, both.newContent) = (next.toolName, next.summary, next.newContent)
+        both.permissions = next.permissions ?? permissions
+        return both
+    }
+
+    public var changesNothing: Bool { hadText && Self.bytes(before) == Self.bytes(after) }
+
+    static func bytes(_ text: String?) -> Data? { text.map { Data($0.utf8) } }
+}
+
+public extension Sequence where Element == ChangedFile {
+    /// One change per file, in the order the files were first changed.
+    func perFile() -> [ChangedFile] {
+        var files: [ChangedFile] = []
+        for change in self {
+            if let index = files.firstIndex(where: { $0.fullPath == change.fullPath }) {
+                files[index] = files[index].followed(by: change)
+            } else {
+                files.append(change)
+            }
+        }
+        return files.filter { !$0.changesNothing }
     }
 }

@@ -90,4 +90,15 @@ extension HarnHostServer {
         environment.notifyFilesChanged([fullPath])
         return .object(["success": .bool(true)])
     }
+
+    // MARK: - workspace.keep_for_review
+
+    func handleWorkspaceKeepForReview(params: ACPValue) -> ACPValue {
+        guard let path = params.objectValue?["path"]?.stringValue,
+              let written = params.objectValue?["written"]?.boolValue else {
+            return .object(["success": .bool(false)])
+        }
+        environment.toolExecutor?.keepForReview(path, written: written)
+        return .object(["success": .bool(true)])
+    }
 }

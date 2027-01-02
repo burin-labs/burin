@@ -209,18 +209,12 @@ struct PendingHunkStatus: Identifiable, Equatable {
 struct PendingEdit: Identifiable, Equatable {
     let id = UUID()
     let filePath: String
-    let oldContent: String
-    let newContent: String
-    let toolName: String
+    let change: ChangedFile
     /// Whose edit it is, and so how accepting or rejecting it may write.
     let writer: ProjectFile.Writer
     var status: PendingEditStatus = .pending
     /// Per-hunk acceptance status for inline diff review
     var hunkStatuses: [PendingHunkStatus] = []
-    /// Whether the file existed on disk before this edit. When false and the
-    /// edit is rejected, the file is removed rather than reverted to empty
-    /// content.
-    var existedBefore: Bool = true
     /// Reviewer's hand-edited replacement for `newContent`. When non-nil it is
     /// what gets written on accept, overriding per-hunk selection. `nil` means
     /// the proposed content is unchanged.
@@ -228,6 +222,14 @@ struct PendingEdit: Identifiable, Equatable {
     /// Kept by the default review style with no decision from anyone. The
     /// editor bar offers Undo for these instead of Accept and Reject.
     var keptWithoutReview = false
+    /// Why the last answer changed nothing.
+    var refusal: String?
+
+    init(filePath: String, change: ChangedFile, writer: ProjectFile.Writer) {
+        self.filePath = filePath
+        self.change = change
+        self.writer = writer
+    }
 
     init(
         filePath: String,
@@ -237,13 +239,14 @@ struct PendingEdit: Identifiable, Equatable {
         writer: ProjectFile.Writer,
         existedBefore: Bool = true
     ) {
-        self.filePath = filePath
-        self.oldContent = oldContent
-        self.newContent = newContent
-        self.toolName = toolName
-        self.writer = writer
-        self.existedBefore = existedBefore
+        self.init(filePath: filePath, change: ChangedFile(
+            path: filePath, toolName: toolName, summary: "",
+            oldContent: oldContent, newContent: newContent, existedBefore: existedBefore
+        ), writer: writer)
     }
+
+    var oldContent: String { change.oldContent }
+    var newContent: String { change.newContent }
 
     var fileName: String {
         URL(fileURLWithPath: filePath).lastPathComponent
@@ -290,23 +293,14 @@ struct PendingEdit: Identifiable, Equatable {
         hunks.flatMap(\.lines).filter { $0.type == .deletion }.count
     }
 
+    mutating func setHunks(_ status: PendingEditStatus) {
+        for index in hunkStatuses.indices { hunkStatuses[index].status = status }
+    }
+
     /// Initialize hunk statuses from computed hunks
     mutating func initializeHunkStatuses() {
         let hunkCount = hunks.count
         hunkStatuses = (0..<hunkCount).map { PendingHunkStatus(id: $0) }
-    }
-
-    static func == (lhs: PendingEdit, rhs: PendingEdit) -> Bool {
-        lhs.id == rhs.id
-            && lhs.filePath == rhs.filePath
-            && lhs.oldContent == rhs.oldContent
-            && lhs.newContent == rhs.newContent
-            && lhs.toolName == rhs.toolName
-            && lhs.status == rhs.status
-            && lhs.hunkStatuses == rhs.hunkStatuses
-            && lhs.existedBefore == rhs.existedBefore
-            && lhs.editedContent == rhs.editedContent
-            && lhs.keptWithoutReview == rhs.keptWithoutReview
     }
 }
 

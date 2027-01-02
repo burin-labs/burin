@@ -14,10 +14,13 @@ extension ConversationManager {
         finalizePlannerPlanIfNeeded()
         appendActivitySummaryIfNeeded()
         generateConversationTitle()
-        captureEditBatch()
-        showChangeSummary()
+        let (changes, others) = toolExecutor?.takeChanges() ?? ([], [])
+        let otherPaths = others.map { ReviewedFile.shown(fullPath($0), by: .assistant(roots: editableRoots)) }
+        let files = changes.perFile()
+        if !files.isEmpty { (lastEditBatch, undoneEditBatch) = (files, []) }
+        showChangeSummary(files, otherPaths: otherPaths)
         recordRunUsage()
-        notifyEditorsOfChanges()
+        notifyEditorsOfChanges(changes.map(\.path), otherPaths: others)
         notifyAgentTurnCompleted()
     }
 
@@ -170,64 +173,43 @@ extension ConversationManager {
         chatHistory.applyDerivedTitle(id: convId, title: title)
     }
 
-    private func captureEditBatch() {
-        if let executor = toolExecutor {
-            lastEditBatch = executor.changedFiles.map {
-                FileEditRecord(path: $0.path, oldContent: $0.oldContent, newContent: $0.newContent)
-            }
-        }
-    }
-
-    private func showChangeSummary() {
-        guard let summary = toolExecutor?.getChangeSummary() else { return }
-        let rawChanges = toolExecutor?.getFileChanges() ?? []
-        let reviewStyle = PendingEditsManager.shared.diffReviewStyle
-        let fileChanges = rawChanges.map { change in
-            FileChange(
-                filePath: change.path,
-                oldContent: change.oldContent,
-                newContent: change.newContent,
-                status: reviewStyle.holdsEditsForReview ? .pending : .accepted
-            )
-        }
-        tree.append(entry: ChatEntry(kind: .toolCall, text: "", toolName: "change_summary", toolInput: "\(toolExecutor?.changedFiles.count ?? 0) file(s)", toolResult: summary, fileChanges: fileChanges), parentId: nil)
-
-        guard !rawChanges.isEmpty else { return }
-
+    private func showChangeSummary(_ files: [ChangedFile], otherPaths: [String]) {
+        let review = PendingEditsManager.shared
+        let holds = review.diffReviewStyle.holdsEditsForReview
         // Drop any already-resolved edits from earlier turns so this turn's
         // review starts clean (the sheet also clears on dismiss).
-        PendingEditsManager.shared.clearResolved()
+        review.clearResolved()
+        review.otherPaths = otherPaths
+
+        if !files.isEmpty {
+            let lines = files.map { "  \($0.path) [\($0.toolName)] — \($0.summary)\n" }.joined()
+            tree.append(entry: ChatEntry(
+                kind: .toolCall, text: "", toolName: "change_summary", toolInput: "\(files.count) file(s)",
+                toolResult: "Files changed (\(files.count)):\n" + lines,
+                fileChanges: files.map {
+                    FileChange(
+                        filePath: $0.path, oldContent: $0.oldContent, newContent: $0.newContent,
+                        status: holds ? .pending : .accepted
+                    )
+                }
+            ), parentId: nil)
+        }
+        if !otherPaths.isEmpty {
+            var entry = ChatEntry(kind: .assistantText, text: L10n.AgentDiff.otherFilesChanged(otherPaths))
+            entry.origin = .system
+            tree.append(entry: entry, parentId: nil)
+        }
 
         // Feed every applied edit into the single review model. The unified
         // review surface (modal sheet, status-bar entry, in-editor banner) all
         // read this one queue; there is no parallel per-file review state. The
         // default style keeps edits, so they enter already accepted.
-        for change in rawChanges {
-            let absolutePath = change.path.hasPrefix("/")
-                ? change.path
-                : (projectRoot as NSString).appendingPathComponent(change.path)
-            if reviewStyle.holdsEditsForReview {
-                PendingEditsManager.shared.addPendingEdit(
-                    filePath: absolutePath,
-                    oldContent: change.oldContent,
-                    newContent: change.newContent,
-                    toolName: change.toolName,
-                    writer: .assistant(roots: editableRoots),
-                    existedBefore: change.existedBefore
-                )
-            } else {
-                PendingEditsManager.shared.recordKeptEdit(
-                    filePath: absolutePath,
-                    oldContent: change.oldContent,
-                    newContent: change.newContent,
-                    toolName: change.toolName,
-                    writer: .assistant(roots: editableRoots),
-                    existedBefore: change.existedBefore
-                )
-            }
+        for change in files {
+            let edit = PendingEdit(filePath: fullPath(change.path), change: change, writer: .assistant(roots: editableRoots))
+            review.add(edit, kept: !holds)
         }
 
-        if reviewStyle == .modal {
+        if review.diffReviewStyle == .modal, !files.isEmpty {
             showDiffReview = true
         }
     }
@@ -239,17 +221,15 @@ extension ConversationManager {
         pipelineRunUsage = PipelineRunUsage(traceID: trace.id, text: text)
     }
 
-    private func notifyEditorsOfChanges() {
-        guard let changed = toolExecutor?.changedFiles, !changed.isEmpty else { return }
-        let changedPaths = changed.map { entry in
-            let path = entry.path
-            return path.hasPrefix("/") ? path : (projectRoot as NSString).appendingPathComponent(path)
-        }
+    private func notifyEditorsOfChanges(_ paths: [String], otherPaths: [String]) {
+        let all = (paths + otherPaths).map(fullPath)
+        guard !all.isEmpty else { return }
         NotificationCenter.default.post(
             name: .agentFilesChanged,
             object: nil,
-            userInfo: ["files": changedPaths]
+            userInfo: ["files": all]
         )
+        let changedPaths = paths.map(fullPath)
 
         if let lastPath = changedPaths.last {
             Task { @MainActor in

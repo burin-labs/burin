@@ -430,9 +430,9 @@ class ConversationManager: ObservableObject {
     }
 
     /// Stores the last set of file changes for undo support
-    var lastEditBatch: [FileEditRecord] = []
+    var lastEditBatch: [ChangedFile] = []
     /// Stores undone edits so /redo can re-apply them
-    var undoneEditBatch: [FileEditRecord] = []
+    var undoneEditBatch: [ChangedFile] = []
 
     /// User-defined rules injected into the system prompt (from Settings)
     @Published var userRules: String = "" {
