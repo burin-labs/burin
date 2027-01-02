@@ -76,23 +76,11 @@ final class CrossSurfaceAcceptanceAppTests: XCTestCase {
             rowSpacing: 4,
             contentPadding: EdgeInsets(),
             includeEntry: { _ in true },
-            welcomeContent: { EmptyView() },
-            messageContent: { _ in EmptyView() },
-            toolCallGroupContent: { _, _ in EmptyView() },
-            compositionRunContent: { _ in EmptyView() },
-            supervisionEventContent: { event in
-                Text("\(event.kind.rawValue):\(event.toolName):\(event.reason)")
-            },
-            handoffEventContent: { _ in EmptyView() },
-            subagentSuspensionContent: { _ in EmptyView() },
-            channelEmitContent: { _ in EmptyView() },
-            channelMatchContent: { _ in EmptyView() },
-            drainDecisionContent: { _ in EmptyView() },
-            projectionContent: { _ in EmptyView() },
-            compactionContent: { _ in EmptyView() },
-            reminderContent: { _ in EmptyView() },
-            progressContent: { EmptyView() },
-            activityContent: { _ in EmptyView() }
+            content: { block in
+                if case .supervisionEvent(let event) = block {
+                    Text("\(event.kind.rawValue):\(event.toolName):\(event.reason)")
+                }
+            }
         )
         let texts = try view.inspect().findAll(ViewType.Text.self).compactMap { try? $0.string() }
         let reasonNeedle = try XCTUnwrap(scenario.expected.string("reason_contains"))
