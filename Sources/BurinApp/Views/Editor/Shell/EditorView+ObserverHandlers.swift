@@ -80,6 +80,7 @@ extension EditorView {
 
     func resetEditorStateForWorkspaceSwitch() {
         openDocuments.closeAll()
+        splitState.paneFiles = [:]
         openTabPaths = []
         pinnedTabPaths = []
         previewTabPath = nil

@@ -26,8 +26,6 @@ harn-vm = { git = "https://github.com/burin-labs/harn", tag = "v0.10.207", defau
     "native-keyring",
     "sqlite",
 ] }
-# Guard catalog/store support; neural inference stays behind `guard-neural`.
-harn-guard = { git = "https://github.com/burin-labs/harn", tag = "v0.10.207" }
 # Pure ACP wire types shared with the host responder.
 burin-tui-protocol = { path = "../protocol" }
 # Burin owns policy persistence; this model-only dependency is projected into
@@ -63,11 +61,6 @@ tempfile = "3"
 
 [features]
 default = []
-# Pull in the `harn-guard` ONNX inference runtime (candle/ort + tokenizers) so a
-# downloaded model supersedes the built-in heuristic injection classifier. Off
-# by default to keep the standard Burin binary lean (no model runtime linked);
-# build with `--features guard-neural` to enable on-device neural detection.
-guard-neural = ["harn-guard/neural"]
 # Test helpers for dependent crates' tests. Never enabled in a shipped build.
 test-support = []
 

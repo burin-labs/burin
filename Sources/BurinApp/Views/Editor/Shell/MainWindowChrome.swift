@@ -39,8 +39,9 @@ extension NSWindow {
 /// centers the window's buttons in it. The headers draw there themselves,
 /// except in agent mode, which keeps a plain title bar with its title.
 ///
-/// It also sets the window's title. `navigationTitle` must not be used here:
-/// SwiftUI shows the title again, over the headers, each time that changes.
+/// It also sets the window's title. SwiftUI has its own idea of all this, and
+/// sets it back when the views in the window change, as when an editor is split
+/// or full screen begins. Each such change is undone at once, before it is drawn.
 struct MainWindowChrome: NSViewRepresentable {
     static let toolbarIdentifier = NSToolbar.Identifier("burin.mainWindow")
 
@@ -93,19 +94,25 @@ struct MainWindowChrome: NSViewRepresentable {
         private var openings: AnyCancellable?
         private var edits: AnyCancellable?
         private var windowEvents: Set<AnyCancellable> = []
+        private var changesByOthers: [NSKeyValueObservation] = []
+        private var isApplying = false
+        private var isInFullScreen = false
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             documents?.isInWindow = window != nil
             conversation?.isInWindow = window != nil
             didMove(window)
+            isInFullScreen = window?.styleMask.contains(.fullScreen) ?? false
             apply()
             showEdited()
             observeWindow()
         }
 
         func apply() {
-            guard let window, let color else { return }
+            guard !isApplying, let window, let color else { return }
+            isApplying = true
+            defer { isApplying = false }
             if !window.isProjectWindow {
                 window.styleMask.insert(.fullSizeContentView)
                 let toolbar = NSToolbar(identifier: MainWindowChrome.toolbarIdentifier)
@@ -113,8 +120,9 @@ struct MainWindowChrome: NSViewRepresentable {
                 window.toolbar = toolbar
                 window.toolbarStyle = .unifiedCompact
                 window.titlebarSeparatorStyle = .none
-                toolbar.isVisible = !window.styleMask.contains(.fullScreen)
             }
+            // An empty toolbar would cover the headers in full screen.
+            if window.toolbar?.isVisible == isInFullScreen { window.toolbar?.isVisible = !isInFullScreen }
             askBeforeClosing(window)
             if window.title != title { window.title = title }
             window.titleVisibility = headersFillTitleBar ? .hidden : .visible
@@ -160,7 +168,17 @@ struct MainWindowChrome: NSViewRepresentable {
 
         private func observeWindow() {
             windowEvents = []
+            changesByOthers = []
             guard let window else { return }
+            func undo<Changed: NSObject, Value>(_ object: Changed, _ property: KeyPath<Changed, Value>) {
+                changesByOthers.append(object.observe(property) { [weak self] _, _ in
+                    MainActor.assumeIsolated { self?.apply() }
+                })
+            }
+            undo(window, \.title)
+            undo(window, \.titleVisibility)
+            undo(window, \.titlebarAppearsTransparent)
+            if let toolbar = window.toolbar { undo(toolbar, \.isVisible) }
             func on(_ name: Notification.Name, _ action: @escaping (BindingView, NSWindow) -> Void) {
                 // Naming the window as the publisher's object would keep it, and
                 // everything in it, alive after it closes.
@@ -171,13 +189,14 @@ struct MainWindowChrome: NSViewRepresentable {
                     }
                     .store(in: &windowEvents)
             }
-            // An empty toolbar would cover the headers in full screen.
-            on(NSWindow.willEnterFullScreenNotification) { view, window in
-                window.toolbar?.isVisible = false
+            on(NSWindow.willEnterFullScreenNotification) { view, _ in
+                view.isInFullScreen = true
+                view.apply()
                 view.buttonSpace?.leading = 0
             }
-            on(NSWindow.willExitFullScreenNotification) { view, window in
-                window.toolbar?.isVisible = true
+            on(NSWindow.willExitFullScreenNotification) { view, _ in
+                view.isInFullScreen = false
+                view.apply()
                 view.buttonSpace?.leading = WindowButtonSpace.width
             }
             on(NSWindow.willCloseNotification) { view, _ in view.willClose() }
