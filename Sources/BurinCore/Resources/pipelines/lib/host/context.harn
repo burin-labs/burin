@@ -5,52 +5,6 @@
 import { as_dict } from "../types/coerce"
 import { EnrichmentTargets, enrichment_targets } from "./enrichment-strategy"
 
-/** One path fact from the native project-file index. */
-pub struct ProjectFileIndexEntry {
-  path: string
-}
-
-fn required_project_fact_string(value: any) -> string? {
-  if type_of(value) != "string" {
-    return nil
-  }
-  const text = value.trim()
-  if text == "" {
-    return nil
-  }
-  return text
-}
-
-fn normalize_project_file_index_entry(value: any) -> ProjectFileIndexEntry? {
-  const raw_path = if type_of(value) == "string" {
-    value
-  } else if type_of(value) == "dict" {
-    value?.path ?? value?.file_path
-  } else {
-    nil
-  }
-  const path = required_project_fact_string(raw_path)
-  guard path else {
-    return nil
-  }
-  return ProjectFileIndexEntry {path: path}
-}
-
-fn normalize_project_file_index(value: any) -> list<ProjectFileIndexEntry> {
-  if type_of(value) != "list" {
-    return []
-  }
-  let entries: list<ProjectFileIndexEntry> = []
-  for raw in value {
-    const entry = normalize_project_file_index_entry(raw)
-    guard entry else {
-      return []
-    }
-    entries = entries + [entry]
-  }
-  return entries
-}
-
 /** Return enrichment targets (test dirs, source dirs, manifests) from the scan result. */
 pub fn host_enrichment_targets(harness: Harness) -> EnrichmentTargets {
   return enrichment_targets(harness)
@@ -83,14 +37,4 @@ pub fn host_get_preread_files() -> dict<string, unknown> {
     {}
   }
   return preread_payloads_from_host(raw)
-}
-
-/** Return the host's project file index, degrading to [] when unavailable. */
-pub fn host_project_file_index() -> list<ProjectFileIndexEntry> {
-  const index_result = try {
-    host_call("project.file_index", {}) ?? []
-  } catch {
-    []
-  }
-  return normalize_project_file_index(index_result)
 }

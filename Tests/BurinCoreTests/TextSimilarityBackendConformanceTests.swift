@@ -104,23 +104,6 @@ final class TextSimilarityBackendConformanceTests: XCTestCase {
         XCTAssertEqual(importers.sorted(), ["BurinCore/AgentContext/TextSimilarity.swift"])
     }
 
-    /// The symbol ranker's semantic pass is the measured sentence-embedding
-    /// backend, scored as `(0.5 + similarity) * 3` plus matched keywords.
-    func testSymbolRankerScoresThroughTheMeasuredBackend() throws {
-        guard let scorer = TextSimilarity.scorer(using: .appleSentenceEmbedding) else {
-            throw XCTSkip("Sentence embedding unavailable on this host")
-        }
-        let task = "rank symbols by relevance to the task"
-        let symbol = SymbolRecord(
-            id: "1", name: "rankSymbols", kind: .function,
-            filePath: "Sources/BurinCore/Agent/SymbolRelevance.swift", line: 1
-        )
-        let ranked = try XCTUnwrap(SymbolRelevance.rank(task: task, symbols: [symbol]).first)
-        let similarity = try XCTUnwrap(scorer.cosine(task, "rank Symbols \(symbol.filePath)"))
-        let expected = (0.5 + similarity) * 3.0 + Double(ranked.matchedKeywords.count)
-        XCTAssertEqual(ranked.score, expected, accuracy: 1e-9)
-    }
-
     func testIdenticalTextScoresOneOnAnyAvailableBackend() {
         let text = "rankSymbols in Sources/Agent/SymbolRelevance.swift"
         for backend in [TextSimilarity.Backend.termFrequencyFloor, .appleSentenceEmbedding] {

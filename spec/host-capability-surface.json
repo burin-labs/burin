@@ -319,12 +319,6 @@
           }
         },
         {
-          "name": "file_index",
-          "headless": {
-            "supported": true
-          }
-        },
-        {
           "name": "generate_skills",
           "headless": {
             "supported": false,
@@ -415,13 +409,6 @@
           "headless": {
             "supported": false,
             "reason": "Code indexing is Harn-owned; no Swift scanner snapshot exists in headless."
-          }
-        },
-        {
-          "name": "symbol_rank",
-          "headless": {
-            "supported": false,
-            "reason": "Code indexing is Harn-owned; no Swift relevance scorer exists in headless."
           }
         },
         {
@@ -639,9 +626,6 @@
         },
         {
           "name": "preread_put"
-        },
-        {
-          "name": "preread_read_many"
         },
         {
           "name": "workspace_trusted",

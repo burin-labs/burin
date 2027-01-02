@@ -207,16 +207,6 @@ extension HarnHostServer {
         }
         return .array(paths)
     }
-    func handleProjectFileIndex() -> ACPValue {
-        guard let scanResult = environment.scanResult else {
-            return .array([])
-        }
-        return .array(scanResult.files.map { file in
-            .object([
-                "path": .string(file.relativePath)
-            ])
-        })
-    }
 
     /// Raw symbol index — returns all symbols with their metadata unsorted.
     /// Harn decides ordering based on context.
@@ -227,33 +217,13 @@ extension HarnHostServer {
         return .array(scanResult.symbols.map { $0.projectHostPayload() })
     }
 
-    /// Task-ranked symbol index for candidate discovery and context assembly.
-    func handleProjectSymbolRank(params: ACPValue) -> ACPValue {
-        guard let scanResult = environment.scanResult else {
-            return .array([])
-        }
-        let object = params.objectValue ?? [:]
-        let task = object["task"]?.stringValue ?? ""
-        let maxResults = object["max_results"]?.intValue ?? 24
-        let deprioritizeTests = object["deprioritize_tests"]?.boolValue ?? true
-        let ranked = SymbolRelevance.rank(
-            task: task,
-            symbols: scanResult.symbols,
-            maxResults: max(1, maxResults),
-            deprioritizeTests: deprioritizeTests
-        )
-        return .array(ranked.map {
-            $0.symbol.projectHostPayload(score: $0.score, matchedKeywords: Array($0.matchedKeywords))
-        })
-    }
-
     /// Compute semantic similarity between two descriptive strings.
     /// Used by Harn lookup for embedding-based reranking of missing-symbol suggestions.
     func handleSymbolSimilarity(params: ACPValue) -> ACPValue {
         let a = params.objectValue?["a"]?.stringValue ?? ""
         let b = params.objectValue?["b"]?.stringValue ?? ""
         guard !a.isEmpty, !b.isEmpty else { return .double(0) }
-        return .double(SymbolRelevance.similarity(a, b))
+        return .double(TextSimilarity.cosine(a, b))
     }
 
     func handleProjectMetadataSet(params: ACPValue) -> ACPValue {
