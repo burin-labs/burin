@@ -67,7 +67,7 @@ final class MountedAssistantPane {
     private(set) var replyID = UUID()
     private let sidebar = HarnOrchestratorSidebarStore()
     private let dark: Bool
-    private var jump: ((String) -> Void)?
+    private var proxy: ScrollViewProxy?
 
     init(messageCount: Int, project: String = "", size: CGSize = CGSize(width: 420, height: 760), dark: Bool = false) throws {
         let defaults = try XCTUnwrap(TestUserDefaults.suite(suite))
@@ -96,10 +96,9 @@ final class MountedAssistantPane {
         host.rootView = AnyView(
             ScrollViewReader { [weak self, manager, sidebar] proxy in
                 LLMPanelView(conversation: manager, harnSidebarStore: sidebar)
-                    .onAppear { self?.jump = { proxy.scrollTo($0) } }
+                    .onAppear { self?.proxy = proxy }
             }
                 .frame(width: size.width, height: size.height)
-                // The editor window puts the pane on this surface.
                 .background(ThemeManager.shared.builtInColors(for: dark ? .dark : .light).panelBackground)
         )
     }
@@ -134,11 +133,11 @@ final class MountedAssistantPane {
 
     var replyText: String? { manager.tree.nodes[replyID]?.entry.text }
 
-    func type(_ text: String) {
+    func type(_ text: String, append: Bool = true) {
         NotificationCenter.default.post(
             name: .focusAIChatInput,
             object: manager,
-            userInfo: [AssistiveCommandUserInfoKey.insertText: text, AssistiveCommandUserInfoKey.appendText: true]
+            userInfo: [AssistiveCommandUserInfoKey.insertText: text, AssistiveCommandUserInfoKey.appendText: append]
         )
     }
 
@@ -160,13 +159,10 @@ final class MountedAssistantPane {
 
     func offset() throws -> CGFloat { try scrollView().contentView.bounds.minY }
 
-    /// To the lower edge of the newest message, which can lie above the document's own end.
     func distanceFromEnd() throws -> CGFloat {
         let scrollView = try scrollView()
         let content = try XCTUnwrap(scrollView.documentView)
-        var end = content.frame.height
-        if let row = try follower().newestRow, row.window != nil { end = row.convert(row.bounds, to: content).maxY }
-        return end + scrollView.contentInsets.bottom - scrollView.contentView.bounds.maxY
+        return content.frame.height + scrollView.contentInsets.bottom - scrollView.contentView.bounds.maxY
     }
 
     /// Moves the way a trackpad does: AppKit brackets the move with live-scroll
@@ -185,8 +181,7 @@ final class MountedAssistantPane {
 
     /// The jump the VoiceOver timeline makes.
     func jump(to entry: ChatEntry) throws {
-        let jump = try XCTUnwrap(jump)
-        try follower().hold { jump("entry-\(entry.id.uuidString)") }
+        try follower().jump(to: "entry-\(entry.id.uuidString)", using: XCTUnwrap(proxy))
         settle()
     }
 
@@ -209,6 +204,15 @@ final class MountedAssistantPane {
     // MARK: Images
 
     func transcriptImage() throws -> Data { try Self.image(of: scrollView()) }
+
+    /// The lowest part of the list. A bar above the list can appear late and make the whole picture smaller.
+    func imageOfTheEnd() throws -> Data {
+        let whole = try XCTUnwrap(NSBitmapImageRep(data: transcriptImage())?.cgImage)
+        let end = try XCTUnwrap(whole.cropping(to: CGRect(
+            x: 0, y: whole.height * 3 / 5, width: whole.width, height: whole.height
+        )))
+        return try XCTUnwrap(NSBitmapImageRep(cgImage: end).representation(using: .png, properties: [:]))
+    }
 
     static func image(of view: NSView) throws -> Data {
         let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))

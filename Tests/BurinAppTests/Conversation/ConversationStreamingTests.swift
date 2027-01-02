@@ -13,6 +13,7 @@ import XCTest
 
 @MainActor
 final class ConversationStreamingTests: XCTestCase {
+    private var opened: Data?
     private let steps = 30
 
     // MARK: What redraws
@@ -177,34 +178,51 @@ final class ConversationStreamingTests: XCTestCase {
         AccessibilityProbe.enable(for: self)
         let pane = try MountedAssistantPane(messageCount: 300)
         defer { pane.close() }
+        try pane.waitUntilListRests()
+        let opened = try pane.imageOfTheEnd()
         let entries = pane.manager.entries
         let targets = [0: "Question 0:", 151: "Answer 151.", 299: "Answer 299.", 40: "Question 40:"]
         for index in [0, 151, 299, 40] {
             try pane.jump(to: entries[index])
+            // The message box grows and leaves the list less room.
+            pane.type("one more line")
             try pane.waitUntilListRests()
             let words = try pane.visibleWords()
             XCTAssertEqual(targets.filter { words.contains($0.value) }.map(\.key), [index], words)
         }
         try pane.follower().follow()
         try pane.waitUntilListRests()
-        XCTAssertTrue(try pane.visibleWords().contains("Answer 299"))
-        XCTAssertLessThan(abs(try pane.distanceFromEnd()), 2)
+        XCTAssertEqual(try pane.imageOfTheEnd(), opened, "the end must look as it did when the chat was opened")
+
+        try pane.jump(to: entries[40])
+        try pane.waitUntilListRests()
+        try pane.scrollUp(by: 300)
+        try pane.waitUntilListRests()
+        let reading = try pane.offset()
+        let height = try pane.scrollView().bounds.height
+        pane.type("short", append: false)
+        try pane.waitUntilListRests()
+        XCTAssertGreaterThan(try pane.scrollView().bounds.height, height, "the message box must have grown before")
+        XCTAssertEqual(try pane.offset(), reading, accuracy: 1, "the reader has moved on")
     }
 
     /// SCRATCH. How far the newest row's lower edge is from the lower edge of the list, "none" when it isn't drawn.
     private func newest(_ pane: MountedAssistantPane) throws -> String {
-        let clip = try pane.scrollView().contentView
-        guard let row = try pane.follower().newestRow, row.window != nil else { return "newest none" }
-        return "newest \(Int(clip.bounds.maxY - row.convert(row.bounds, to: clip).maxY))"
+        let now = try pane.imageOfTheEnd()
+        if opened == nil { opened = now }
+        return now == opened ? "as opened" : "other"
     }
 
     /// SCRATCH. What is drawn after going back to the end, in three ways of getting away from it.
     func testWhatIsDrawnAtTheEnd() throws {
+        opened = nil
         let environment = ProcessInfo.processInfo.environment
         let way = environment["BURIN_JUMP"] ?? "probe"
         if way == "probe" { AccessibilityProbe.enable() }
         let pane = try MountedAssistantPane(messageCount: 300)
         defer { pane.close() }
+        try pane.waitUntilListRests()
+        _ = try newest(pane)
         var pictures = 0
         func look(_ name: String, wants: Int? = nil) throws -> Bool {
             let list = try pane.scrollView()
@@ -312,6 +330,8 @@ final class ConversationStreamingTests: XCTestCase {
                 let pane = try MountedAssistantPane(messageCount: 300, size: before)
                 // The pane's own late reports come first, so only this test's change is left.
                 for _ in 0..<12 { pane.waitForAnimations() }
+                opened = nil
+                _ = try newest(pane)
                 switch away {
                 case "jump": try pane.jump(to: pane.manager.entries[40])
                 case "scroll": try pane.scrollUp(by: 15_000)

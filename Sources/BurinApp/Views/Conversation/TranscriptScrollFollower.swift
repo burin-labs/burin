@@ -27,15 +27,15 @@ final class TranscriptScrollFollower: ObservableObject {
     /// True from a resize until the end of its run-loop turn. SwiftUI also
     /// moves the offset in that turn, once it has measured the new rows.
     private var isResizing = false
-    /// Ends where the newest row does. SwiftUI guesses the height of rows it has
-    /// not drawn, so the document can go on below every row, where nothing shows.
-    weak var newestRow: NSView?
-    /// How far the document goes on below the newest row.
-    private var excess: CGFloat = 0
-    private static let old = ProcessInfo.processInfo.environment["BURIN_OLD_END"] != nil
-    /// Goes to the message of the last jump again, until the reader moves.
-    private var jump: (() -> Void)?
-    private var jumpedAt: TimeInterval = 0
+    /// The last row, which ends where the conversation does.
+    var newestID: String?
+    /// Set by the first jump to a message. SwiftUI then guesses the height of the
+    /// rows it has not drawn, and the document can end far below the last one.
+    /// From here on SwiftUI goes to the end as well, by row and not by height.
+    private var proxy: ScrollViewProxy?
+    /// The message of the last jump, until the reader moves.
+    private var target: String?
+    private var movedAt: TimeInterval = 0
 
     func attach(to scrollView: NSScrollView) {
         guard self.scrollView !== scrollView else { return }
@@ -52,10 +52,7 @@ final class TranscriptScrollFollower: ObservableObject {
         observe(NSView.boundsDidChangeNotification, scrollView.contentView) { $0.offsetChanged() }
         observe(NSView.frameDidChangeNotification, scrollView.contentView) {
             $0.resized()
-            if !$0.isFollowing, !Self.old, let jump = $0.jump {
-                FileHandle.standardError.write(Data("HELD the jump\n".utf8))
-                jump()
-            }
+            if let target = $0.target { $0.proxy?.scrollTo(target) }
         }
         observe(NSView.frameDidChangeNotification, scrollView.documentView) { $0.resized() }
         pinIfFollowing()
@@ -69,15 +66,19 @@ final class TranscriptScrollFollower: ObservableObject {
     }
 
     /// Goes to a message and holds it there when the list changes its height.
-    func hold(_ jump: @escaping () -> Void) {
-        self.jump = jump
-        jumpedAt = ProcessInfo.processInfo.systemUptime
-        jump()
+    func jump(to id: String, using proxy: ScrollViewProxy) {
+        if ProcessInfo.processInfo.environment["BURIN_OLD_END"] != nil { return proxy.scrollTo(id) }
+        self.proxy = proxy
+        target = id
+        movedAt = ProcessInfo.processInfo.systemUptime
+        isFollowing = false
+        proxy.scrollTo(id)
     }
 
     /// Moves to the newest message and stays there.
     func follow() {
-        jump = nil
+        target = nil
+        movedAt = ProcessInfo.processInfo.systemUptime
         if !isFollowing { isFollowing = true }
         pinIfFollowing()
     }
@@ -104,16 +105,11 @@ final class TranscriptScrollFollower: ObservableObject {
         let end: CGFloat
     }
 
-    private func geometry(isLaidOut: Bool = false) -> Geometry? {
+    private var geometry: Geometry? {
         guard let scrollView, let content = scrollView.documentView else { return nil }
         let clip = scrollView.contentView
         let insets = scrollView.contentInsets
-        let rowEnd = Self.old ? nil : newestRow.flatMap { $0.window == nil ? nil : $0.convert($0.bounds, to: content).maxY }
-        let below = max(content.frame.height - (rowEnd ?? .infinity), 0)
-        // A growing reply makes the document higher before its row. Until both
-        // are laid out, only a view without any row counts.
-        excess = isLaidOut || below >= clip.bounds.height ? below : min(excess, below)
-        let end = content.frame.height - excess + insets.bottom - clip.bounds.height
+        let end = content.frame.height + insets.bottom - clip.bounds.height
         return Geometry(offset: clip.bounds.minY, end: max(end, -insets.top))
     }
 
@@ -123,36 +119,39 @@ final class TranscriptScrollFollower: ObservableObject {
         isResizing = true
         DispatchQueue.main.async { [weak self] in
             self?.isResizing = false
-            self?.pinIfFollowing(isLaidOut: true)
+            self?.pinIfFollowing()
         }
     }
 
-    /// A wheel without a gesture, a key or a click in the scroll bar. The app's
-    /// last event can be older than the jump.
-    private var isReaderActing: Bool {
-        guard let event = NSApp.currentEvent, event.timestamp > jumpedAt else { return false }
+    /// Scrolling, or a wheel without a gesture, a key or a click in the scroll
+    /// bar. The app's last event can be older than the jump.
+    private var isReaderMoving: Bool {
+        if isReaderScrolling { return true }
+        guard let event = NSApp.currentEvent, event.timestamp > movedAt else { return false }
         return [.scrollWheel, .keyDown, .leftMouseDown, .leftMouseDragged].contains(event.type)
     }
 
     private func offsetChanged() {
-        guard !isPinning, let now = geometry() else { return }
-        if jump != nil, isReaderScrolling || isReaderActing { jump = nil }
+        guard !isPinning, let now = geometry else { return }
+        // After a jump SwiftUI moves the list too, and only the reader decides.
+        let decides = proxy == nil || isReaderMoving
+        if decides { target = nil }
         let movedUp = now.offset < lastOffset - 0.5
         lastOffset = now.offset
         if now.end - now.offset <= Self.tolerance {
-            if !isFollowing { isFollowing = true }
+            if decides, !isFollowing { isFollowing = true }
         } else if isReaderScrolling || !isResizing {
-            if movedUp, isFollowing { isFollowing = false }
-        } else {
+            if decides, movedUp, isFollowing { isFollowing = false }
+        } else if proxy == nil {
             // SwiftUI moved it, not the reader. Put it back before this frame is
             // drawn: on a busy Mac the queued pin can come several frames later.
             pinIfFollowing()
         }
     }
 
-    private func pinIfFollowing(isLaidOut: Bool = false) {
-        guard isFollowing, !isReaderScrolling, !isPinning, let scrollView,
-              let now = geometry(isLaidOut: isLaidOut) else { return }
+    private func pinIfFollowing() {
+        guard isFollowing, !isReaderScrolling, !isPinning, let scrollView, let now = geometry else { return }
+        if let proxy, let newestID { return proxy.scrollTo(newestID, anchor: .bottom) }
         lastOffset = now.end
         guard abs(now.end - now.offset) > 0.5 else { return }
         isPinning = true
@@ -162,24 +161,13 @@ final class TranscriptScrollFollower: ObservableObject {
     }
 }
 
-/// Tells the follower where the newest row is.
-struct NewestRowMarker: NSViewRepresentable {
-    let follower: TranscriptScrollFollower
-
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        follower.newestRow = view
-        return view
-    }
-    func updateNSView(_ view: NSView, context: Context) {}
-}
-
 /// Finds the scroll view that encloses the transcript's rows.
 struct TranscriptScrollProbe: NSViewRepresentable {
     let follower: TranscriptScrollFollower
+    let newestID: String?
 
     func makeNSView(context: Context) -> ProbeView { ProbeView(follower: follower) }
-    func updateNSView(_ view: ProbeView, context: Context) {}
+    func updateNSView(_ view: ProbeView, context: Context) { follower.newestID = newestID }
     static func dismantleNSView(_ view: ProbeView, coordinator: ()) { view.follower.detach() }
 
     final class ProbeView: NSView {
