@@ -370,8 +370,8 @@ final class EditorKeyboardTests: XCTestCase {
 
     private func click(_ tab: String) throws { try send([.leftMouseDown, .leftMouseUp], toTab: tab) }
 
-    /// Each drag event is 30 points further down, off the tab bar. The events go
-    /// through the app, as a real mouse's do, so that it knows the current one.
+    /// Each drag event is 30 points further down, off the tab bar. The window
+    /// routes the press to its control even when the app is in the background.
     private func send(_ types: [NSEvent.EventType], toTab name: String, clicks: Int = 1, apart pause: TimeInterval = 0) throws {
         window.takePresses()
         let host = try XCTUnwrap(window.hosting.window)
@@ -381,12 +381,18 @@ final class EditorKeyboardTests: XCTestCase {
         for (click, type) in (1...clicks).flatMap({ click in types.map { (click, $0) } }) {
             if type == .leftMouseDragged { place.y -= 30 }
             if click > 1, type == .leftMouseDown { window.settle(pause) }
-            NSApp.postEvent(try XCTUnwrap(NSEvent.mouseEvent(
+            host.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
                 with: type, location: place, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                 windowNumber: host.windowNumber, context: nil, eventNumber: 0, clickCount: click, pressure: 1
-            )), atStart: false)
-            let mask = NSEvent.EventTypeMask(type: type)
-            NSApp.sendEvent(try XCTUnwrap(NSApp.nextEvent(matching: mask, until: .distantPast, inMode: .default, dequeue: true)))
+            )))
+            // AppKit tracks the drag inside the next run loop turn. Give it
+            // the release it would otherwise wait for from a real mouse.
+            if type == .leftMouseDragged {
+                NSApp.postEvent(try XCTUnwrap(NSEvent.mouseEvent(
+                    with: .leftMouseUp, location: place, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: host.windowNumber, context: nil, eventNumber: 0, clickCount: click, pressure: 0
+                )), atStart: true)
+            }
             window.settle(0.1)
         }
         window.settle(0.1)

@@ -103,6 +103,87 @@ final class TabStripTests: XCTestCase {
         XCTAssertNotNil(documents.all[window.path("second.txt")], "the pinned tab closed")
     }
 
+    func testATabIsSelectedAsTheButtonGoesDown() throws {
+        try openProject()
+        openTabs()
+        window.takePresses()
+        for name in ["first.txt", "same.txt"] {
+            let tab = try frame(name)
+            try press(CGPoint(x: tab.midX, y: tab.midY)) {
+                XCTAssertEqual(self.window.services.selection.path, self.window.path(name), "before the button is let go")
+            }
+        }
+        // The pin stands where the close button would.
+        try choose(L10n.TabBar.pinTab, ofTab: "first.txt")
+        window.settle(0.5)
+        let pinned = try frame("first.txt")
+        try press(CGPoint(x: pinned.maxX - 12, y: pinned.midY)) {
+            XCTAssertEqual(self.window.services.selection.path, self.window.path("first.txt"))
+        }
+    }
+
+    func testTheCloseButtonClosesAndDoesNotSelect() throws {
+        try openProject()
+        openTabs()
+        window.takePresses()
+        window.open("same.txt")
+        let tab = try frame("same.txt")
+        try press(CGPoint(x: tab.maxX - 12, y: tab.midY)) {
+            XCTAssertNotNil(self.window.services.documents.all[self.window.path("same.txt")], "closed before the button is let go")
+        }
+        XCTAssertTrue(window.wait { self.window.services.documents.all[self.window.path("same.txt")] == nil })
+        window.settle(0.5)
+        XCTAssertNotEqual(window.services.selection.path, window.path("same.txt"), "the press opened the closed tab again")
+    }
+
+    func testVoiceOverReadsPressesAndClosesATab() throws {
+        try openProject()
+        openTabs()
+        for name in names {
+            let tabs = try tabElements(name)
+            XCTAssertEqual(tabs.count, 1, name)
+            XCTAssertEqual(tabs.first?.accessibilityRole(), .button, name)
+            XCTAssertEqual(tabs.first?.isAccessibilitySelected(), name == "second.txt", name)
+            XCTAssertEqual(tabs.first?.accessibilityCustomActions()?.map(\.name), [L10n.TabBar.closeTab], name)
+        }
+        XCTAssertEqual(try tabElements("same.txt").first?.accessibilityPerformPress(), true)
+        XCTAssertTrue(window.wait { self.window.services.selection.path == self.window.path("same.txt") })
+        let close = try XCTUnwrap(tabElements("same.txt").first?.accessibilityCustomActions()?.first)
+        if let handler = close.handler { _ = handler() } else { _ = close.target?.perform(close.selector, with: close) }
+        XCTAssertTrue(window.wait { self.window.services.documents.all[self.window.path("same.txt")] == nil })
+    }
+
+    func testADragNeedsAFewPointsAndNeverStartsOnTheCloseButton() throws {
+        final class Area: TabPressArea.PressView {
+            var drags = 0
+            override func startDrag(_ press: NSEvent) { drags += 1 }
+        }
+        var presses = 0, doubleClicks = 0, middleClicks = 0
+        let view = Area(area: TabPressArea(
+            path: "/a", hasCloseButton: true,
+            onPress: { presses += 1 }, onDoubleClick: { doubleClicks += 1 }, onMiddleClick: { middleClicks += 1 }
+        ))
+        view.frame = CGRect(x: 0, y: 0, width: 100, height: 26)
+        func event(_ type: NSEvent.EventType, _ x: CGFloat, clicks: Int = 1) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: CGPoint(x: x, y: 13), modifierFlags: [], timestamp: 0,
+                windowNumber: 0, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1
+            ))
+        }
+        view.mouseDown(with: try event(.leftMouseDown, 30))
+        XCTAssertEqual(presses, 1)
+        view.mouseDragged(with: try event(.leftMouseDragged, 32))
+        XCTAssertEqual(view.drags, 0, "a shaky click")
+        view.mouseDragged(with: try event(.leftMouseDragged, 36))
+        view.mouseDragged(with: try event(.leftMouseDragged, 60))
+        XCTAssertEqual(view.drags, 1)
+
+        view.mouseDown(with: try event(.leftMouseDown, 30, clicks: 2))
+        XCTAssertEqual([presses, doubleClicks, middleClicks], [2, 1, 0])
+        XCTAssertNotNil(view.hitTest(CGPoint(x: 30, y: 13)))
+        XCTAssertNil(view.hitTest(CGPoint(x: 88, y: 13)), "the close button takes its own presses")
+    }
+
     private let names = ["same.txt", "first.txt", "second.txt"]
 
     private func openProject() throws {
@@ -151,9 +232,27 @@ final class TabStripTests: XCTestCase {
         try frame(L10n.Accessibility.quickOpen).minX - frame(L10n.RunConfigurations.runSelected).maxX
     }
 
-    /// From the name of the last tab to its close button.
-    private func lastTab(_ name: String) throws -> CGRect {
-        try frame(name).union(try frame(L10n.TabBar.closeTab))
+    /// The whole tab is one element, with its close button.
+    private func lastTab(_ name: String) throws -> CGRect { try frame(name) }
+
+    private func press(_ point: CGPoint, button: NSEvent.EventType = .leftMouseDown, whileDown check: () -> Void = {}) throws {
+        let host = try XCTUnwrap(window.hosting.window)
+        for type in [button, .leftMouseUp] {
+            host.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: host.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            )))
+            window.settle(0.3)
+            if type == button { check() }
+        }
+    }
+
+    private func tabElements(_ name: String) throws -> [NSAccessibilityProtocol] {
+        let host = try XCTUnwrap(window.hosting.window)
+        window.hosting.layoutSubtreeIfNeeded()
+        return AccessibilityProbe.elements(name, in: window.hosting).filter {
+            host.convertFromScreen($0.accessibilityFrame()).minY > window.hosting.frame.maxY - 45
+        }
     }
 
     /// Of the last element in the header with this label or text, in the window.
