@@ -11,9 +11,10 @@ on:
   workflow_dispatch:
 
 concurrency:
-  # Each merge gets its own run: GitHub keeps one waiting run per group, so merges
-  # in a row replaced each other and a broken main went unseen.
-  group: public-ci-${{ github.event_name == 'push' && github.sha || github.ref }}
+  # Merges share one group: the run that started finishes, and GitHub keeps only the
+  # newest of those waiting. Canceling the started one could leave main without a
+  # result for as long as merges keep coming.
+  group: public-ci-${{ github.event_name == 'push' && 'merges' || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
