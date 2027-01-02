@@ -241,23 +241,12 @@ final class PersonaHandoffActionStore {
 
     func append(_ record: PersonaHandoffActionRecord) throws {
         try queue.sync {
-            try BurinGitignoreManager.ensureProjectBurinSubdirectory(
-                projectRoot: projectRoot,
-                relativePath: "handoffs"
-            )
             let encoder = JSONEncoder()
             encoder.dateEncodingStrategy = .iso8601
             let data = try encoder.encode(record)
             guard var line = String(data: data, encoding: .utf8) else { return }
             line.append("\n")
-            if FileManager.default.fileExists(atPath: fileURL.path) {
-                let handle = try FileHandle(forWritingTo: fileURL)
-                defer { try? handle.close() }
-                try handle.seekToEnd()
-                try handle.write(contentsOf: Data(line.utf8))
-            } else {
-                try line.write(to: fileURL, atomically: true, encoding: .utf8)
-            }
+            try ProjectHousekeeping.append(Data(line.utf8), to: ".burin/handoffs/actions.jsonl", in: projectRoot)
         }
     }
 

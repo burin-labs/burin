@@ -4,6 +4,7 @@
 //
 
 import Foundation
+import BurinServices
 import CanvasCore
 import CollaborationEngine
 import BurinCore

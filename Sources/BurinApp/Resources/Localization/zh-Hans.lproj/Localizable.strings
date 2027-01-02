@@ -898,6 +898,8 @@
 "Could not save privacy choices. Check that your Burin settings file is writable." = "无法保存隐私选项。请检查你的 Burin 设置文件是否可写。";
 "Could not save your note: no session is running." = "无法保存你的备注：当前没有会话在运行。";
 "Could not save your note: this agent does not support audit notes." = "无法保存你的备注：此代理不支持审计备注。";
+"Burin can't save its data for this project" = "Burin 无法保存此项目的数据";
+"%@ is a link. Replace it with a real folder." = "%1$@ 是链接。请将其替换为真实文件夹。";
 "Could not write theme file: %@" = "无法写入主题文件：%1$@";
 "Couldn't load the marketplace" = "无法加载应用市场";
 "Craft what you love." = "打造你所热爱的事物。";

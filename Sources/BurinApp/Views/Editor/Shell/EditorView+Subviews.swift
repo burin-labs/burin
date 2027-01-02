@@ -6,6 +6,7 @@
 import SwiftUI
 import LSPClient
 import BurinCore
+import BurinServices
 import CanvasCore
 
 struct EditorView: View {

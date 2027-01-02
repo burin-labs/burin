@@ -898,6 +898,8 @@
 "Could not save privacy choices. Check that your Burin settings file is writable." = "Could not save privacy choices. Check that your Burin settings file is writable.";
 "Could not save your note: no session is running." = "Could not save your note: no session is running.";
 "Could not save your note: this agent does not support audit notes." = "Could not save your note: this agent does not support audit notes.";
+"Burin can't save its data for this project" = "Burin can't save its data for this project";
+"%@ is a link. Replace it with a real folder." = "%1$@ is a link. Replace it with a real folder.";
 "Could not write theme file: %@" = "Could not write theme file: %1$@";
 "Couldn't load the marketplace" = "Couldn't load the marketplace";
 "Craft what you love." = "Craft what you love.";

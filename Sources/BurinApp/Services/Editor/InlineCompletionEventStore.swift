@@ -40,7 +40,7 @@ final class InlineCompletionEventStore {
             record: record,
             usage: usage
         )
-        appendLine(line, to: eventsURL(projectRoot: projectRoot), projectRoot: projectRoot)
+        appendLine(line, to: Self.eventsPath, projectRoot: projectRoot)
     }
 
     func recordUsage(_ record: InlineCompletionUsageRecord) {
@@ -50,7 +50,7 @@ final class InlineCompletionEventStore {
                 provider: record.provider, model: record.model, sessionID: record.sessionID,
                 contextHash: record.contextHash, usage: record.usage
             ),
-            to: usageURL(projectRoot: projectRoot),
+            to: Self.usagePath,
             projectRoot: projectRoot
         )
     }
@@ -68,40 +68,22 @@ final class InlineCompletionEventStore {
             decisionLatencyMs: decisionLatencyMs,
             timestamp: timestamp
         )
-        appendLine(line, to: eventsURL(projectRoot: projectRoot), projectRoot: projectRoot)
+        appendLine(line, to: Self.eventsPath, projectRoot: projectRoot)
     }
 
     func eventsURL(projectRoot: String) -> URL {
-        URL(fileURLWithPath: projectRoot)
-            .appendingPathComponent(".burin", isDirectory: true)
-            .appendingPathComponent("completions", isDirectory: true)
-            .appendingPathComponent("events.ndjson", isDirectory: false)
+        URL(fileURLWithPath: projectRoot).appendingPathComponent(Self.eventsPath)
     }
 
-    private func usageURL(projectRoot: String) -> URL {
-        URL(fileURLWithPath: projectRoot)
-            .appendingPathComponent(".burin", isDirectory: true)
-            .appendingPathComponent("usage.ndjson", isDirectory: false)
-    }
+    private static let eventsPath = ".burin/completions/events.ndjson"
+    private static let usagePath = ".burin/usage.ndjson"
 
-    private func appendLine<T: Encodable>(_ value: T, to url: URL, projectRoot: String) {
+    private func appendLine<T: Encodable>(_ value: T, to path: String, projectRoot: String) {
         do {
-            try BurinGitignoreManager.ensureProjectBurinDirectory(projectRoot: projectRoot)
-            try fileManager.createDirectory(
-                at: url.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
             let data = try Self.jsonEncoder.encode(value)
             var line = data
             line.append(0x0A)
-            if fileManager.fileExists(atPath: url.path) {
-                let handle = try FileHandle(forWritingTo: url)
-                defer { try? handle.close() }
-                try handle.seekToEnd()
-                try handle.write(contentsOf: line)
-            } else {
-                try line.write(to: url, options: .atomic)
-            }
+            try ProjectHousekeeping.append(line, to: path, in: projectRoot)
         } catch {
             logger.error("Failed to append inline completion event: \(error.localizedDescription)")
         }

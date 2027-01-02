@@ -898,6 +898,8 @@
 "Could not save privacy choices. Check that your Burin settings file is writable." = "Die Datenschutzeinstellungen konnten nicht gespeichert werden. Stellen Sie sicher, dass Ihre Burin-Einstellungsdatei beschreibbar ist.";
 "Could not save your note: no session is running." = "Ihre Notiz konnte nicht gespeichert werden: Es läuft keine Sitzung.";
 "Could not save your note: this agent does not support audit notes." = "Ihre Notiz konnte nicht gespeichert werden: Dieser Agent unterstützt keine Audit-Notizen.";
+"Burin can't save its data for this project" = "Burin kann seine Daten für dieses Projekt nicht speichern";
+"%@ is a link. Replace it with a real folder." = "%1$@ ist ein Link. Ersetze ihn durch einen echten Ordner.";
 "Could not write theme file: %@" = "Themendatei konnte nicht geschrieben werden: %1$@";
 "Couldn't load the marketplace" = "Der Marketplace konnte nicht geladen werden";
 "Craft what you love." = "Gestalte, was du liebst.";

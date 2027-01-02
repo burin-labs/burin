@@ -898,6 +898,8 @@
 "Could not save privacy choices. Check that your Burin settings file is writable." = "プライバシー設定を保存できませんでした。Burin の設定ファイルが書き込み可能か確認してください。";
 "Could not save your note: no session is running." = "メモを保存できませんでした: 実行中のセッションがありません。";
 "Could not save your note: this agent does not support audit notes." = "メモを保存できませんでした: このエージェントは監査メモをサポートしていません。";
+"Burin can't save its data for this project" = "Burin はこのプロジェクトのデータを保存できません";
+"%@ is a link. Replace it with a real folder." = "%1$@ はリンクです。実際のフォルダーに置き換えてください。";
 "Could not write theme file: %@" = "テーマファイルを書き込めませんでした: %1$@";
 "Couldn't load the marketplace" = "マーケットプレイスを読み込めませんでした";
 "Craft what you love." = "好きなものを、思いどおりに作ろう。";

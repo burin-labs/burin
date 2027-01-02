@@ -786,6 +786,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
             }
         }
 
+        NotificationManager.shared.reportLinkedFolders()
+
         // Register bundled fonts (e.g. JetBrains Mono Nerd Font)
         FontManager.shared.registerBundledFonts()
         let canUseNotifications = !EditorAutomationSettings.isEnabled && SystemNotificationSupport.canUseUserNotifications()

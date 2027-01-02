@@ -897,6 +897,8 @@
 "Could not save privacy choices. Check that your Burin settings file is writable." = "Не удалось сохранить настройки конфиденциальности. Проверьте, что файл настроек Burin доступен для записи.";
 "Could not save your note: no session is running." = "Не удалось сохранить заметку: сессия не запущена.";
 "Could not save your note: this agent does not support audit notes." = "Не удалось сохранить заметку: этот агент не поддерживает служебные заметки.";
+"Burin can't save its data for this project" = "Burin не может сохранить свои данные для этого проекта";
+"%@ is a link. Replace it with a real folder." = "%1$@ является ссылкой. Замените её обычной папкой.";
 "Could not write theme file: %@" = "Не удалось записать файл темы: %1$@";
 "Couldn't load the marketplace" = "Не удалось загрузить Marketplace";
 "Craft what you love." = "Создавайте то, что любите.";

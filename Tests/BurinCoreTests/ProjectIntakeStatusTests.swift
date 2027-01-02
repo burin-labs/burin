@@ -61,6 +61,15 @@ final class ProjectIntakeStatusTests: XCTestCase {
             atomically: true,
             encoding: .utf8
         )
+        try "# a note of the person's own\n".write(
+            toFile: (digestsDir as NSString).appendingPathComponent("note.md"),
+            atomically: true,
+            encoding: .utf8
+        )
+        try ContextDigestManifest(
+            enrichmentContractVersion: DirectoryMetadataStore.currentEnrichmentContractVersion,
+            files: ["typescript.md"]
+        ).save(projectRoot: tempDir)
 
         let scanResult = makeFixtureScanResult(projectRoot: tempDir)
         let status = ProjectIntakeStatus.capture(projectRoot: tempDir, scanResult: scanResult)
