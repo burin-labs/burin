@@ -7,7 +7,7 @@ import XCTest
 @MainActor
 final class OtherModelButtonTests: XCTestCase {
     private let choose = "Choose a model"
-    private let retry = "Retry from here"
+    private let retry = L10n.Chat.sendAgain
 
     func testTheChatOffersAModelAndThenTheRetryUntilTheNextMessage() throws {
         AccessibilityProbe.enable()
@@ -43,13 +43,28 @@ final class OtherModelButtonTests: XCTestCase {
         for entry in [unsent, notice] { pane.manager.tree.append(entry: entry, parentId: nil) }
         pane.settle()
         XCTAssertEqual(buttons(choose, in: pane), 1)
-        XCTAssertTrue(pane.manager.canRetryUnsent(unsent), "the message lost its own retry")
+        XCTAssertTrue(pane.manager.canRetry(unsent), "the message lost its own retry")
 
         pane.manager.tree.updateEntry(id: notice.id) { $0.stoppedModel = self.otherModel }
         pane.settle()
         XCTAssertEqual(buttons(choose, in: pane), 0)
+        XCTAssertEqual(buttons(retry, in: pane), 1)
+    }
+
+    func testAStoredMessageWithoutAnAnswerHasOneRetry() throws {
+        AccessibilityProbe.enable()
+        let pane = try MountedAssistantPane(messageCount: 2)
+        defer { pane.close() }
+        var waiting = message("First")
+        waiting.callerMessageId = "saved"
+        let notice = stopped(on: otherModel)
+        for entry in [waiting, notice] { pane.manager.tree.append(entry: entry, parentId: nil) }
+        pane.settle()
+        XCTAssertEqual(pane.manager.missingReply(to: waiting), L10n.Chat.noAnswer)
+        XCTAssertEqual(buttons(retry, in: pane), 1)
+        pane.manager.tree.append(entry: message("Second"), parentId: nil)
+        pane.settle()
         XCTAssertEqual(buttons(retry, in: pane), 0)
-        XCTAssertEqual(buttons(L10n.Chat.sendAgain, in: pane), 0)
     }
 
     func testAgentModeOffersTheSame() throws {

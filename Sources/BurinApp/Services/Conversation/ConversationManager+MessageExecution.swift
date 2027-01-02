@@ -63,12 +63,25 @@ extension ConversationManager {
         userEntry.stream = .conversation
         userEntry.displayText = staged.displayText
         userEntry.userTurnContent = assemblePrompt(text, staged: staged)
+        tree.append(entry: userEntry, parentId: nil)
+        appendConversationLogEntry(userEntry)
         // Disable duplicate submissions while turn preparation awaits.
         runtimeState.activeExecutionState = .localStarting
         isProcessing = true
         isCancelling = false
         reportTurnAdmission(true)
-        // Awaited before the ownership check below so a stop during the scan is honored.
+        let stored = await saveBeforeTurn(userEntry)
+        // Stop can interrupt preparation before the turn has a chance to
+        // store the message. Only the original chat can offer to send it again.
+        defer {
+            if !stored && !ownsExecution(staged) && staged.projectRoot == projectRoot
+                && staged.conversationID == draftConversationID && !isBeingDeleted,
+               let entry = tree.nodes[userEntry.id]?.entry, entry.origin == .ideUser,
+               entry.historyAnchor == nil, entry.callerMessageId == nil {
+                markUnsent(userEntry.id)
+            }
+        }
+        guard ownsExecution(staged) else { return }
         let siblingProjectReminders = await siblingProjectIndexService.reminders(
             forMessage: text,
             workspaceRoot: projectRoot,
@@ -82,9 +95,6 @@ extension ConversationManager {
             if let pending = pendingCanonicalAcceptance { completeCanonicalAcceptance(messageID: pending.id, accepted: false) }
             return
         }
-        tree.append(entry: userEntry, parentId: nil)
-        appendConversationLogEntry(userEntry)
-
         // Clear the previous turn's sitrep card so the new turn starts fresh.
         sitrepCard = nil
         PendingEditsManager.shared.beginReviewTurn()
@@ -95,7 +105,10 @@ extension ConversationManager {
             // Host reminders flow into the next VM start via
             // `session/remind` so they land as lifecycle events instead
             // of mutating the user message.
-            await runAgentLoop(preSessionReminders: preSessionReminders, userEntryID: userEntry.id)
+            await runAgentLoop(
+                preSessionReminders: preSessionReminders, userEntryID: userEntry.id,
+                delivery: stored ? .continueSaved : .send
+            )
             await keepIfUnsent(userEntry.id)
             guard staged.conversationID == draftConversationID, staged.executionGeneration == executionGeneration else { return }
             isProcessing = false

@@ -4480,6 +4480,90 @@ public func FfiConverterTypeRouteReadinessState_lower(_ value: RouteReadinessSta
 
 
 public 
+enum SaveMessageError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
+
+    
+    
+    /**
+     * Another writer has the chat, such as a reply that is still ending.
+     */
+    case InUse
+    case Failed(reason: String
+    )
+
+    
+
+    
+
+    
+    public var errorDescription: String? {
+        String(reflecting: self)
+    }
+    
+}
+
+#if compiler(>=6)
+extension SaveMessageError: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSaveMessageError: FfiConverterRustBuffer {
+    typealias SwiftType = SaveMessageError
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SaveMessageError {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        
+
+        
+        case 1: return .InUse
+        case 2: return .Failed(
+            reason: try FfiConverterString.read(from: &buf)
+            )
+
+         default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: SaveMessageError, into buf: inout [UInt8]) {
+        switch value {
+
+        
+
+        
+        
+        case .InUse:
+            writeInt(&buf, Int32(1))
+        
+        
+        case let .Failed(reason):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(reason, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSaveMessageError_lift(_ buf: RustBuffer) throws -> SaveMessageError {
+    return try FfiConverterTypeSaveMessageError.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSaveMessageError_lower(_ value: SaveMessageError) -> RustBuffer {
+    return FfiConverterTypeSaveMessageError.lower(value)
+}
+
+
+public 
 enum SkillCatalogError: Swift.Error, Equatable, Hashable, Foundation.LocalizedError {
 
     
@@ -5328,6 +5412,25 @@ public func removePermissionPolicyRule(projectRoot: String, policyPath: String, 
     )
 })
 }
+/**
+ * Save a message to a chat no turn is running in, and return its place in the
+ * chat's history. The turn that is sent with `message_id` continues it.
+ * `content` is the JSON list of content blocks that turn would carry, and
+ * `is_new` says that `session_id` was just made up for a new chat.
+ */
+public func saveMessageBeforeTurn(projectRoot: String, stateRoot: String, sessionId: String, isNew: Bool, messageId: String, content: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeSaveMessageError_lift) {
+        uniffiCallStatus in
+    uniffi_burin_host_core_ffi_fn_func_save_message_before_turn(
+        FfiConverterString.lower(projectRoot),
+        FfiConverterString.lower(stateRoot),
+        FfiConverterString.lower(sessionId),
+        FfiConverterBool.lower(isNew),
+        FfiConverterString.lower(messageId),
+        FfiConverterString.lower(content),uniffiCallStatus
+    )
+})
+}
 public func sessionInputErrorMessage(error: InputManagerError) -> String  {
     return try!  FfiConverterString.lift(try! rustCall() {
         uniffiCallStatus in
@@ -5480,6 +5583,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_burin_host_core_ffi_checksum_func_remove_permission_policy_rule() != 64742) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_burin_host_core_ffi_checksum_func_save_message_before_turn() != 3091) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_burin_host_core_ffi_checksum_func_session_input_error_message() != 53561) {

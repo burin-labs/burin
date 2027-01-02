@@ -177,11 +177,13 @@ public final class HarnVMBridge: @unchecked Sendable {
         projectRoot: String,
         promptContent: [HarnValue]? = nil,
         promptMessageId: String? = nil,
+        cutBeforeMessageId: String? = nil,
         sessionStart: HarnSessionStart = .new,
         preSessionReminders: [ReminderSpec] = [],
         agentMode: String? = nil,
         sessionInputs: HostSessionInputs? = nil,
         onSessionReady: (@Sendable (String) async -> Void)? = nil,
+        onHistoryCut: (@MainActor @Sendable () -> Void)? = nil,
         onPromptDispatched: (@Sendable () -> Void)? = nil
     ) async throws {
         let sessionCWD = try Self.agentWorkspaceRoot(projectRoot: projectRoot, environment: config.extraEnvironment)
@@ -192,6 +194,9 @@ public final class HarnVMBridge: @unchecked Sendable {
                 pendingFlowAtomNotifications.removeAll()
             }
             sessionId = nil
+            // A retry that cuts history changes the stored boundary. Load the
+            // full chat before the cut so Harn never resumes a stale snapshot.
+            if cutBeforeMessageId != nil { closedSessionContinuation = nil }
             activePromptMessageId = promptMessageId ?? UUID().uuidString
             flowAtomStreamReady = false
         }
@@ -223,6 +228,17 @@ public final class HarnVMBridge: @unchecked Sendable {
         guard let sid = sessionId else { throw HarnVMError.encodingFailed }
         turnLifecycleLog.info("start: session open")
         await onSessionReady?(sid)
+        if let cutBeforeMessageId {
+            do {
+                _ = try await sendRequest(
+                    method: ACPAgentMethod.sessionTruncate.rawValue,
+                    params: .object(["sessionId": .string(sid), "beforeMessageId": .string(cutBeforeMessageId)])
+                )
+            } catch HarnVMError.rpcError {
+                throw HarnVMError.historyBoundaryUnavailable
+            }
+            await onHistoryCut?()
+        }
         if let sessionInputs {
             try await synchronizeSessionInputs(sessionInputs)
         }

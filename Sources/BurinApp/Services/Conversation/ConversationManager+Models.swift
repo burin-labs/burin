@@ -167,7 +167,7 @@ struct ChatEntry: Identifiable {
     var isInternalStep: Bool = false
     /// Expandable debug detail (full prompt/response text)
     var debugDetail: String?
-    /// Wire `messageId` of a message sent mid-turn, set when it is sent.
+    /// Wire `messageId` of a message sent mid-turn or sent again, set when it is sent.
     /// Reconciles the bubble against Harn's `user_message` update.
     var injectMessageId: String?
     var historyAnchor: HarnHistoryAnchor?

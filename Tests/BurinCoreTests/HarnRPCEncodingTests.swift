@@ -60,6 +60,10 @@ final class HarnRPCEncodingTests: XCTestCase {
         ])
     }
 
+    func testAnExplicitlyEmptyPromptContinuesTheStoredMessage() {
+        XCTAssertEqual(HarnVMBridge.sessionPromptBlocks(task: "already saved", promptContent: []), [])
+    }
+
     func testSessionPromptBlocksPreserveStructuredContent() {
         let blocks = HarnVMBridge.sessionPromptBlocks(
             task: "Describe the image",

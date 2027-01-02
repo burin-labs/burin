@@ -58,8 +58,8 @@ struct ChatEntryView: View {
     let entry: ChatEntry
     var projectRoot: String = ""
     var onRollback: ((UUID) -> Void)?
+    var missingReply: String?
     var onRetry: (() -> Void)?
-    var canRetryUnsent = false
     /// Set on the row of a stopped run that can be retried.
     var retries: ConversationManager?
     var onStartSideChat: (() -> Void)?
@@ -96,8 +96,8 @@ struct ChatEntryView: View {
                         text: entry.displayText ?? entry.text,
                         entryId: entry.id,
                         injectState: entry.injectState,
-                        isUnsent: entry.isUnsent,
-                        onRetryUnsent: canRetryUnsent ? onRetry : nil,
+                        missingReply: missingReply,
+                        onRetryUnsent: onRetry,
                         canRewind: entry.historyAnchor != nil && entry.callerMessageId != nil,
                         onRollback: onRollback,
                         onStartSideChat: onStartSideChat,
@@ -142,7 +142,7 @@ struct ChatEntryView: View {
                             .contextMenu {
                                 sideChatAction
                                 if !entry.isStreaming {
-                                    Button(L10n.Chat.retryFromHere) { onRetry?() }
+                                    if let onRetry { Button(L10n.Chat.sendAgain, action: onRetry) }
                                     Button(L10n.Chat.captureHypothesis) {
                                         postHypothesisCapture(
                                             entry: entry,
@@ -271,7 +271,7 @@ struct UserMessageView: View {
     let text: String
     let entryId: UUID
     var injectState: ChatEntryInjectState?
-    var isUnsent = false
+    var missingReply: String?
     var onRetryUnsent: (() -> Void)?
     /// Harn's history holds this message, so the conversation can fork before it.
     var canRewind = false
@@ -328,7 +328,7 @@ struct UserMessageView: View {
         case .revoked:
             return ", revoked before delivery"
         case .delivered, .none:
-            return isUnsent ? ", \(L10n.Chat.notSent)" : ""
+            return missingReply.map { ", \($0)" } ?? ""
         }
     }
 
@@ -364,25 +364,29 @@ struct UserMessageView: View {
         HStack(alignment: .top, spacing: BurinSpacing.sm) {
             Spacer(minLength: 30)
             VStack(alignment: .trailing, spacing: BurinSpacing.xs) {
-                ForEach(segments) { segment in
-                    switch segment.kind {
-                    case .text:
-                        Text(segment.displayText)
-                            .font(.burin(BurinFontSize.bodyLarge))
-                            .strikethrough(bubbleStrikethrough)
-                            .textSelection(.enabled)
-                            .padding(BurinSpacing.sm)
-                            .background(BurinColors.diffChanged)
-                            .continuousCornerRadius(BurinCornerRadius.lg)
-                            .opacity(bubbleOpacity)
-                    case .fileAttachment(let fileName):
-                        CollapsedFileAttachmentView(fileName: fileName, fullContent: segment.displayText)
-                            .opacity(bubbleOpacity)
+                VStack(alignment: .trailing, spacing: BurinSpacing.xs) {
+                    ForEach(segments) { segment in
+                        switch segment.kind {
+                        case .text:
+                            Text(segment.displayText)
+                                .font(.burin(BurinFontSize.bodyLarge))
+                                .strikethrough(bubbleStrikethrough)
+                                .textSelection(.enabled)
+                                .padding(BurinSpacing.sm)
+                                .background(BurinColors.diffChanged)
+                                .continuousCornerRadius(BurinCornerRadius.lg)
+                                .opacity(bubbleOpacity)
+                        case .fileAttachment(let fileName):
+                            CollapsedFileAttachmentView(fileName: fileName, fullContent: segment.displayText)
+                                .opacity(bubbleOpacity)
+                        }
                     }
+                    inlineStateBadge
+                        .accessibilityHidden(true)
                 }
-                inlineStateBadge
-                    .accessibilityHidden(true)
-                if isUnsent { MessageRetryLine(text: L10n.Chat.notSent, onRetry: onRetryUnsent) }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("User message: \(text)\(accessibilityStateSuffix)")
+                if let missingReply { MessageRetryLine(text: missingReply, onRetry: onRetryUnsent) }
                 if canPreviewTurnRewind {
                     Button(action: { onPreviewTurnRewind?(entryId) }, label: {
                         Image(systemName: "arrow.uturn.backward.circle")
@@ -396,8 +400,6 @@ struct UserMessageView: View {
                     .accessibilityLabel("Rewind to before this turn")
                 }
             }
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel("User message: \(text)\(accessibilityStateSuffix)")
             .contextMenu {
                 if let onStartSideChat {
                     Button("Open agent pane from here", action: onStartSideChat)

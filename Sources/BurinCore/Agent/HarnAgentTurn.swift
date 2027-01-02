@@ -54,6 +54,8 @@ public final class HarnAgentTurn: Sendable {
         public let projectRoot: String
         public let promptContent: [HarnValue]?
         public let promptMessageId: String?
+        /// The message this turn sends anew. Harn drops it and everything after it first.
+        public let cutBeforeMessageId: String?
         public let sessionStart: HarnSessionStart
         public let preSessionReminders: [ReminderSpec]
         public let agentMode: String?
@@ -62,6 +64,8 @@ public final class HarnAgentTurn: Sendable {
         public let sessionInputs: HostSessionInputs?
         /// Prepared before the prompt; the host settles it once it has released the runtime.
         public let usageSettlement: HarnInvocationUsage?
+        /// Fires once Harn no longer holds the message named by `cutBeforeMessageId`.
+        public let onHistoryCut: (@MainActor @Sendable () -> Void)?
         /// Fires once `session/prompt` is written, so a host can accept steering.
         public let onPromptDispatched: (@Sendable () -> Void)?
         /// Closes the host's steering window before waiting for child exit.
@@ -75,6 +79,7 @@ public final class HarnAgentTurn: Sendable {
             projectRoot: String,
             promptContent: [HarnValue]? = nil,
             promptMessageId: String? = nil,
+            cutBeforeMessageId: String? = nil,
             sessionStart: HarnSessionStart = .new,
             preSessionReminders: [ReminderSpec] = [],
             agentMode: String? = nil,
@@ -82,6 +87,7 @@ public final class HarnAgentTurn: Sendable {
             includeCanonicalRecap: Bool = false,
             sessionInputs: HostSessionInputs? = nil,
             usageSettlement: HarnInvocationUsage? = nil,
+            onHistoryCut: (@MainActor @Sendable () -> Void)? = nil,
             onPromptDispatched: (@Sendable () -> Void)? = nil,
             onPromptFinished: (@MainActor () -> Void)? = nil,
             onStoppedTurn: (@MainActor () -> Void)? = nil
@@ -91,6 +97,7 @@ public final class HarnAgentTurn: Sendable {
             self.projectRoot = projectRoot
             self.promptContent = promptContent
             self.promptMessageId = promptMessageId
+            self.cutBeforeMessageId = cutBeforeMessageId
             self.sessionStart = sessionStart
             self.preSessionReminders = preSessionReminders
             self.agentMode = agentMode
@@ -98,6 +105,7 @@ public final class HarnAgentTurn: Sendable {
             self.includeCanonicalRecap = includeCanonicalRecap
             self.sessionInputs = sessionInputs
             self.usageSettlement = usageSettlement
+            self.onHistoryCut = onHistoryCut
             self.onPromptDispatched = onPromptDispatched
             self.onPromptFinished = onPromptFinished
             self.onStoppedTurn = onStoppedTurn
@@ -234,6 +242,7 @@ public final class HarnAgentTurn: Sendable {
                 projectRoot: request.projectRoot,
                 promptContent: request.promptContent,
                 promptMessageId: request.promptMessageId,
+                cutBeforeMessageId: request.cutBeforeMessageId,
                 sessionStart: request.sessionStart,
                 preSessionReminders: request.preSessionReminders,
                 agentMode: request.agentMode,
@@ -241,6 +250,7 @@ public final class HarnAgentTurn: Sendable {
                 onSessionReady: { sessionID in
                     await request.usageSettlement?.prepare(sessionID: sessionID, sessionStart: request.sessionStart)
                 },
+                onHistoryCut: request.onHistoryCut,
                 onPromptDispatched: request.onPromptDispatched
             )
         } catch {

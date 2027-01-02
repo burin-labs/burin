@@ -38,6 +38,7 @@ mod message_receipt;
 mod monitor;
 mod permission;
 mod policy_store;
+mod saved_message;
 mod session_inputs;
 mod skills;
 mod workspace_trust;

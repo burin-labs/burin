@@ -193,6 +193,26 @@ public struct HarnCanonicalSessionStore: Sendable {
         }
     }
 
+    /// Whether the session is still here. `listSessions` leaves out more than
+    /// deleted ones: the oldest past its limit, and those with nothing said.
+    public func hasSession(_ sessionID: String) throws -> Bool {
+        guard exists else { return false }
+        return try withReadOnlyDatabase { database in
+            let sql = "SELECT 1 FROM sessions WHERE id = ?1 AND status NOT IN ('soft_deleted', 'hard_deleted')"
+            var statement: OpaquePointer?
+            guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
+                throw HarnCanonicalSessionStoreError.prepare(Self.databaseMessage(database))
+            }
+            defer { sqlite3_finalize(statement) }
+            sqlite3_bind_text(statement, 1, sessionID, -1, sqliteTransient)
+            switch sqlite3_step(statement) {
+            case SQLITE_ROW: return true
+            case SQLITE_DONE: return false
+            default: throw HarnCanonicalSessionStoreError.query(Self.databaseMessage(database))
+            }
+        }
+    }
+
     /// Whether the session's newest goal record still names a goal, whoever wrote it.
     public func hasGoal(sessionID: String) throws -> Bool {
         guard exists else { return false }
@@ -216,7 +236,8 @@ public struct HarnCanonicalSessionStore: Sendable {
     }
 
     /// Caller IDs correlate authored turns. Multiple matches stay visible:
-    /// an ID alone is never unique admission authority.
+    /// an ID alone is never unique admission authority. A row that a pipeline's
+    /// version of the same message replaced is not one of them.
     public func userMessages(callerID: String, resourceURI: String? = nil) throws -> [UserMessage] {
         guard exists else { throw HarnCanonicalSessionStoreError.open("The authored-message store is missing") }
         return try withReadOnlyDatabase { database in
@@ -232,6 +253,10 @@ public struct HarnCanonicalSessionStore: Sendable {
                            OR json_extract(c.value, '$._harn.source_content.resource.uri') = ?3
                    ))
                    AND json_extract(e.payload_json, '$.raw_message.role') = 'user'
+                   AND NOT EXISTS (
+                       SELECT 1 FROM session_events r
+                        WHERE r.session_id = e.session_id AND r.custom_kind = 'message_removed'
+                          AND json_extract(r.payload_json, '$.source_event_id') = json_extract(e.payload_json, '$.transcript_event.id'))
                    AND s.status NOT IN ('soft_deleted', 'hard_deleted')
                    AND (s.project_scope = ?2 OR (s.project_scope IS NULL AND s.cwd = ?2))
                  ORDER BY e.session_id, e.event_id

@@ -129,7 +129,7 @@ final class HarnCanonicalSessionStoreTests: XCTestCase {
             INSERT INTO session_events VALUES (
                 '11111111-1111-1111-1111-111111111111', 3, NULL, 'user',
                 'message', NULL,
-                '{"raw_message":{"role":"user","content":[{"type":"text","text":"exact authored drawing"}]}}',
+                '{"transcript_event":{"id":"first-source"},"raw_message":{"role":"user","content":[{"type":"text","text":"exact authored drawing"}]}}',
                 '{"message_id":"caller-a"}', 4000
             );
             INSERT INTO session_events VALUES (
@@ -155,6 +155,15 @@ final class HarnCanonicalSessionStoreTests: XCTestCase {
             );
             """)
         XCTAssertEqual(try store.userMessages(callerID: "caller-a").count, 2)
+        try execute(database, """
+            INSERT INTO session_events VALUES (
+                '11111111-1111-1111-1111-111111111111', 5, NULL, 'user',
+                'custom', 'message_removed', '{"source_event_id":"first-source"}', '{}', 6000
+            );
+            """)
+        XCTAssertEqual(try store.userMessages(callerID: "caller-a").map(\.eventID), [4])
+        XCTAssertTrue(try store.hasSession("fork-from-the-start"))
+        XCTAssertFalse(try store.hasSession("deleted"))
     }
 
     func testMissingStoreIsAnEmptyProjectionWithoutCreatingState() throws {

@@ -12,6 +12,7 @@ import BurinCore
 
 struct AgentMessageBubble: View {
     let entry: ChatEntry
+    var missingReply: String?
     var onRetryUnsent: (() -> Void)?
     /// Set on the row of a stopped run that can be retried.
     var retries: ConversationManager?
@@ -29,7 +30,7 @@ struct AgentMessageBubble: View {
                         .padding(.vertical, 10)
                         .background(BurinColors.accent.opacity(0.85))
                         .continuousCornerRadius(BurinCornerRadius.xl)
-                    if entry.isUnsent { MessageRetryLine(text: L10n.Chat.notSent, onRetry: onRetryUnsent) }
+                    if let missingReply { MessageRetryLine(text: missingReply, onRetry: onRetryUnsent) }
                 }
                 .frame(maxWidth: 600, alignment: .trailing)
             }
@@ -177,11 +178,11 @@ struct OtherModelButton: View {
 
     var body: some View {
         let isSameModel = registry.selectedModelId == stoppedModel.id && registry.selectedProvider == stoppedModel.provider
-        let isUnsent = conversation.entries.last { $0.kind == .userMessage }?.isUnsent == true
-        let next = isUnsent ? L10n.Chat.sendAgain : L10n.Chat.retryFromHere
-        let title = isSameModel ? L10n.Chat.chooseModel : next
+        let hasRetry = conversation.tree.lastActiveNode { $0.entry.kind == .userMessage }
+            .map { conversation.missingReply(to: $0.entry) != nil } ?? false
+        let title = isSameModel ? L10n.Chat.chooseModel : L10n.Chat.sendAgain
         VStack {
-            if isSameModel || !isUnsent {
+            if isSameModel || !hasRetry {
                 BurinActionButton(title: title, isCompact: true) {
                     if isSameModel { isChoosing = true } else { conversation.retryLastResponse() }
                 }

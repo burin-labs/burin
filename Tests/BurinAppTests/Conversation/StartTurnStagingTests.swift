@@ -102,7 +102,7 @@ final class StartTurnStagingTests: XCTestCase {
         XCTAssertTrue(conversation.entries.contains { $0.text.hasPrefix("Images weren't attached") })
     }
 
-    /// "Retry from here" on a sketch turn must re-send the sketch, not only
+    /// Retry on a sketch turn must re-send the sketch, not only
     /// the bubble's summary, including after a rollback to an earlier sketch,
     /// and must never attach one message's sketch to another.
     func testRetryAndRollbackUseTheAdmittedRowsContent() {
@@ -125,6 +125,28 @@ final class StartTurnStagingTests: XCTestCase {
         let replay = conversation.messageHistory.last?["content"] as? [[String: Any]]
         XCTAssertEqual(replay?.first?["uri"] as? String, "burin-sketch://s1")
         XCTAssertEqual(replay?.last?["text"] as? String, entry.userTurnContent?.prompt)
+    }
+
+    /// A retry sends the newest message, so an older answer must not offer it,
+    /// and a caveat or notice under the newest one must not take it away.
+    func testOnlyTheNewestAnswerOffersRetry() {
+        let suite = "StartTurnStagingTests-\(UUID().uuidString)"
+        let defaults = TestUserDefaults.suite(suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let conversation = ConversationManager(defaults: defaults)
+        conversation.entries = [
+            ChatEntry(kind: .userMessage, text: "one"), ChatEntry(kind: .assistantText, text: "first"),
+            ChatEntry(kind: .userMessage, text: "two"), ChatEntry(kind: .assistantText, text: "second"),
+            .uncheckedFinishNotice()
+        ]
+        conversation.appendTurnRewindNotice("Files were not changed.")
+        XCTAssertEqual(conversation.entries.filter { conversation.canRetry($0) }.map(\.text), ["second"])
+        var unsent = ChatEntry(kind: .userMessage, text: "three")
+        unsent.isUnsent = true
+        conversation.entries += [unsent]
+        XCTAssertEqual(conversation.entries.filter { conversation.canRetry($0) }.map(\.text), ["three"])
+        conversation.isProcessing = true
+        XCTAssertTrue(conversation.entries.filter { conversation.canRetry($0) }.isEmpty)
     }
 
     func testAssemblyBindsInputBeforeSuspensionAndPreservesLaterComposerDraft() {

@@ -16,7 +16,8 @@ enum HarnStderrEmission: Equatable, Sendable {
 
 extension HarnVMBridge {
     static func sessionPromptBlocks(task: String, promptContent: [HarnValue]? = nil) -> [ACPValue] {
-        if let promptContent, !promptContent.isEmpty {
+        // An explicit empty list asks Harn to continue a saved message by ID.
+        if let promptContent {
             return promptContent.map { $0.toACPValue() }
         }
         guard !task.isEmpty else { return [] }
