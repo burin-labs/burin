@@ -181,12 +181,12 @@ final class ConversationStreamingTests: XCTestCase {
         let targets = [0: "Question 0:", 151: "Answer 151.", 299: "Answer 299.", 40: "Question 40:"]
         for index in [0, 151, 299, 40] {
             try pane.jump(to: entries[index])
-            pane.waitForAnimations()
+            try pane.waitUntilListRests()
             let words = try pane.visibleWords()
             XCTAssertEqual(targets.filter { words.contains($0.value) }.map(\.key), [index], words)
         }
         try pane.follower().follow()
-        pane.waitForAnimations()
+        try pane.waitUntilListRests()
         XCTAssertTrue(try pane.visibleWords().contains("Answer 299"))
         XCTAssertLessThan(abs(try pane.distanceFromEnd()), 2)
     }
