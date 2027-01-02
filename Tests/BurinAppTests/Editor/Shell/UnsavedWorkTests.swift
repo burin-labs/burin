@@ -635,7 +635,8 @@ extension UnsavedWorkTests {
             ("Open Folder", { NotificationCenter.default.post(name: .openFolder, object: nil) }),
             ("a folder from Finder or a link", outside(.openProject(path: two))),
             ("a file from Finder or a link", outside(.openFile(path: two + "/notes.txt", projectPath: two))),
-            ("a task from a link", outside(.runAgentTask(prompt: "Go", projectPath: two, access: .readOnly))),
+            ("a task from Shortcuts", outside(.runAgentTask(prompt: "Go", projectPath: two, access: .readOnly))),
+            ("a task from a link", outside(.fillMessageBox(text: "Go", projectPath: two))),
             ("New Project", { window.files.openFolder(at: two) })
         ]
     }
