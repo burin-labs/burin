@@ -150,6 +150,8 @@ async fn turn(prompt: &str, model: Vec<Value>, answer: Vec<KeyCode>) -> Turn {
     .await
     .expect("session");
     responder.set_agent_session_id(Some(opened.session_id.clone()));
+    // Burin's own small calls name the chat's model, and fail without one.
+    responder.set_model("anthropic", "claude-haiku-5-5", None, None);
     let mut app = App::new_with_project_root(&root);
     app.session_id = Some(opened.session_id);
     app.host_session_controls = responder.session_controls();
