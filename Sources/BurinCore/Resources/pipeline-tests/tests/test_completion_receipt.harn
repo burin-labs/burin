@@ -157,17 +157,13 @@ pipeline test_the_receipt_reports_the_command_that_actually_ran() {
 
 pipeline test_the_terminal_cause_is_classified_not_scanned() {
   assert_eq(completion_receipt_terminal_cause("thrash_hard_stop", nil, false), "hard_stop")
-  assert_eq(
-    completion_receipt_terminal_cause("max_iterations", nil, false),
-    "budget_exhausted_stop",
-  )
   assert_eq(completion_receipt_terminal_cause("agent_timeout", nil, false), "timeout")
   assert_eq(completion_receipt_terminal_cause("tool_calls", {kind: "timeout"}, false), "timeout")
   assert_eq(completion_receipt_terminal_cause("end_turn", nil, true), "model_done")
 }
 
 pipeline test_a_spent_limit_does_not_become_a_voluntary_finish() {
-  for reason in ["llm_tokens", "total_budget_usd"] {
+  for reason in ["max_iterations", "llm_tokens", "total_budget_usd"] {
     assert_eq(
       completion_receipt_terminal_cause(reason, {kind: "policy_budget"}, true),
       "budget_exhausted_stop",
@@ -238,7 +234,11 @@ pipeline test_a_verifier_that_never_ran_is_not_a_verifier_that_went_red() {
   assert_eq(red_folded.terminal_cause, nil)
   // A stronger fact about the stop still wins. A budget ceiling explains why the
   // verifier never got its turn, and must not be overwritten by the consequence.
-  const starved = completion_receipt_with_run_terminal(blocked, "budget_exhausted", nil)
+  const starved = completion_receipt_with_run_terminal(
+    blocked,
+    "max_iterations",
+    {kind: "policy_budget"},
+  )
   assert_eq(starved.terminal_cause, "budget_exhausted_stop")
 }
 

@@ -571,8 +571,8 @@ fn budget_exhausted_message(turn: &AgentTurn) -> String {
     let setting = ceiling
         .and_then(|ceiling| ceiling.get("source"))
         .and_then(Value::as_str);
-    // Harn names a stop on spent dollars `llm_cost_usd` and a refusal of a call
-    // whose worst-case projection would cross the cap `total_budget_usd`.
+    // `total_budget_usd` names a cap a finished call spent, and a refusal of a
+    // call whose worst-case projection would cross it.
     let usd_kind = matches!(
         status.and_then(|s| s.kind.as_deref()),
         Some("llm_cost_usd" | "total_budget_usd")

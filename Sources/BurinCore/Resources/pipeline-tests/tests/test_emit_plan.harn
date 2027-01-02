@@ -128,6 +128,7 @@ pipeline test_run_turn_drives_emit_plan_and_terminates_after_success(harness: Ha
           || reason.contains("stop"),
         "stop_reason should reflect a tool-driven termination; got '${result?.stop_reason ?? ""}'",
       )
+      assert_eq(run?.terminal?.kind, "natural", "a finished plan must keep the run's typed ending")
       return nil
     },
   )
