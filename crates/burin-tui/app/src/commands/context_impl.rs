@@ -49,8 +49,12 @@ impl CommandContext for AppCommandContext<'_> {
             && !self.app.turn_waiting_for_checkpoint()
         {
             if let Some(objective) = super::session::session_goal_set_objective(args) {
+                // A stop hands back the queued command, which holds the objective.
+                let transport = self.transport;
                 self.app
-                    .submit_text_as_steer(self.transport, &objective, None, Some(&objective))
+                    .send_as_burin(|app| {
+                        app.submit_text_as_steer(transport, &objective, None, Some(&objective))
+                    })
                     .map_err(|error| error.to_string())?;
             }
         }
@@ -394,6 +398,7 @@ impl CommandContext for AppCommandContext<'_> {
                 burin_tui_util::localization::translate("Nothing to cancel.").to_string(),
             ));
         }
+        self.app.put_back_deferred_conversation_command();
         // Single shared teardown: answer a pending approval, notify harn, and
         // finalize the turn locally + mark any half-rendered tool call cancelled.
         let outcome = self
@@ -405,18 +410,11 @@ impl CommandContext for AppCommandContext<'_> {
                     error = error
                 )
             })?;
-        let mut notice = if outcome.interrupted {
+        Ok(Some(if outcome.interrupted {
             stand_down_prefix(&outcome)
         } else {
             burin_tui_util::localization::translate("Nothing to cancel.").to_string()
-        };
-        if let Some(command) = self.app.discard_deferred_conversation_command() {
-            notice.push_str(&burin_tui_util::localized_format!(
-                " Discarded queued {command}.",
-                command = command
-            ));
-        }
-        Ok(Some(notice))
+        }))
     }
 
     fn quit(&mut self) -> CommandResult {

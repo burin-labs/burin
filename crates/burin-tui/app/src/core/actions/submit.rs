@@ -166,24 +166,10 @@ fn submit_prompt_with_checkpoint_policy(
     };
     app.composer_menu = None;
     if let Some(parsed) = parse(&text) {
-        // A custom markdown command (#2220) renders its prompt template and
-        // submits it as a normal prompt turn. Builtins always win: the loader
-        // never registers a colliding name, and the registry is checked first.
-        if burin_tui_commands::resolve(&parsed.name).is_none() {
-            let rendered = app
-                .custom_commands
-                .iter()
-                .find(|command| command.name == parsed.name)
-                .map(|command| {
-                    burin_tui_commands::render_custom_command(&command.template, &parsed.args)
-                });
-            if let Some(rendered) = rendered {
-                return app.submit_text(transport, &rendered);
-            }
-        }
-        // It's a slash command — dispatch it against the real app stores/bridge.
-        dispatch_builtin_slash_command(app, transport, &parsed);
-        return Ok(());
+        app.command_line = Some(typed_prompt);
+        let result = run_slash_command(app, transport, &parsed);
+        app.command_line = None;
+        return result;
     }
     // Not a command: submit as a prompt turn. Record the raw typed line in the
     // project-local prompt history for Up/Down recall + Ctrl+R search (#4051).
@@ -203,12 +189,37 @@ fn submit_prompt_with_checkpoint_policy(
     // `git gc`) across the whole worktree: measured at ~2s on this repository
     // and unbounded when another Burin process holds the lock. Run inline, that
     // is exactly as long as the keyboard and the screen are dead.
-    start_prompt_checkpoint(app, text, blocks, typed_prompt);
+    start_prompt_checkpoint(app, text, blocks);
+    Ok(())
+}
+
+fn run_slash_command(
+    app: &mut App,
+    transport: &dyn AcpClientTransport,
+    parsed: &ParsedCommand,
+) -> Result<()> {
+    // A custom markdown command (#2220) renders its prompt template and
+    // submits it as a normal prompt turn. Builtins always win: the loader
+    // never registers a colliding name, and the registry is checked first.
+    if burin_tui_commands::resolve(&parsed.name).is_none() {
+        let rendered = app
+            .custom_commands
+            .iter()
+            .find(|command| command.name == parsed.name)
+            .map(|command| {
+                burin_tui_commands::render_custom_command(&command.template, &parsed.args)
+            });
+        if let Some(rendered) = rendered {
+            return app.submit_text(transport, &rendered);
+        }
+    }
+    // It's a slash command: dispatch it against the real app stores/bridge.
+    dispatch_builtin_slash_command(app, transport, parsed);
     Ok(())
 }
 
 /// Hand the pre-turn checkpoint to a worker and park the prompt until it lands.
-fn start_prompt_checkpoint(app: &mut App, text: String, blocks: Vec<Value>, typed_prompt: String) {
+fn start_prompt_checkpoint(app: &mut App, text: String, blocks: Vec<Value>) {
     // Answer Enter at once: the prompt goes on the transcript and the turn
     // clock starts now, not when the checkpoint lands a second or two later.
     // Until then the prompt looked swallowed. If the turn never starts, the
@@ -220,7 +231,6 @@ fn start_prompt_checkpoint(app: &mut App, text: String, blocks: Vec<Value>, type
     app.pending_checkpoint_submission = Some(PendingCheckpointSubmission {
         text,
         blocks,
-        typed_prompt,
         echoed_message_id,
         mode: app.runtime.mode(),
         ticket,
@@ -357,36 +367,26 @@ pub(in crate::core) fn settle_pending_checkpoint_submission(
     deliver_pending_checkpoint_submission(app, transport, ticket, outcome)
 }
 
-/// Details about work cancelled alongside a prompt waiting on its checkpoint.
-pub(in crate::core) struct CancelledCheckpointSubmission {
-    pub deferred_command: Option<String>,
-}
-
-/// Discard a prompt that is still waiting on its checkpoint, returning the text
-/// to the composer and dropping work queued behind the prompt.
-pub(in crate::core) fn cancel_pending_checkpoint_submission(
-    app: &mut App,
-) -> Option<CancelledCheckpointSubmission> {
-    let pending = app.pending_checkpoint_submission.take()?;
-    let deferred_command = app.discard_deferred_conversation_command();
+/// Withdraw a prompt that is still waiting on its checkpoint. It goes back to
+/// the composer, in front of a command put off until after it. Returns whether
+/// there was one.
+pub(in crate::core) fn cancel_pending_checkpoint_submission(app: &mut App) -> bool {
+    let Some(pending) = app.pending_checkpoint_submission.take() else {
+        return false;
+    };
+    app.put_back_deferred_conversation_command();
     withdraw_echoed_prompt(app, &pending);
-    Some(CancelledCheckpointSubmission { deferred_command })
+    true
 }
 
 /// Undo the early echo of a prompt whose turn never started: drop its bubble,
-/// stop the turn clock, and hand the typed text back to the composer.
-///
-/// The composer stays live during the checkpoint, so it may hold a new draft
-/// by now. That draft wins: the withdrawn prompt was recorded in prompt
-/// history on Enter, so Up recalls it, while overwriting the draft would lose
-/// it for good.
+/// stop the turn clock, and hand the message back to the composer, in front of
+/// a draft written since.
 fn withdraw_echoed_prompt(app: &mut App, pending: &PendingCheckpointSubmission) {
     app.timeline.retract_message(&pending.echoed_message_id);
     app.runtime.set_running_phase(None);
     app.runtime.set_status(AgentStatus::Idle);
-    if app.composer.is_empty() && app.composer.images().is_empty() {
-        app.composer.set_text(&pending.typed_prompt);
-    }
+    put_back_in_composer(app, Some(&pending.echoed_message_id), &pending.blocks);
 }
 
 /// Run the one conversation-mutating command that the dispatcher deferred
@@ -404,6 +404,7 @@ pub(in crate::core) fn run_deferred_conversation_command(
         return false;
     };
     dispatch_builtin_slash_command(app, transport, &parsed);
+    app.command_line = None;
     true
 }
 
@@ -653,6 +654,53 @@ fn composer_prompt_blocks(app: &App) -> Vec<Value> {
     blocks
 }
 
+/// The reverse of [`composer_prompt_blocks`]: put a message nobody read back in
+/// front of the draft, with its images, pastes, and files. When Burin wrote the
+/// chat message `echo_id`, what was typed for it goes back instead.
+pub(in crate::core) fn put_back_in_composer(
+    app: &mut App,
+    echo_id: Option<&str>,
+    blocks: &[Value],
+) {
+    let typed = echo_id.and_then(|id| app.typed_for.remove(id));
+    let (mut text, mut pastes, mut files) = ("", Vec::new(), Vec::new());
+    // Images keep the order of the texts they came with.
+    let later = app.composer.images().to_vec();
+    app.composer.clear_images();
+    for block in blocks {
+        let source = block.get("resource").unwrap_or(block);
+        let field = |name: &str| source[name].as_str().unwrap_or_default();
+        if block["type"] == "text" {
+            text = field("text");
+        } else if block["type"] == "image" {
+            let (mime, data) = (field("mimeType"), field("data"));
+            app.composer
+                .attach_image(mime, data, data.len() / 4 * 3, "clipboard");
+        } else if let Some(id) = field("uri").strip_prefix(PASTE_URI) {
+            pastes.push(PasteChip::new(id, field("text")));
+        } else {
+            let path = Path::new(&app.project_root).join(field("name"));
+            files.push(FileMentionChip {
+                id: field("uri").to_string(),
+                relative_path: field("name").to_string(),
+                absolute_path: path.to_string_lossy().into_owned(),
+                is_dir: path.is_dir(),
+                byte_len: None,
+            });
+        }
+    }
+    for image in later {
+        app.composer.attach_image(
+            image.mime_type,
+            image.data_base64,
+            image.byte_len,
+            image.source,
+        );
+    }
+    let text = typed.as_deref().unwrap_or(text);
+    app.composer.put_back(text, pastes, files);
+}
+
 /// An ACP `image` content block carrying base64 bytes. The shape matches
 /// `harn-serve`'s `AcpContentBlock::Image` (mimeType + data), which it
 /// re-emits to the provider as a multimodal image part.
@@ -702,11 +750,13 @@ fn file_mention_block(chip: &FileMentionChip) -> Option<Value> {
     }))
 }
 
+const PASTE_URI: &str = "memory://composer-paste/";
+
 fn paste_chip_block(chip: &PasteChip) -> Value {
     json!({
         "type": "resource",
         "resource": {
-            "uri": format!("memory://composer-paste/{}", chip.id),
+            "uri": format!("{PASTE_URI}{}", chip.id),
             "name": format!("pasted-{}.txt", chip.id),
             "mimeType": "text/plain",
             "text": chip.full_text.clone(),

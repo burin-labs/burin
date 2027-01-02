@@ -496,7 +496,7 @@ impl App {
         }
         self.runtime.set_mode(burin_tui_state::AgentMode::Agent);
         self.close_overlay();
-        if let Err(error) = self.submit_text(transport, &prompt) {
+        if let Err(error) = self.send_as_burin(|app| app.submit_text(transport, &prompt)) {
             self.queued_plan_execution = Some(prompt);
             return Err(error);
         }

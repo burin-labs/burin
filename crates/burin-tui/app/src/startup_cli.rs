@@ -637,6 +637,26 @@ mod tests {
         assert_eq!(parsed.acp_api_key, Some("secret".to_string()));
     }
 
+    /// One changed line leaves the whole text without a translation. The
+    /// headless help has the same check in `localized_help.rs`.
+    #[test]
+    fn the_main_help_is_translated_as_a_whole() {
+        for locale in [
+            Locale::Es,
+            Locale::Fr,
+            Locale::De,
+            Locale::PtBr,
+            Locale::It,
+            Locale::Ja,
+            Locale::Ko,
+            Locale::ZhHans,
+            Locale::Ru,
+        ] {
+            let help = interactive_usage();
+            assert_ne!(locale.translate(help), help, "{locale:?}");
+        }
+    }
+
     #[test]
     fn parse_startup_args_accepts_assistant_once() {
         let parsed = parse_startup_args(owned(&["--assistant", "--continue"])).unwrap();

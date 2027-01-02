@@ -196,7 +196,6 @@ fn privacy_edit_withdraws_queued_and_parked_work_before_late_checkpoint_result()
     app.pending_checkpoint_submission = Some(crate::core::PendingCheckpointSubmission {
         text: "parked before consent changed".into(),
         blocks: vec![json!({"type":"text", "text":"parked before consent changed"})],
-        typed_prompt: "parked before consent changed".into(),
         echoed_message_id: "parked-message".into(),
         mode: Default::default(),
         ticket: 41,

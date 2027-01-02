@@ -288,6 +288,14 @@ pub struct App {
     pub(crate) prompt_replacements: HashMap<u64, prompt_deliveries::PromptReplacement>,
     /// Replacements Harn confirmed withdrawn, waiting for a transport to resend.
     pub(crate) queued_prompt_resends: Vec<prompt_deliveries::PromptReplacement>,
+    /// Messages on their way back to the message box after a stop.
+    pub(crate) stopped_messages: Vec<prompt_deliveries::StoppedMessage>,
+    /// The command line being run, or empty while Burin sends a message of its
+    /// own accord. Either way, what goes out is not what was typed.
+    pub(crate) command_line: Option<String>,
+    /// The `command_line` behind each chat message that has one, by message id,
+    /// for as long as messages are waiting.
+    pub(crate) typed_for: HashMap<String, String>,
     /// What a mid-turn submit does: redirect the running turn, interrupt it, or
     /// wait for it. Read once from `~/.burin/config.json` (`tui.session
     /// .midTurnDelivery`); absent means steer, which is what every build before
@@ -873,6 +881,9 @@ impl App {
             pending_session_control_steers: HashMap::new(),
             prompt_replacements: HashMap::new(),
             queued_prompt_resends: Vec::new(),
+            stopped_messages: Vec::new(),
+            command_line: None,
+            typed_for: HashMap::new(),
             mid_turn_delivery: MidTurnDelivery::default(),
             queued_prompts: Vec::new(),
             theme: "auto".to_string(),
