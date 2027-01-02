@@ -293,7 +293,7 @@ extension EditorView {
         conversation.pendingChatDebugLaunch = { [self] text in
             launchHarnDebug(task: text)
         }
-        NotificationCenter.default.post(name: .focusAIChatInput, object: services)
+        services.focusMessageBox()
     }
 
     // MARK: - Helpers

@@ -2,7 +2,7 @@
 // notification headline shared by the TUI and IDE hosts.
 //
 // Covers the pure route resolver (concrete alias wins, auto degrades to nil
-// when nothing resolves, local-then-cloud preference), the envelope shaper,
+// when nothing resolves, the local model before the chat's), the envelope shaper,
 // the prompt builder, and the end-to-end schema-shaping of the structured
 // call under a mocked LLM. The live probes (llm_healthcheck / credentials)
 // are NOT exercised here — resolution is injectable via a facts dict, so the
@@ -19,51 +19,33 @@ import {
 } from "../../pipelines/oneshot/notification-summary"
 
 pipeline test_resolve_route_prefers_concrete_alias(task: any) {
-  const route = resolve_auto_model_route(
-    "sonnet",
-    {local: {healthy: true, model: "gemma"}, cloud: []},
-  )
+  const route = resolve_auto_model_route("sonnet", {local: {healthy: true, model: "gemma"}})
   assert(route != nil, "a concrete alias must resolve")
   assert(route.model == "sonnet", "concrete alias wins outright; got ${route.model}")
   assert(route.provider == nil, "concrete alias leaves provider to Harn alias resolution")
 }
 
 pipeline test_resolve_route_auto_returns_nil_when_nothing_resolves(task: any) {
-  const route = resolve_auto_model_route("auto", {local: {healthy: false}, cloud: []})
-  assert(route == nil, "auto with no local + no cloud must return nil so the host falls back")
-  const blank = resolve_auto_model_route("", {local: {healthy: false}, cloud: []})
+  const route = resolve_auto_model_route("auto", {local: {healthy: false}})
+  assert(route == nil, "auto with no local and no chat model returns nil so the host falls back")
+  const blank = resolve_auto_model_route("", {local: {healthy: false}})
   assert(blank == nil, "empty model is treated like auto and also degrades to nil")
 }
 
-pipeline test_resolve_route_prefers_local_then_cloud() {
-  const local_facts = {
-    local: {healthy: true, model: "gemma-4-e4b-it"},
-    cloud: [{provider: "openrouter", model: "cheap"}],
-  }
-  const local = resolve_auto_model_route("auto", local_facts)
+pipeline test_resolve_route_reports_a_local_model() {
+  const local = resolve_auto_model_route("auto", {local: {healthy: true, model: "gemma-4-e4b-it"}})
   assert(local?.provider == "local", "a reachable local endpoint wins in auto mode")
   assert(local?.model == "gemma-4-e4b-it", "local model carries through; got ${local?.model}")
   assert(local?.is_local == true, "the chosen route identifies a local model for budget policy")
   const ollama = resolve_auto_model_route(
     "auto",
-    {local: {healthy: true, provider: "ollama", model: "devstral-small-2:24b"}, cloud: []},
+    {local: {healthy: true, provider: "ollama", model: "devstral-small-2:24b"}},
   )
   assert(
     ollama?.provider == "ollama" && ollama?.model == "devstral-small-2:24b"
       && ollama?.is_local == true,
     "a healthy catalog Ollama route stays local even without LOCAL_LLM_BASE_URL",
   )
-  const cloud_facts = {
-    local: {healthy: false},
-    cloud: [{provider: "openrouter", model: "cheap"}, {provider: "anthropic", model: "haiku"}],
-  }
-  const cloud = resolve_auto_model_route("auto", cloud_facts)
-  assert(
-    cloud?.provider == "openrouter",
-    "first credentialed cloud route wins; got ${cloud?.provider}",
-  )
-  assert(cloud?.model == "cheap", "cloud model carries through; got ${cloud?.model}")
-  assert(!(cloud?.is_local ?? false), "a cloud route cannot bypass the caption spend cap")
 }
 
 pipeline test_ollama_route_uses_only_a_served_model() {
@@ -168,12 +150,7 @@ pipeline test_build_notification_summary_degrades_on_provider_failure(harness: H
   )
 }
 
-/**
- * bc#9419. A person keyed only for the session's own provider, which the fixed
- * cloud list does not name, still gets a route. Falsifier: drop the session
- * rung and this resolves to nil.
- */
-pipeline test_resolve_route_prefers_the_sessions_credentialed_route(task: any) {
+pipeline test_resolve_route_uses_the_chats_own_model_or_none(task: any) {
   const keyed_only_for_session = {
     session: {
       provider: "fireworks",
@@ -181,30 +158,20 @@ pipeline test_resolve_route_prefers_the_sessions_credentialed_route(task: any) {
       available: true,
     },
     local: {healthy: false},
-    cloud: [{provider: "openrouter", model: "cheap"}],
   }
   const route = resolve_auto_model_route("auto", keyed_only_for_session)
-  assert(route?.provider == "fireworks", "the session route leads the cloud rungs")
+  assert(route?.provider == "fireworks", "the chat's provider answers")
   assert(route?.model == "accounts/fireworks/models/gpt-oss-120b", "with its own model")
   const with_local = resolve_auto_model_route(
     "auto",
     keyed_only_for_session + {local: {healthy: true, model: "gemma"}},
   )
   assert(with_local?.provider == "local", "a healthy on-device model still comes first")
-  const alone = resolve_auto_model_route(
-    "auto",
-    {session: keyed_only_for_session.session, local: {healthy: false}, cloud: []},
-  )
-  assert(alone?.provider == "fireworks", "a Fireworks-only session still gets a route")
   const unkeyed = resolve_auto_model_route(
     "auto",
-    {
-      session: {provider: "fireworks", model: "m", available: false},
-      local: {healthy: false},
-      cloud: [{provider: "openrouter", model: "cheap"}],
-    },
+    {session: {provider: "fireworks", model: "m", available: false}, local: {healthy: false}},
   )
-  assert(unkeyed?.provider == "openrouter", "an unkeyed session route falls back to the ladder")
+  assert(unkeyed == nil, "without a key for the chat's provider nobody else is asked")
   const pinned = resolve_auto_model_route("some-alias", keyed_only_for_session)
   assert(pinned?.model == "some-alias", "a pinned title model still wins")
 }

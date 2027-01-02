@@ -726,6 +726,7 @@ fn summary_event_key(event: NotificationEvent) -> &'static str {
 /// message. The headline is sanitized like any other field so an LLM string can
 /// never break out of the OSC frame. This runs the `harn` subprocess, so callers
 /// must invoke it OFF the render loop.
+#[allow(clippy::too_many_arguments)]
 pub fn resolve_summary_message(
     project_root: &str,
     event: NotificationEvent,
@@ -733,6 +734,7 @@ pub fn resolve_summary_message(
     session_title: &str,
     detail: Option<&str>,
     model: &str,
+    session_route: Option<(&str, &str)>,
     runner: Option<&dyn crate::harn_driver::ModelPipelineRunner>,
 ) -> (NotificationMessage, NotificationUrgency) {
     let plain = NotificationMessage::for_event(event, project, session_title);
@@ -747,6 +749,7 @@ pub fn resolve_summary_message(
         session_title,
         detail,
         model,
+        session_route,
         runner,
     ) {
         Some((headline, urgency)) if !headline.trim().is_empty() => (
@@ -763,6 +766,7 @@ pub fn resolve_summary_message(
 /// Invoke the `oneshot/notification-summary` pipeline and extract its headline
 /// plus coarse urgency (`normal | attention`). Returns `None` on any error or a
 /// non-`ok` result; a missing urgency field degrades to `"normal"`.
+#[allow(clippy::too_many_arguments)]
 fn summary_headline(
     project_root: &str,
     event: NotificationEvent,
@@ -770,6 +774,7 @@ fn summary_headline(
     session_title: &str,
     detail: Option<&str>,
     model: &str,
+    session_route: Option<(&str, &str)>,
     runner: &dyn crate::harn_driver::ModelPipelineRunner,
 ) -> Option<(String, String)> {
     use serde_json::{json, Map, Value};
@@ -779,6 +784,7 @@ fn summary_headline(
     extra.insert("project".to_string(), json!(project));
     extra.insert("session_title".to_string(), json!(session_title));
     extra.insert("model".to_string(), json!(model));
+    crate::session_title::insert_session_route(&mut extra, session_route);
     if let Some(detail) = detail.map(str::trim).filter(|value| !value.is_empty()) {
         let key = if matches!(event, NotificationEvent::NeedsInput) {
             "pending_question"

@@ -4,22 +4,22 @@ import XCTest
 import FoundationNetworking
 #endif
 
-final class LocalAgentServerClientTests: XCTestCase {
+final class ProjectSessionClientTests: XCTestCase {
     func testNon2xxResponseSurfacesAsRequestFailed() async {
-        let stub = StubLocalAgentHTTPClient(
+        let stub = StubHTTPClient(
             routes: ["/v1/sessions": #"{"error":"unauthorized"}"#],
             statusCode: 401
         )
         do {
-            let client = try LocalAgentServerClient(
+            let client = try ProjectSessionClient(
                 baseURL: XCTUnwrap(URL(string: "http://127.0.0.1:8787/")),
                 apiKey: "wrong",
                 httpClient: stub
             )
             try await client.openStore()
             XCTFail("expected the refused request to throw")
-        } catch let error as LocalAgentServerError {
-            guard case LocalAgentServerError.requestFailed(let statusCode, _) = error else {
+        } catch let error as ProjectSessionError {
+            guard case ProjectSessionError.requestFailed(let statusCode, _) = error else {
                 XCTFail("expected requestFailed, got \(error)")
                 return
             }
@@ -30,7 +30,7 @@ final class LocalAgentServerClientTests: XCTestCase {
     }
 
     func testFetchCanonicalTimelineDecodesHarnSemanticNodes() async throws {
-        let stub = StubLocalAgentHTTPClient(routes: [
+        let stub = StubHTTPClient(routes: [
             "/v1/session-store/sessions/sess-1/timeline": #"""
             {
               "schemaVersion": 1,
@@ -56,7 +56,7 @@ final class LocalAgentServerClientTests: XCTestCase {
             }
             """#
         ])
-        let client = try LocalAgentServerClient(
+        let client = try ProjectSessionClient(
             baseURL: XCTUnwrap(URL(string: "http://127.0.0.1:8787/")),
             httpClient: stub
         )
@@ -83,10 +83,10 @@ final class LocalAgentServerClientTests: XCTestCase {
     }
 
     func testAppendCanonicalSessionEventUsesHarnCustomEventEnvelope() async throws {
-        let stub = StubLocalAgentHTTPClient(routes: [
+        let stub = StubHTTPClient(routes: [
             "/v1/session-store/sessions/sess-1/events": #"{"event_id":7}"#
         ])
-        let client = try LocalAgentServerClient(
+        let client = try ProjectSessionClient(
             baseURL: XCTUnwrap(URL(string: "http://127.0.0.1:8787/")),
             httpClient: stub
         )
@@ -144,7 +144,7 @@ final class LocalAgentServerClientTests: XCTestCase {
     }
 }
 
-private final class StubLocalAgentHTTPClient: HarnAgentsHTTPClient, @unchecked Sendable {
+private final class StubHTTPClient: HarnAgentsHTTPClient, @unchecked Sendable {
     private let storage = StubStorage()
     private let routes: [String: Data]
     private let statusCode: Int

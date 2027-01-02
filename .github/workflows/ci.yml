@@ -237,11 +237,12 @@ jobs:
         # `harn lint` is not run here: it exits 0 even for an undefined name.
         if: ${{ !cancelled() && steps.harn.outcome == 'success' }}
         run: ./scripts/harnw check Sources/BurinCore/Resources/pipelines Sources/BurinCore/Resources/pipeline-tests
-      - name: Check that every pipeline file is used
+      - name: Check that every pipeline file is used and in the list of bundled files
         if: ${{ !cancelled() && steps.harn.outcome == 'success' }}
         run: |
           ./scripts/harnw test scripts/tests/test_pipeline_reachability_harn.harn
           ./scripts/harnw run scripts/check-pipeline-reachability.harn
+          ./scripts/harnw run scripts/generate-bundle-projection.harn -- --check
       - name: Check the tool names and parameters that prompts mention
         if: ${{ !cancelled() && steps.harn.outcome == 'success' }}
         run: |

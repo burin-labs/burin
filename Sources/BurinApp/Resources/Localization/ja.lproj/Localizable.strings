@@ -72,13 +72,11 @@
 "%@ GiB mounted at %@" = "%1$@ GiB を %2$@ にマウント";
 "%@ advisory: %@" = "%1$@ の警告: %2$@";
 "%@ advisory: %@. %@" = "%1$@ の警告: %2$@。 %3$@";
-"%@ could not start on this Mac, so this run uses %@. Start it and reselect %@ for the higher-quality local model." = "%1$@ はこの Mac では起動できなかったため、この実行では %2$@ を使用します。起動して %3$@ を再選択すると、より高品質なローカルモデルが使用されます。";
 "%@ credential" = "%1$@ の認証情報";
 "%@ hunk %lld of %lld" = "%1$@ のハンク %2$lld / %3$lld";
 "%@ in, %@ out" = "%1$@ 入力、%2$@ 出力";
 "%@ is a route its provider does not train on." = "%1$@ は、その提供元が学習対象にしていないルートです。";
 "%@ is a route its provider trains on." = "%1$@ は、その提供元が学習対象にしているルートです。";
-"%@ is not available on this Mac; using %@ instead." = "%1$@ はこの Mac では利用できません。代わりに %2$@ を使用しています。";
 "%@ is required for %@ deploys." = "%2$@ へのデプロイには %1$@ が必要です。";
 "%@ is required." = "%1$@ が必要です。";
 "%@ is retired and cannot be selected for new conversations." = "%1$@ は廃止されているため、新しい会話には選択できません。";

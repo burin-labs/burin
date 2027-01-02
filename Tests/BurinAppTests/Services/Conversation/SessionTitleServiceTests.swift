@@ -6,13 +6,9 @@ final class SessionTitleServiceTests: XCTestCase {
     /// A session keyed only for a provider the naming ladder does not list
     /// (bc#9433) is named only if the IDE hands the pipeline its own route.
     func testTitleInputCarriesTheSessionsOwnProviderAndModel() throws {
-        let session = LLMModel(
-            id: "accounts/fireworks/models/kimi-k2-instruct",
-            name: "Kimi K2 (Fireworks)",
-            displayName: "Kimi K2",
-            provider: .fireworks,
-            capabilities: Set(),
-            contextWindow: 131_072
+        let session = HarnSessionEntry(
+            kind: .agentLoop, label: "chat", projectRoot: "/tmp/project",
+            model: "accounts/fireworks/models/kimi-k2-instruct", provider: "fireworks"
         )
 
         let input = try XCTUnwrap(SessionTitleService.Request(

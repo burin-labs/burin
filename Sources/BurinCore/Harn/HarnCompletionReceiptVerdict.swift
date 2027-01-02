@@ -47,6 +47,8 @@ public struct HarnCompletionReceiptVerdict: Sendable, Equatable {
     public let workLanded: Bool
     /// Nil means the inventory was absent or malformed, distinct from a measured empty list.
     public let requiredChecks: [HarnRequiredCheck]?
+    /// Whether the last run of a check is still red.
+    public let hasFailedCheck: Bool
 
     /// Gate reasons that mean no usable verdict exists, rather than an adverse
     /// one. A required check that ran and refused is absent on purpose.
@@ -60,12 +62,13 @@ public struct HarnCompletionReceiptVerdict: Sendable, Equatable {
 
     public init(
         completion: HarnReceiptCompletion, rejected: Bool, workLanded: Bool,
-        requiredChecks: [HarnRequiredCheck]? = nil, stopDecisionReported: Bool = true
+        requiredChecks: [HarnRequiredCheck]? = nil, hasFailedCheck: Bool = false, stopDecisionReported: Bool = true
     ) {
         self.completion = completion
         self.rejected = rejected
         self.workLanded = workLanded
         self.requiredChecks = requiredChecks
+        self.hasFailedCheck = hasFailedCheck
         self.stopDecisionReported = stopDecisionReported
     }
 
@@ -98,6 +101,7 @@ public struct HarnCompletionReceiptVerdict: Sendable, Equatable {
                 let checks = values.compactMap(HarnRequiredCheck.init(value:))
                 return checks.count == values.count ? checks : nil
             },
+            hasFailedCheck: receipt["failed_check"]?.stringValue?.isEmpty == false,
             stopDecisionReported: accepted != nil
         )
     }
@@ -125,6 +129,7 @@ public enum HarnNaturalTurnEnd: Equatable, Sendable {
 
     static let notFinishedMessage =
         "Not finished: Burin's completion checks did not accept this turn's work."
+    static let checksFailedMessage = "Changes made; the checks that ran did not pass."
     static let unreportedDecisionMessage =
         "Burin did not receive a completion result for this turn. Please try again."
 
@@ -149,7 +154,7 @@ public enum HarnNaturalTurnEnd: Equatable, Sendable {
     /// Decide from the run's terminal and the gate's latest receipt.
     public init(terminal: HarnAgentTerminalOutcome?, receipt: HarnCompletionReceiptVerdict?) {
         if Self.isUncheckedCompletion(terminal) {
-            self = .unchecked
+            self = receipt?.hasFailedCheck == true ? .unverified(Self.checksFailedMessage) : .unchecked
             return
         }
         self.init(receipt: receipt)
@@ -167,7 +172,7 @@ public enum HarnNaturalTurnEnd: Equatable, Sendable {
         }
         switch receipt?.completion {
         case .incomplete where receipt?.workLanded == true:
-            self = .unverified("Changes made; the checks that ran did not pass.")
+            self = .unverified(Self.checksFailedMessage)
         case .unverified where receipt?.workLanded == true:
             self = .unchecked
         default:

@@ -60,6 +60,8 @@ struct ChatEntryView: View {
     var onRollback: ((UUID) -> Void)?
     var onRetry: (() -> Void)?
     var canRetryUnsent = false
+    /// Set on the row of a stopped run that can be retried.
+    var retries: ConversationManager?
     var onStartSideChat: (() -> Void)?
     var onReplacePendingInject: ((UUID, String) -> Void)?
     var onRevokePendingInject: ((UUID) -> Void)?
@@ -153,7 +155,7 @@ struct ChatEntryView: View {
                                     NSPasteboard.general.setString(entry.text, forType: .string)
                                 }
                             }
-                        NoticeActions(entry: entry)
+                        NoticeActions(entry: entry, retries: retries)
                     }
                 case .plannerQuestion:
                     PlannerQuestionBubbleView(

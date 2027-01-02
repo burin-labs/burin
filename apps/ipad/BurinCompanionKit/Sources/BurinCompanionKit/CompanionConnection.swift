@@ -10,6 +10,9 @@ public final class CompanionConnection: @unchecked Sendable {
         case ready
         /// One whole WebSocket frame: a handshake frame or a sealed message.
         case frame(Data)
+        /// Nobody has answered yet. The connection keeps trying, so `ready`
+        /// can still follow.
+        case unreachable
         case closed(String?)
     }
 
@@ -39,7 +42,8 @@ public final class CompanionConnection: @unchecked Sendable {
         self.init(connection: NWConnection(to: endpoint, using: Self.parameters()))
     }
 
-    public func start(_ handler: @escaping @Sendable (Event) -> Void) {
+    /// Reports `unreachable` once when nobody answers within `patience` seconds.
+    public func start(patience: TimeInterval = 8, _ handler: @escaping @Sendable (Event) -> Void) {
         lock.withLock { self.handler = handler }
         connection.stateUpdateHandler = { [weak self] state in
             guard let self else { return }
@@ -51,11 +55,26 @@ public final class CompanionConnection: @unchecked Sendable {
                 self.finish(error.localizedDescription)
             case .cancelled:
                 self.finish(nil)
+            case .waiting:
+                // The system does not try a refused address again by itself.
+                self.queue.asyncAfter(deadline: .now() + 1) { [weak self] in
+                    guard let self, case .waiting = self.connection.state else { return }
+                    self.connection.restart()
+                }
             default:
                 break
             }
         }
         connection.start(queue: queue)
+        // A Mac found through Bonjour that does not answer stays in `preparing`
+        // and never reaches `waiting`, so only the clock can tell.
+        queue.asyncAfter(deadline: .now() + patience) { [weak self] in
+            guard let self else { return }
+            switch self.connection.state {
+            case .preparing, .waiting: self.emit(.unreachable)
+            default: break
+            }
+        }
     }
 
     /// Sends one frame. With `thenClose`, the connection closes only after the

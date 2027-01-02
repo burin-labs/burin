@@ -1,3 +1,4 @@
+import AcceptanceSupport
 @testable import BurinCore
 import XCTest
 @testable import BurinApp
@@ -48,7 +49,7 @@ final class PipelineTrustTakenAwayTests: XCTestCase {
         if method == "session/prompt":
             note("pipeline.txt", sys.argv[-1])
             program = subprocess.Popen(
-                ["/bin/sh", "-c", "trap '' TERM HUP INT; while :; do sleep 0.05; done"],
+                ["/bin/sh", "-c", "trap '' TERM HUP INT; while \(StandInProgram.testIsRunning); do sleep 0.05; done"],
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, start_new_session=True)
             threading.Thread(target=program.wait, daemon=True).start()
             note("programs.txt", os.getpid())

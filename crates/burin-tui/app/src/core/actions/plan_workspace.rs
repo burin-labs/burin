@@ -189,7 +189,7 @@ pub(super) fn submit_comments_to_agent(
         return Ok(());
     }
     app.runtime.set_mode(AgentMode::Plan);
-    app.submit_text(transport, &prompt)?;
+    app.send_as_burin(|app| app.submit_text(transport, &prompt))?;
     app.set_ui_notice(Some(
         "Submitted every unresolved comment against the exact canonical revision.".to_string(),
     ));

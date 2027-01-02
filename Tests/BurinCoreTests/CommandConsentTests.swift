@@ -29,6 +29,10 @@ private final class DenyingDelegate: AgentDelegate {
 private final class CardQueueDelegate: AgentDelegate {
     let queue = ApprovalQueue()
 
+    func agentShowsCard(for request: PermissionApprovalRequest) async -> Bool {
+        await queue.sessionCachedAction(for: request) == nil
+    }
+
     func agentShouldExecuteTool(
         _ request: PermissionApprovalRequest
     ) async -> AgentToolApprovalDecision {
@@ -68,6 +72,37 @@ final class CommandConsentTests: XCTestCase {
         XCTAssertEqual(same, true, "the card's answer covers its own gate")
         let again = await gate(command)
         XCTAssertEqual(again, false, "the card's answer is used once")
+    }
+
+    /// The no-change guard skips its own question only for a call that brings a
+    /// card, so a choice the app remembers has to answer no.
+    func testARememberedChoiceShowsNoCard() async {
+        let delegate = CardQueueDelegate()
+        let server = makeServer(delegate: delegate)
+        await delegate.queue.setPolicyStore(
+            PermissionPolicyStore(projectRoot: server.environment.projectRoot, workspaceTrust: .trusted)
+        )
+        func showsCard(_ path: String, decision: ACPValue = .object([:])) async -> Bool {
+            await server.permissionShowsCard(params: .object(["toolCall": .object([
+                "title": .string("edit"), "rawInput": .object(["path": .string(path)]),
+                "_meta": .object(["harn": .object(["policyDecision": decision])])
+            ])]))
+        }
+        let before = await showsCard("first.py")
+        XCTAssertTrue(before, "control")
+        let trust = await showsCard("first.py", decision: .object(["required_approval": .object(["metadata": .object([
+            "authority": .string(PermissionPolicyStore.workspaceTrustAuthority)
+        ])])]))
+        XCTAssertFalse(trust, "the card would be about the folder")
+
+        let id = await delegate.queue.enqueue(
+            PermissionApprovalRequest(toolName: "edit", rawArguments: ["path": .string("first.py")])
+        )
+        await delegate.queue.resolve(id: id, decision: AgentToolApprovalDecision(approved: true), scope: .session)
+        let after = await showsCard("first.py")
+        XCTAssertFalse(after)
+        let other = await showsCard("second.py")
+        XCTAssertTrue(other)
     }
 
     /// Approving two identical pending calls together leaves one answer for each.

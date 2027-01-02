@@ -114,12 +114,10 @@ final class EditorLargeFileHarness {
             showBlame: false,
             blameLines: [],
             diffHighlightLines: [:],
-            testLines: [:],
             breakpointLines: [],
             verifiedBreakpointLines: [],
             currentExecutionLine: nil,
             onFoldToggle: nil,
-            onRunTest: nil,
             onBreakpointToggle: nil
         )
     }

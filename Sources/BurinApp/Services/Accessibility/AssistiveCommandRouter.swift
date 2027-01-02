@@ -11,6 +11,7 @@ import Foundation
 enum AssistiveCommandUserInfoKey {
     static let insertText = "insertText"
     static let appendText = "appendText"
+    static let onlyIfEmpty = "onlyIfEmpty"
     static let submit = "submit"
     static let queuedProjectPromptID = "queuedProjectPromptID"
     static let submitSynchronously = "submitSynchronously"
@@ -47,13 +48,13 @@ enum AssistiveCommandRouter {
         guard let command = commandName(from: url).flatMap(AssistiveCommand.init) else { return false }
         switch command {
         case .focusChat:
-            notificationCenter.post(name: .focusAIChatInput, object: nil)
+            notificationCenter.post(name: .focusAIChat, object: nil)
         case .dictate:
             let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
             if let text = items?.first(where: { $0.name == "text" })?.value, !text.isEmpty {
                 ProjectWindows.shared.frontServices?.fillMessageBox(text)
             } else {
-                notificationCenter.post(name: .focusAIChatInput, object: nil)
+                notificationCenter.post(name: .focusAIChat, object: nil)
             }
         case .openCommandPalette:
             notificationCenter.post(name: .commandPalette, object: nil)

@@ -18,25 +18,6 @@ final class ProjectProgramsTests: XCTestCase {
 
     private func trust() { WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: root) }
 
-    func testTheProjectsTestCommandWaitsForTrust() async throws {
-        let marker = root + "/ran"
-        let runner = TestRunnerService.shared
-        let previous = runner.config
-        defer { runner.config = previous }
-        runner.config = TestRunnerConfig(testAllCommand: "touch '\(marker)'", testFileCommand: "", testSingleCommand: "")
-
-        runner.runAllTests(projectRoot: root)
-        try await Task.sleep(for: .milliseconds(500))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: marker))
-
-        trust()
-        runner.runAllTests(projectRoot: root)
-        for _ in 0..<100 where !FileManager.default.fileExists(atPath: marker) {
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        XCTAssertTrue(FileManager.default.fileExists(atPath: marker))
-    }
-
     func testAWorktreesSetupCommandWaitsForTrust() async throws {
         try WorktreeLifecyclePlanStore.write(WorktreeLifecyclePlan(setupCommands: [
             WorktreeLifecycleCommand(id: "one", label: "one", command: "touch ran", timeoutSeconds: 20)

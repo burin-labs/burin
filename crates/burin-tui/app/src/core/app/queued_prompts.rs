@@ -57,8 +57,23 @@ impl App {
                 return id.to_owned();
             }
         }
-        self.timeline
-            .append_message(burin_tui_state::MessageRole::User, text)
+        let typed = self
+            .command_line
+            .clone()
+            .or_else(|| self.typed_for.remove(existing?));
+        if self.queued_prompts.is_empty()
+            && self.prompt_deliveries.is_empty()
+            && self.stopped_messages.is_empty()
+        {
+            self.typed_for.clear();
+        }
+        let id = self
+            .timeline
+            .append_message(burin_tui_state::MessageRole::User, text);
+        if let Some(typed) = typed {
+            self.typed_for.insert(id.clone(), typed);
+        }
+        id
     }
 
     pub(super) fn enqueue_prompt(
@@ -126,12 +141,45 @@ impl App {
         Ok(true)
     }
 
+    /// Send a message nobody typed, so that no stop puts it in the message box.
+    pub(crate) fn send_as_burin<T>(&mut self, send: impl FnOnce(&mut Self) -> T) -> T {
+        let command = self.command_line.replace(String::new());
+        let sent = send(self);
+        self.command_line = command;
+        sent
+    }
+
+    /// Put this conversation's messages back in the message box, oldest first.
+    /// Those for another conversation, or from Burin itself, stay here.
+    pub(crate) fn put_back_queued_prompts(&mut self) {
+        let next = self.queued_prompt_target();
+        let (here, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.queued_prompts)
+            .into_iter()
+            .partition(|prompt| {
+                let target = &prompt.target_session_id;
+                (target.is_none() || *target == next || *target == self.session_id)
+                    && self
+                        .typed_for
+                        .get(&prompt.echoed_message_id)
+                        .is_none_or(|typed| !typed.is_empty())
+            });
+        self.queued_prompts = rest;
+        for prompt in here.iter().rev() {
+            self.timeline.retract_message(&prompt.echoed_message_id);
+            crate::core::actions::put_back_in_composer(
+                self,
+                Some(&prompt.echoed_message_id),
+                &prompt.blocks,
+            );
+        }
+    }
+
     /// Discard everything still held here, naming how much was dropped.
     ///
     /// A cancel is the user withdrawing the work in flight, and silently
     /// running whatever they had lined up behind it would be the opposite of
-    /// stopping. Messages Harn holds are withdrawn by
-    /// [`App::withdraw_pending_deliveries`].
+    /// stopping. A stop first takes back this conversation's messages with
+    /// [`App::put_back_queued_prompts`].
     pub fn discard_queued_prompts(&mut self) -> usize {
         let dropped = self.queued_prompts.len();
         self.queued_prompts.clear();

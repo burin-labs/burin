@@ -90,7 +90,7 @@ pub struct RewindTarget {
 #[derive(Debug, Default)]
 pub struct RewindState {
     /// Caller identity sent with a prompt -> its timeline message id.
-    prompt_identities: HashMap<String, String>,
+    pub(super) prompt_identities: HashMap<String, String>,
     /// Timeline message id -> where Harn's history holds that prompt.
     anchors: HashMap<String, RewindAnchor>,
     /// Timeline message id -> caller identity sent with the original prompt.

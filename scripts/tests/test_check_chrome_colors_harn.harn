@@ -4,6 +4,7 @@ import {
   chrome_color_finding,
   design_literal_finding,
   design_token_findings,
+  plain_size_finding,
   strip_comment,
 } from "../check-chrome-colors"
 
@@ -284,6 +285,35 @@ pipeline test_flags_system_backgrounds_and_animation_literals() {
     const actual = design_literal_finding(strip_comment(row[0] ?? ""))
     if actual != row[1] {
       throw "expected \"${row[1]}\", saw \"${actual}\" for: ${row[0]}"
+    }
+  }
+}
+
+pipeline test_flags_plain_sizes_only_in_files_that_zoom() {
+  const zoomed = "Sources/BurinApp/Views/Editor/Chrome/BreadcrumbsView.swift"
+  for line in [
+    "HStack(spacing: 4) {",
+    ".padding(10)",
+    ".padding(.horizontal, 14)",
+    ".frame(maxWidth: 560)",
+    ".frame(width: 1, height: 24)",
+  ] {
+    if plain_size_finding(zoomed, line) != "plain size" {
+      throw "a plain size must be found: ${line}"
+    }
+    if plain_size_finding("Sources/BurinApp/Views/Other.swift", line) != "" {
+      throw "a file that is not converted yet must pass: ${line}"
+    }
+  }
+  for line in [
+    "HStack(spacing: 0) {",
+    ".padding(.vertical, 1)",
+    ".padding(.horizontal, BurinSpacing.md)",
+    ".frame(width: BurinZoom.shared.size(220))",
+    ".stroke(color, lineWidth: 2)",
+  ] {
+    if plain_size_finding(zoomed, line) != "" {
+      throw "a design size or a line must pass: ${line}"
     }
   }
 }
