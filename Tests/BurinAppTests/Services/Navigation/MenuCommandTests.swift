@@ -36,6 +36,10 @@ final class MenuCommandTests: XCTestCase {
         XCTAssertEqual(key("Stop", in: debug), "F5 shift")
         XCTAssertEqual(key("Toggle Breakpoint", in: debug), "F9")
 
+        let file = try items(FileMenuItems())
+        XCTAssertEqual(file.first?.title, L10n.Menu.newWindow)
+        XCTAssertEqual(key("New File", in: file), "n command")
+
         let bound = try allItems().filter { !$0.key.isEmpty }.map { "\($0.key)\($0.modifiers.rawValue)" }
         XCTAssertGreaterThan(bound.count, 50)
         XCTAssertEqual(Set(bound).count, bound.count, "two items share a key")
