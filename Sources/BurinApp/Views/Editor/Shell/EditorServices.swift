@@ -108,7 +108,11 @@ final class EditorServices: ObservableObject {
             .first()
             .timeout(.seconds(1), scheduler: DispatchQueue.main)
             .receive(on: DispatchQueue.main)
-            .sink { $0.moveToEndOfDocument(nil) }
+            .sink(receiveCompletion: { _ in print("TRACE \(Date().timeIntervalSinceReferenceDate) over") }, receiveValue: {
+                print("TRACE \(Date().timeIntervalSinceReferenceDate) caret moves, was \($0.selectedRange()) in '\($0.string)'")
+                $0.moveToEndOfDocument(nil)
+            })
+        print("TRACE \(Date().timeIntervalSinceReferenceDate) waiting, window \(window != nil)")
     }
 
     let documents = OpenDocuments()
