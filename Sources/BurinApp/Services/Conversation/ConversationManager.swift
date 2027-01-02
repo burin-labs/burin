@@ -58,7 +58,12 @@ class ConversationManager: ObservableObject {
     lazy var needsInputNotifier = NeedsInputNotifier(
         approvalObserver: approvalObserver,
         questionState: questionState,
-        projectRoot: { [weak self] in self?.projectRoot ?? "" }
+        projectRoot: { [weak self] in self?.projectRoot ?? "" },
+        sessionRoute: { [weak self] in
+            self?.currentHarnRegistrySessionId.flatMap {
+                SessionTitleService.SessionRoute(HarnSessionRegistry.shared.entry(id: $0))
+            }
+        }
     )
     /// Canonical tool-call transcript. Phase B7 (#346): the agent sidebar reads
     /// from this store instead of the legacy `ChatEntry` path for real Harn tool calls.
@@ -161,6 +166,10 @@ class ConversationManager: ObservableObject {
     private(set) var requestModelWindowCompaction: Bool = false
     var pendingManualCompactionPolicy: ManualCompactionPolicy?
     var titledConversationIDs: Set<UUID> = []
+    /// Asks a model for a chat's name.
+    var requestChatName: @MainActor (SessionTitleService.Request) async -> String? = {
+        await SessionTitleService.generate($0)
+    }
 
     /// Settings > Developer > Debug mode. Reveals agent-facing content (internal
     /// pipeline steps, reminders injected into the model's context, skill

@@ -22,6 +22,7 @@ final class NeedsInputNotifier {
     private let approvalObserver: ApprovalQueueObserver
     private let questionState: ConversationQuestionState
     private let projectRoot: () -> String
+    private let sessionRoute: () -> SessionTitleService.SessionRoute?
 
     private var cancellables: Set<AnyCancellable> = []
     /// Approval IDs we've already announced. Pruned to the still-pending set so
@@ -33,11 +34,13 @@ final class NeedsInputNotifier {
     init(
         approvalObserver: ApprovalQueueObserver,
         questionState: ConversationQuestionState,
-        projectRoot: @escaping () -> String
+        projectRoot: @escaping () -> String,
+        sessionRoute: @escaping () -> SessionTitleService.SessionRoute?
     ) {
         self.approvalObserver = approvalObserver
         self.questionState = questionState
         self.projectRoot = projectRoot
+        self.sessionRoute = sessionRoute
     }
 
     func install() {
@@ -86,6 +89,7 @@ final class NeedsInputNotifier {
             title: "Waiting for your input",
             body: label,
             detail: detail,
+            sessionRoute: sessionRoute(),
             userInfo: [
                 "workflow_notification_id": UUID().uuidString,
                 "needs_input_reason": reason,

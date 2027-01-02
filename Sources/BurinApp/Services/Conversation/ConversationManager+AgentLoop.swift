@@ -368,7 +368,7 @@ extension ConversationManager {
         pendingPersonaInvocation = nil
         updateContextUsage()
 
-        finalizeAgentRun()
+        finalizeAgentRun(ranOn: SessionTitleService.SessionRoute(provider: runtimeProvider, model: provider.modelId))
 
         let sessionEndResponse = await HooksService.shared.executeHook(
             HookExecutionRequest(

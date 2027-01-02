@@ -386,6 +386,7 @@ impl App {
         let summary_project = project.clone();
         let summary_title = session_title.clone();
         let model_children = self.model_children.clone();
+        let session_route = self.turn_route.clone();
         let spawn = std::thread::Builder::new()
             .name("burin-notify-summary".to_string())
             .spawn(move || {
@@ -396,6 +397,9 @@ impl App {
                     &summary_title,
                     detail.as_deref(),
                     &config.summary.model,
+                    session_route
+                        .as_ref()
+                        .map(|(provider, model)| (provider.as_str(), model.as_str())),
                     model_children.as_ref().map(|children| {
                         children as &dyn burin_tui_util::harn_driver::ModelPipelineRunner
                     }),
