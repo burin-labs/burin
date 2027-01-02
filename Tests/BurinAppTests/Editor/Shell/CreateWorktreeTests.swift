@@ -28,6 +28,7 @@ final class CreateWorktreeTests: XCTestCase {
         ProjectWindows.shared.openNew = openNew
         _ = SystemIntegrationActionHandler.shared.takeWaiting()
         if let window {
+            for folder in [worktree, window.directory] { WorkspaceTrustStore.shared.forget(projectRoot: folder.path) }
             try? FileManager.default.removeItem(at: worktree)
             window.close()
         }
@@ -70,6 +71,8 @@ final class CreateWorktreeTests: XCTestCase {
                 "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
                 "commit", "-q", "-m", "First", in: directory
             )
+            // The app asks for this when a project opens; a test has nobody to ask.
+            WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: directory.path)
         }
         let conversation = window.services.conversation
         TestWait.until("the project") { conversation.projectRoot == window.directory.path && conversation.openingWorkspace == nil }
