@@ -21,15 +21,17 @@ pub fn host_folder_trusted(root: string) -> bool {
   }
 }
 
+/** Whether the host started this runtime without trust in the folder. */
+pub fn host_started_read_only(env: HarnessEnv) -> bool {
+  return _started_read_only?.v ?? ((env.get(GIT_READ_ONLY_VARIABLE) ?? "") != "")
+}
+
 /**
  * Whether `root` may instruct Burin. A host marks a runtime that started
  * without trust, and answers live for trust given since.
  */
 pub fn host_folder_is_trusted(env: HarnessEnv, root: string) -> bool {
-  const started_read_only = (_started_read_only?.v
-      ?? (env.get(GIT_READ_ONLY_VARIABLE) ?? ""))
-    != ""
-  if !started_read_only {
+  if !host_started_read_only(env) {
     return true
   }
   if _trusted_root?.v == root {

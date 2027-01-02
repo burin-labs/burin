@@ -502,15 +502,6 @@ fn assert_fixture_write(project: &std::path::Path, name: &str, stdout: &str) {
     );
 }
 
-fn assert_stop_reason(terminal: &Value, stdout: &str) {
-    // Harn has two writers for a stopped turn, each with its own reason.
-    let reason = &terminal["reason"];
-    assert!(
-        *reason == json!("session/cancel") || *reason == json!("cancelled"),
-        "{reason}: {stdout}"
-    );
-}
-
 fn project_dir() -> tempfile::TempDir {
     tempfile::Builder::new()
         .prefix("burin-control-events-")
@@ -578,7 +569,12 @@ fn a_midflight_stop_ends_the_turn_and_no_later_tool_runs() {
         run.stdout
     );
     assert_eq!(value["terminal"]["owner"], json!("user"), "{}", run.stdout);
-    assert_stop_reason(&value["terminal"], &run.stdout);
+    assert_eq!(
+        value["terminal"]["reason"],
+        json!("session/cancel"),
+        "{}",
+        run.stdout
+    );
     assert_eq!(value["completed"], json!(false), "{}", run.stdout);
     assert!(
         run.code > 0,
@@ -820,10 +816,10 @@ mod control_socket {
         write_provider_catalog_with_tool_support, HeadlessProcessLane,
     };
     use super::{
-        assert_fixture_write, assert_redirect_replaced_goal, assert_stop_reason,
-        assert_verifier_passed, create_file_row, done_row, llm_mock_auxiliary_absorber, verify_row,
-        write_control_verifier, write_mock, AGENT_TEST_INACTIVITY_TIMEOUT_SECONDS,
-        AGENT_TEST_TIMEOUT_SECONDS, STEER_TEXT, VERIFY_COMMAND,
+        assert_fixture_write, assert_redirect_replaced_goal, assert_verifier_passed,
+        create_file_row, done_row, llm_mock_auxiliary_absorber, verify_row, write_control_verifier,
+        write_mock, AGENT_TEST_INACTIVITY_TIMEOUT_SECONDS, AGENT_TEST_TIMEOUT_SECONDS, STEER_TEXT,
+        VERIFY_COMMAND,
     };
     use burin_tui_headless::control_socket::MAX_SOCKET_PATH_BYTES;
     use serde_json::{json, Value};
@@ -1237,7 +1233,12 @@ mod control_socket {
             run.stdout
         );
         assert_eq!(value["terminal"]["owner"], json!("user"), "{}", run.stdout);
-        assert_stop_reason(&value["terminal"], &run.stdout);
+        assert_eq!(
+            value["terminal"]["reason"],
+            json!("session/cancel"),
+            "{}",
+            run.stdout
+        );
         assert_eq!(
             value["incomplete_reason"],
             json!("interrupted_remote_stop"),
