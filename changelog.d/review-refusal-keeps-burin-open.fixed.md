@@ -1,0 +1,1 @@
+- Burin no longer quits when `/review` cannot take a change back. It names the file and keeps the review open.
