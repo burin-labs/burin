@@ -30,7 +30,7 @@
 "Show which files a rewind restores and ask first, or rewind straight away. A rewind that would keep a file or cannot undo something still asks." = "显示回退会恢复哪些文件并先询问，或直接回退。如果回退会保留某个文件或无法撤销某些操作，仍会询问。";
 "GitHub access used your gh login" = "GitHub 访问使用了你的 gh 登录";
 "Use your GitHub login for gh commands" = "为 gh 命令使用你的 GitHub 登录";
-"Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats." = "只读的 gh 命令（例如列出 issue）将可以查看你的私有仓库。仅限受信任的文件夹。开启后从你的下一条消息起生效。关闭后立即失效，已打开的聊天也一样。";
+"Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats. With the sandbox off, gh uses its own login whatever you choose here." = "只读的 gh 命令（例如列出 issue）将可以查看你的私有仓库。仅限受信任的文件夹。开启后从你的下一条消息起生效。关闭后立即失效，已打开的聊天也一样。沙盒关闭时，无论你在此如何选择，gh 都会使用自己的登录信息。";
 "When you rewind to a message" = "回退到某条消息时";
 "\"Hello, \\(name)!\"" = "\"Hello, \\(name)!\"";
 "#%lld" = "#%1$lld";
