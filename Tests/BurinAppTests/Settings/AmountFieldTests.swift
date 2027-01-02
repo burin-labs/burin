@@ -28,7 +28,7 @@ final class AmountFieldTests: XCTestCase {
 
     override func setUp() async throws {
         before = try? Data(contentsOf: file)
-        AccessibilityProbe.enable()
+        AccessibilityProbe.enable(for: self)
     }
 
     override func tearDown() async throws {

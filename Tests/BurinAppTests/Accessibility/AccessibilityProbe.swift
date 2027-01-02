@@ -1,21 +1,29 @@
 import AppKit
+import XCTest
 
 /// Reads what an offscreen SwiftUI view tells assistive clients.
 @MainActor
 enum AccessibilityProbe {
     /// SwiftUI builds its accessibility tree only once an assistive client asks for it.
-    static func enable() {
-        _ = NSApplication.shared.perform(
-            NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: true, with: "AXEnhancedUserInterface")
+    /// This asks, and takes it back when `test` ends, so later tests run without it.
+    static func enable(for test: XCTestCase? = nil) {
+        setEnabled(true)
+        test?.addTeardownBlock { @MainActor in setEnabled(false) }
     }
 
-    static func elements(_ label: String, in root: NSView) -> [NSAccessibilityProtocol] {
+    private static func setEnabled(_ enabled: Bool) {
+        _ = NSApplication.shared.perform(
+            NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: enabled, with: "AXEnhancedUserInterface")
+    }
+
+    /// Plain SwiftUI text gives its words as its value, not as its label.
+    static func elements(_ words: String, asValue: Bool = false, in root: NSView) -> [NSAccessibilityProtocol] {
+        let read = asValue ? #selector(NSView.accessibilityValue) : #selector(NSView.accessibilityLabel)
         func search(_ node: Any) -> [NSAccessibilityProtocol] {
             guard let node = node as? NSObject, node.responds(to: #selector(NSView.accessibilityChildren)) else { return [] }
             let children = node.perform(#selector(NSView.accessibilityChildren))?.takeUnretainedValue() as? [Any] ?? []
-            let name = node.responds(to: #selector(NSView.accessibilityLabel))
-                ? node.perform(#selector(NSView.accessibilityLabel))?.takeUnretainedValue() as? String : nil
-            let own = name == label ? [unsafeBitCast(node, to: NSAccessibilityProtocol.self)] : []
+            let found = node.responds(to: read) ? node.perform(read)?.takeUnretainedValue() as? String : nil
+            let own = found == words ? [unsafeBitCast(node, to: NSAccessibilityProtocol.self)] : []
             return own + children.flatMap(search)
         }
         return search(root)

@@ -12,20 +12,24 @@ import BurinCore
 
 struct AgentMessageBubble: View {
     let entry: ChatEntry
+    var onRetryUnsent: (() -> Void)?
 
     var body: some View {
         switch entry.kind {
         case .userMessage:
             HStack {
                 Spacer()
-                Text(entry.displayText ?? entry.text)
-                    .font(AgentTypography.font(14, minimum: 13))
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(BurinColors.accent.opacity(0.85))
-                    .continuousCornerRadius(BurinCornerRadius.xl)
-                    .frame(maxWidth: 600, alignment: .trailing)
+                VStack(alignment: .trailing, spacing: BurinSpacing.xs) {
+                    Text(entry.displayText ?? entry.text)
+                        .font(AgentTypography.font(14, minimum: 13))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(BurinColors.accent.opacity(0.85))
+                        .continuousCornerRadius(BurinCornerRadius.xl)
+                    if entry.isUnsent { MessageRetryLine(text: L10n.Chat.notSent, onRetry: onRetryUnsent) }
+                }
+                .frame(maxWidth: 600, alignment: .trailing)
             }
             .padding(.horizontal, 20)
 
@@ -748,159 +752,6 @@ func formatToolCallDurationMs(_ ms: UInt64) -> String {
     return seconds < 10 ? String(format: "%.1fs", seconds) : "\(Int(seconds))s"
 }
 
-// MARK: - Artifact Card View
-
-struct ArtifactCardView: View {
-    let artifact: FileArtifact
-    var onClose: () -> Void
-    var onEdit: (String) -> Void
-    @State private var isEditing = false
-    @State private var editableContent: String = ""
-
-    var body: some View {
-        VStack(spacing: 0) {
-            // Header
-            HStack(spacing: 6) {
-                Image(systemName: FileIcons.icon(for: artifact.fileName))
-                    .font(.burin(BurinFontSize.label))
-                    .foregroundColor(FileIcons.color(for: artifact.fileName))
-
-                Text(artifact.fileName)
-                    .font(AgentTypography.font(12, weight: .medium, minimum: 11))
-                    .foregroundColor(.primary)
-                    .lineLimit(1)
-
-                Text(shortenPath(artifact.filePath))
-                    .font(AgentTypography.font(10, minimum: 9))
-                    .foregroundColor(.gray.opacity(0.5))
-                    .lineLimit(1)
-
-                Spacer()
-
-                if artifact.isEditable {
-                    Button(action: {
-                        if isEditing {
-                            onEdit(editableContent)
-                            isEditing = false
-                        } else {
-                            editableContent = artifact.content
-                            isEditing = true
-                        }
-                    }, label: {
-                        Image(systemName: isEditing ? "checkmark" : "pencil")
-                            .font(.burin(BurinFontSize.label))
-                            .foregroundColor(isEditing ? .green : .gray)
-                    })
-                    .buttonStyle(.plain)
-                    .plainButtonHover()
-                    .help(isEditing ? L10n.ArtifactPreview.saveChanges : L10n.ArtifactPreview.editFile)
-                    .accessibilityLabel(isEditing ? L10n.ArtifactPreview.saveChanges : L10n.ArtifactPreview.editFile)
-                }
-
-                Button(action: {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(artifact.filePath, forType: .string)
-                }, label: {
-                    Image(systemName: "doc.on.doc")
-                        .font(.burin(BurinFontSize.caption))
-                        .foregroundColor(.gray)
-                })
-                .buttonStyle(.plain)
-                .plainButtonHover()
-                .help(L10n.ArtifactPreview.copyFilePath)
-                .accessibilityLabel(L10n.ArtifactPreview.copyFilePath)
-
-                // Open in IDE mode
-                Button(action: {
-                    NotificationCenter.default.post(
-                        name: .openFileInEditor,
-                        object: nil,
-                        userInfo: ["filePath": artifact.filePath, Notification.isFromPerson: true]
-                    )
-                }, label: {
-                    Image(systemName: "arrow.up.right.square")
-                        .font(.burin(BurinFontSize.label))
-                        .foregroundColor(.gray)
-                })
-                .buttonStyle(.plain)
-                .plainButtonHover()
-                .help(L10n.ArtifactPreview.openInEditor)
-                .accessibilityLabel(L10n.ArtifactPreview.openInEditor)
-
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.burin(BurinFontSize.caption))
-                        .foregroundColor(.gray)
-                }
-                .buttonStyle(.plain)
-                .plainButtonHover()
-                .accessibilityLabel(L10n.ArtifactPreview.close)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(Color(nsColor: .controlBackgroundColor))
-
-            Divider()
-
-            // Content with syntax highlighting
-            ScrollView([.horizontal, .vertical]) {
-                if isEditing {
-                    TextEditor(text: $editableContent)
-                        .font(AgentTypography.font(12, minimum: 11))
-                        .scrollContentBackground(.hidden)
-                } else {
-                    SyntaxHighlightedText(
-                        content: artifact.content,
-                        language: artifact.language
-                    )
-                    .padding(8)
-                }
-            }
-            .background(Color(nsColor: .textBackgroundColor))
-        }
-        .background(Color(nsColor: .textBackgroundColor))
-        .continuousCornerRadius(BurinCornerRadius.lg)
-        .overlay(
-            RoundedRectangle(cornerRadius: BurinCornerRadius.lg, style: .continuous)
-                .stroke(BurinColors.accent.opacity(0.15), lineWidth: 1)
-        )
-        .shadow(color: .black.opacity(0.05), radius: 4, y: 2)
-    }
-
-    private func shortenPath(_ path: String) -> String {
-        let components = path.components(separatedBy: "/")
-        if components.count > 3 {
-            return components.suffix(3).joined(separator: "/")
-        }
-        return path
-    }
-}
-
-// MARK: - Artifact Manager
-
-@MainActor
-class ArtifactManager: ObservableObject {
-    static let shared = ArtifactManager()
-
-    @Published var artifacts: [FileArtifact] = []
-
-    func removeArtifact(id: UUID) {
-        artifacts.removeAll { $0.id == id }
-    }
-
-    func updateContent(id: UUID, content: String) {
-        if let idx = artifacts.firstIndex(where: { $0.id == id }) {
-            artifacts[idx].content = content
-        }
-    }
-
-    func clearAll() {
-        artifacts.removeAll()
-    }
-
-    private init() {}
-}
-
 // MARK: - Notification Names
 
 extension Notification.Name {
@@ -915,16 +766,6 @@ extension Notification.Name {
     /// the originating line flashes briefly — matches Xcode's
     /// jump-to-definition feel.
     static let openPromptTemplateSpan = Notification.Name("burin.openPromptTemplateSpan")
-}
-
-// MARK: - Helper
-
-private func shortenPath(_ path: String) -> String {
-    let components = path.components(separatedBy: "/")
-    if components.count > 3 {
-        return components.suffix(3).joined(separator: "/")
-    }
-    return path
 }
 
 extension Notification {

@@ -54,7 +54,7 @@ extension HarnVMBridge {
 /// newline-delimited JSON-RPC 2.0 over stdin/stdout.
 public final class HarnVMBridge: @unchecked Sendable {
     let config: HarnVMConfig
-    private let deadlineClock: HarnDeadlineClock
+    let deadlineClock: HarnDeadlineClock
     /// Carry the resolved runtime kind so launch sites share its argv contract.
     let launcher: HarnRuntimeLauncher
     private var binaryPath: String { launcher.binaryPath }
@@ -137,11 +137,13 @@ public final class HarnVMBridge: @unchecked Sendable {
     public internal(set) var promptResult: HarnACPPromptResult?
 
     /// Pending responses keyed by request ID for synchronous ACP handshake.
-    private var pendingResponses: [JsonRpcId: PendingResponse] = [:]
+    var pendingResponses: [JsonRpcId: PendingResponse] = [:]
+    /// Protected by `serialQueue`. A question that holds up opening the chat is on screen.
+    var isPersonAsked = false
     private var nextRequestId: Int = 100
     /// Protected by `serialQueue`. Readiness is valid only while the prompt
     /// request that was actually written still awaits its terminal response.
-    private var promptRequestID: JsonRpcId?
+    var promptRequestID: JsonRpcId?
     /// Protected by `serialQueue`. Set once `close()` has closed the VM's stdin.
     private var stdinClosed = false
     let turnAdmission = HarnTurnAdmission()
@@ -282,7 +284,8 @@ public final class HarnVMBridge: @unchecked Sendable {
         }
         let policy = try launchProcessSynchronously(
             args: launcher.acpArguments(pipelinePath: pipelinePath, mode: mode, workspaceRoot: workspaceRoot,
-                                        extraWriteRoots: config.extraWriteRoots),
+                                        extraWriteRoots: config.extraWriteRoots,
+                                        gitHubLoginLanguage: config.gitHubLoginLanguage),
             purpose: .agent, workspaceRoot: workspaceRoot
         )
         turnLifecycleLog.info("start: runtime launched (pid \(process.processIdentifier)); initializing")
@@ -362,7 +365,15 @@ public final class HarnVMBridge: @unchecked Sendable {
         process.standardOutput = stdoutPipe
         process.standardError = stderrPipe
         process.terminationHandler = { [weak self] terminatedProcess in
-            self?.handleProcessTermination(terminatedProcess)
+            DispatchQueue.global().async { [weak self] in
+                guard let self else { return }
+                // What it wrote last, an answer or its reason for ending, can
+                // still be in the pipes. After a stop nobody needs that.
+                if turnAdmission.accepts(turnAdmission.currentID) {
+                    pipeReaders.joinAll(timeout: Self.lastOutputTimeout)
+                }
+                handleProcessTermination(terminatedProcess)
+            }
         }
 
         // Set CWD to the pipeline's directory so source-relative VM builtins
@@ -442,18 +453,14 @@ public final class HarnVMBridge: @unchecked Sendable {
                 self.nextRequestId += 1
                 let responseId = JsonRpcId.int(requestId)
                 let request = ACPRequest(id: requestId, method: method, params: params)
-                self.pendingResponses[responseId] = PendingResponse(method: method, continuation: continuation)
+                self.pendingResponses[responseId] = PendingResponse(
+                    method: method, continuation: continuation, isOwedTime: self.isPersonAsked
+                )
                 if var delivery {
                     delivery.requestId = responseId
                     self.pendingDeliveries.append(delivery)
                 } else if timeout != nil || !turnPrompt || self.config.turnLifetime == .bounded {
-                    _ = self.deadlineClock.schedule(timeoutSeconds, .request(method)) { [weak self] in
-                        self?.expirePendingResponse(
-                            id: responseId,
-                            method: method,
-                            timeoutSeconds: timeoutSeconds
-                        )
-                    }
+                    self.scheduleExpiry(of: responseId, method: method, after: timeoutSeconds)
                 }
                 self.writeMessage(request, promptTurnID: promptTurnID, onRefused: { error in
                     self.removePendingDelivery(requestId: responseId)
@@ -465,29 +472,6 @@ public final class HarnVMBridge: @unchecked Sendable {
                     }
                     onDispatched?()
                 })
-            }
-        }
-    }
-
-    private func expirePendingResponse(
-        id responseId: JsonRpcId,
-        method: String,
-        timeoutSeconds: TimeInterval
-    ) {
-        serialQueue.async { [weak self] in
-            guard let self,
-                  let pending = self.pendingResponses.removeValue(forKey: responseId) else {
-                return
-            }
-            if method == ACPAgentMethod.sessionPrompt.rawValue {
-                self.promptRequestID = nil
-            }
-            pending.continuation.resume(throwing: HarnVMError.processExitedWithError(
-                exitCode: -1,
-                stderr: "Timed out waiting \(Int(timeoutSeconds))s for Harn response to \(method)"
-            ))
-            DispatchQueue.global().async { [weak self] in
-                self?.close()
             }
         }
     }
@@ -651,6 +635,10 @@ public final class HarnVMBridge: @unchecked Sendable {
     /// that inherited the write end. The reader thread stays alive and still
     /// owns its descriptor; only the join gives up.
     static let pipeReaderJoinTimeout: TimeInterval = 5
+
+    /// The same for requests the program left unanswered, which a person may be
+    /// waiting for.
+    private static let lastOutputTimeout: TimeInterval = 1
 
     var hasActivePipeReaders: Bool {
         pipeReaders.hasActiveReaders
@@ -834,7 +822,10 @@ extension HarnVMBridge {
         // Capture the current turn's binding before scheduling. Looking it up
         // inside the Task can route a delayed request to the next turn's host.
         let handler = onRequest
+        let asksPerson = request.method == HarnHostServer.gitHubLoginQuestionMethod
+        if asksPerson { holdDeadlinesForPerson() }
         Task {
+            defer { if asksPerson { serialQueue.async { self.isPersonAsked = false } } }
             do {
                 guard isCurrentTurn(turnID), let handler else {
                     sendErrorResponse(

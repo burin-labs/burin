@@ -64,23 +64,62 @@ final class FrontWindowCommandTests: XCTestCase {
         XCTAssertEqual(one.services.documents.all[one.path("one.txt")]?.content, "not saved", "unsaved text was lost")
     }
 
-    /// Explain and Edit with Assistant ask the editors for their selection.
-    func testOnlyTheEditorInFrontAnswersForItsSelection() throws {
+    /// The folder used to stay that of the project opened last, also when its
+    /// window was behind another or closed.
+    func testALinkOpensOnlyFilesOfTheProjectInFront() throws {
+        /// The app notes its project a moment after the window's chat does.
+        func open(_ name: String) throws -> MountedEditorWindow {
+            let window = try openProject(name)
+            XCTAssertTrue(window.wait(60) { ProjectStateManager.shared.projectRoot == window.directory.path }, "\(name) never opened")
+            return window
+        }
+        func mayOpen(_ window: MountedEditorWindow, _ name: String) -> Bool {
+            FileLink.find(window.path(name), in: [AssistiveCommandRouter.projectRootProvider()].compactMap { $0 }) != nil
+        }
+        let one = try open("one")
+        let two = try open("two")
+
+        one.bringToFront()
+        XCTAssertTrue(mayOpen(one, "one.txt"))
+        XCTAssertFalse(mayOpen(two, "two.txt"), "a link reached the project behind")
+
+        two.bringToFront()
+        XCTAssertTrue(mayOpen(two, "two.txt"))
+        two.closeKeepingViews()
+        XCTAssertFalse(mayOpen(two, "two.txt"), "a link reached a project whose window is closed")
+        one.closeKeepingViews()
+        XCTAssertFalse(mayOpen(one, "one.txt"), "a link reached a project with no window open")
+    }
+
+    /// Explain and Edit with Assistant are about what is selected in one window,
+    /// also while Settings has the keyboard.
+    func testOnlyTheWindowUsedLastTakesUpItsSelection() throws {
         for name in ["one", "two"] {
             let window = try openProject(name)
             window.open("\(name).txt")
             try XCTUnwrap(window.textView).selectAll(nil)
         }
-        for answer in [Notification.Name.editorSelectionResult, .editorSelectionForInlineEdit] {
-            let request: Notification.Name = answer == .editorSelectionResult ? .getEditorSelection : .getEditorSelectionForInlineEdit
-            for (window, name) in zip(windows, ["one", "two"]) {
-                window.bringToFront()
-                // The window would send an answer to the assistant.
-                let observed = Answers(to: answer)
-                NotificationCenter.default.post(name: request, object: nil)
-                window.settle(0.2)
-                XCTAssertEqual(observed.texts, ["text of \(name)"])
-            }
+        func fields(_ view: NSView) -> Int {
+            ((view as? NSTextField)?.isEditable == true ? 1 : 0) + view.subviews.map(fields).reduce(0, +)
+        }
+        let settings = NSWindow()
+        settings.isReleasedWhenClosed = false
+        for (index, window) in windows.enumerated() {
+            window.bringToFront()
+            NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: settings)
+            // Takes what would be sent to the assistant.
+            var sent: [String] = []
+            for window in windows { window.services.conversation.pendingChatDebugLaunch = { sent.append($0) } }
+            NotificationCenter.default.post(name: .sendSelectionToAI, object: nil)
+            window.settle(0.5)
+            XCTAssertEqual(sent.count, 1)
+            XCTAssertTrue(sent.first?.contains("text of \(["one", "two"][index])") == true, "\(sent)")
+
+            let before = windows.map { fields($0.hosting) }
+            NotificationCenter.default.post(name: .inlineAIEdit, object: nil)
+            window.settle(0.5)
+            let asking = zip(windows, before).map { fields($0.hosting) - $1 }
+            XCTAssertEqual(asking, index == 0 ? [1, 0] : [0, 1], "the field that asks what to change")
         }
     }
 
@@ -130,20 +169,6 @@ final class FrontWindowCommandTests: XCTestCase {
         XCTAssertEqual(two.fileSystem.rootPath, frontProject, "the project in front was switched")
     }
 
-    /// Insert at Cursor, in a reply, changes a file.
-    func testCodeFromAReplyGoesIntoTheEditorInFront() throws {
-        let one = try openProject("one")
-        let two = try openProject("two")
-        one.open("one.txt")
-        two.open("two.txt")
-        NotificationCenter.default.post(name: .applyCodeInsertAtCursor, object: nil, userInfo: ["code": "new "])
-        two.settle(0.5)
-        let texts = try [one, two].map { try XCTUnwrap($0.textView).string }
-        for window in [one, two] { window.services.documents.all.values.forEach { $0.discardEdits() } }
-        XCTAssertEqual(texts[0], "text of one", "the file behind was changed")
-        XCTAssertTrue(texts[1].contains("new "), "the file in front was not changed")
-    }
-
     /// A split editor has one that was used last, and that one takes the code.
     func testCodeFromAReplyGoesIntoOneHalfOfASplitEditor() throws {
         let window = try openProject("one")
@@ -158,12 +183,27 @@ final class FrontWindowCommandTests: XCTestCase {
         let left = try XCTUnwrap(window.textViews.first)
         XCTAssertTrue(left.window?.makeFirstResponder(left) == true)
         window.settle(0.5)
-        NotificationCenter.default.post(name: .applyCodeInsertAtCursor, object: nil, userInfo: ["code": "new "])
+        XCTAssertTrue(window.services.codeDestination.insert("new "))
         window.settle(0.5)
         let texts = window.textViews.map(\.string)
         window.services.documents.all.values.forEach { $0.discardEdits() }
         XCTAssertTrue(texts.first?.contains("new ") == true, "the editor in use was not changed")
         XCTAssertEqual(texts.last, "other", "the other half was changed too")
+    }
+
+    /// While the palette or a menu has the keyboard, it always used to be the left one.
+    func testAnAnswerAppearsInTheHalfOfASplitEditorThatWasUsedLast() throws {
+        let window = try openProject("one")
+        window.open("one.txt")
+        NotificationCenter.default.post(name: .splitEditorRight, object: nil)
+        TestWait.until("both halves") { window.textViews.count == 2 }
+        let host = try XCTUnwrap(window.hosting.window)
+        for (name, half) in zip(["right", "left"], window.textViews.reversed()) {
+            XCTAssertTrue(host.makeFirstResponder(half))
+            TestWait.until("the \(name) half in use") { half.editorCoordinator?.isFocusedPane == true }
+            host.makeFirstResponder(nil)
+            XCTAssertTrue(HoverTooltipWindow.editor(in: host) === half, "not the \(name) half")
+        }
     }
 
     // MARK: -
@@ -173,19 +213,6 @@ final class FrontWindowCommandTests: XCTestCase {
         windows.append(window)
         window.settle(1)
         return window
-    }
-
-    private final class Answers: NSObject {
-        private(set) var texts: [String] = []
-
-        init(to name: Notification.Name) {
-            super.init()
-            NotificationCenter.default.addObserver(self, selector: #selector(take), name: name, object: nil)
-        }
-
-        @objc private func take(_ notification: Notification) {
-            texts.append(notification.userInfo?["selection"] as? String ?? "")
-        }
     }
 
     private func openRepository(_ name: String) throws -> MountedEditorWindow {

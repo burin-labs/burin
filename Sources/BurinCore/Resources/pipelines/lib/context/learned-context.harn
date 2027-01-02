@@ -1,3 +1,4 @@
+import { host_folder_is_trusted } from "../host/folder-trust"
 import { host_pipeline_input, host_user_state_root } from "../host/runtime"
 // lib/context/learned-context.harn
 //
@@ -113,7 +114,12 @@ fn memory_all_records_read(harness: Harness, workspace_root: string, writer: boo
   let records = []
   let unavailable = []
   let errors = []
-  for scope in ["project", "user"] {
+  const scopes = if host_folder_is_trusted(harness.env, root) {
+    ["project", "user"]
+  } else {
+    ["user"]
+  }
+  for scope in scopes {
     const read = memory_scope_read(
       pick(harness, ["agent", "obs"]),
       memory_scope_root(pick(harness, ["fs", "env"]), root, scope),
@@ -770,7 +776,7 @@ pub fn agent_memories_prompt_records(
 /** Every project-scope record, raw, including rejected and demoted ones. */
 pub fn agent_memories_project_records(harness: Harness, workspace_root: string) -> list {
   const root = (workspace_root ?? "").trim()
-  if root == "" {
+  if root == "" || !host_folder_is_trusted(harness.env, root) {
     return []
   }
   return memory_records_for_scope(pick(harness, ["agent", "obs"]), root, "project")
@@ -1049,6 +1055,9 @@ pub fn human_hypotheses_prompt_block(
   max_count: int = 8,
   now: string = harness.clock.date_iso(),
 ) -> string {
+  if !host_folder_is_trusted(harness.env, workspace_root) {
+    return ""
+  }
   const records = hypothesis_records(pick(harness, ["agent", "obs"]), workspace_root).filter(
     { record -> hypothesis_is_relevant(record, workspace_root, task, active_file_paths, now) },
   )

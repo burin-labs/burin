@@ -133,14 +133,15 @@ enum HarnLLMEnvironment {
         let catalogProvider: ProviderRegistry.Provider?
     }
 
+    /// How long one request to another computer may take, unless a caller needs more.
+    static let defaultRequestLimitSeconds = 135
+
     /// Build the smallest provider environment for a Harn LLM session.
     ///
-    /// One-shot consumers receive only their selected provider. The full agent
-    /// opts into `includeEscalationCandidates` because its Harn-owned
-    /// cheap-to-frontier ladder can switch to any currently usable catalog
-    /// provider. Harn's ACP environment policy then admits exactly these
-    /// declared opaque references; Harn resolves their durable secret values
-    /// only inside provider dispatch.
+    /// It carries the selected provider, or every usable one when the selected
+    /// provider needs a key and has none. Harn's ACP environment policy then
+    /// admits exactly these declared opaque references; Harn resolves their
+    /// durable secret values only inside provider dispatch.
     ///
     /// Asynchronous because projecting a credential stages it into Harn's
     /// keyring through a helper process, which blocks for as long as the
@@ -149,18 +150,18 @@ enum HarnLLMEnvironment {
     static func build(
         providerName: String? = nil,
         modelName: String? = nil,
-        includeEscalationCandidates: Bool = false,
         credentialProjector: any HarnProviderCredentialProjecting = HarnProviderCredentialBroker.shared,
         credentialResolver: ProviderCredentialResolver? = nil,
-        projectRoot: String? = nil
+        projectRoot: String? = nil,
+        requestLimitSeconds: Int = defaultRequestLimitSeconds
     ) async -> [String: String] {
         await resolve(
             providerName: providerName,
             modelName: modelName,
-            includeEscalationCandidates: includeEscalationCandidates,
             credentialProjector: credentialProjector,
             credentialResolver: credentialResolver,
-            projectRoot: projectRoot
+            projectRoot: projectRoot,
+            requestLimitSeconds: requestLimitSeconds
         ).environment
     }
 
@@ -196,7 +197,6 @@ enum HarnLLMEnvironment {
         let inputs = gatherInputs(
             providerName: providerName,
             modelName: modelName,
-            includeEscalationCandidates: false,
             credentialResolver: nil,
             projectRoot: projectRoot
         )
@@ -268,18 +268,16 @@ enum HarnLLMEnvironment {
     static func resolve(
         providerName: String? = nil,
         modelName: String? = nil,
-        includeEscalationCandidates: Bool = false,
         modelSource: ModelSource = .liveProvider,
         secrets: SecretsManager? = nil,
         credentialProjector: any HarnProviderCredentialProjecting = HarnProviderCredentialBroker.shared,
         credentialResolver: ProviderCredentialResolver? = nil,
-        projectRoot: String? = nil
+        projectRoot: String? = nil,
+        requestLimitSeconds: Int = defaultRequestLimitSeconds
     ) async -> Resolution {
         var inputs = gatherInputs(
             providerName: providerName,
             modelName: modelName,
-            includeEscalationCandidates: modelSource.requiresLiveProvider
-                && includeEscalationCandidates,
             credentialResolver: credentialResolver,
             secrets: secrets,
             projectRoot: projectRoot
@@ -310,13 +308,12 @@ enum HarnLLMEnvironment {
         // dictionary being empty — a local provider resolves zero credentials
         // and is perfectly runnable, and widening for it would restage the
         // whole catalog for someone who never needed a key.
-        if !includeEscalationCandidates,
-           !inputs.selectedProviderNeedsNoKey,
+        if !inputs.selectedProviderNeedsNoKey,
            inputs.selectedCredentialEnvKey == nil {
             inputs = gatherInputs(
                 providerName: providerName,
                 modelName: modelName,
-                includeEscalationCandidates: true,
+                everyProvider: true,
                 credentialResolver: credentialResolver,
                 secrets: secrets,
                 projectRoot: projectRoot
@@ -328,7 +325,8 @@ enum HarnLLMEnvironment {
         return assemble(
             inputs: inputs,
             projectedCredentials: projectedCredentials,
-            sdkEnvironment: inputs.sdkEnvironment
+            sdkEnvironment: inputs.sdkEnvironment,
+            requestLimitSeconds: requestLimitSeconds
         )
     }
 
@@ -336,7 +334,7 @@ enum HarnLLMEnvironment {
     private static func gatherInputs(
         providerName: String?,
         modelName: String?,
-        includeEscalationCandidates: Bool,
+        everyProvider: Bool = false,
         credentialResolver: ProviderCredentialResolver?,
         secrets: SecretsManager? = nil,
         projectRoot: String? = nil
@@ -344,7 +342,7 @@ enum HarnLLMEnvironment {
         let secrets = secrets ?? SecretsManager.shared
         let registry = ModelRegistry.shared
         let selectedProvider = providerName ?? registry.selectedModel.provider.harnName
-        let candidateProviders = includeEscalationCandidates
+        let candidateProviders = everyProvider
             ? ProviderRegistry.shared.providers()
             : ProviderRegistry.shared.providers().filter {
                 $0.name.caseInsensitiveCompare(selectedProvider) == .orderedSame
@@ -393,7 +391,8 @@ enum HarnLLMEnvironment {
     private static func assemble(
         inputs: Inputs,
         projectedCredentials: [String: String],
-        sdkEnvironment: [String: String] = [:]
+        sdkEnvironment: [String: String] = [:],
+        requestLimitSeconds: Int = defaultRequestLimitSeconds
     ) -> Resolution {
         var env: [String: String] = [:]
         env["HARN_LLM_PROVIDER"] = inputs.selectedProvider
@@ -410,7 +409,6 @@ enum HarnLLMEnvironment {
         if let localBaseURL = LocalLLMSettings.configuredBaseURL() {
             env[LocalLLMSettings.baseURLEnvKey] = localBaseURL
         }
-        env["HARN_LLM_TIMEOUT"] = "135"
         let route = makeRoute(
             modelID: inputs.selectedModel,
             providerName: inputs.selectedProvider,
@@ -418,6 +416,11 @@ enum HarnLLMEnvironment {
             hasDirectSupply: hasDirectSupply(inputs: inputs, projectedCredentials: projectedCredentials),
             serverHost: otherComputer(serving: inputs.catalogProvider, environment: env)
         )
+        // Harn gives a model on this Mac its own, longer limit. A session reads
+        // only what this environment names, so a limit set for Burin goes along.
+        let runsHere = route.supply == .local && route.serverHost == nil
+        env["HARN_LLM_TIMEOUT"] = runsHere
+            ? ProcessInfo.processInfo.environment["HARN_LLM_TIMEOUT"] : String(requestLimitSeconds)
         return Resolution(environment: env, route: route)
     }
 
@@ -461,6 +464,14 @@ enum HarnLLMEnvironment {
         let byProvider: [String: ResolvedCredential]
     }
 
+    /// The common spellings of this Mac's own address.
+    nonisolated static func isLoopbackHost(_ host: String?) -> Bool {
+        guard let host = host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return false }
+        if ["localhost", "ip6-localhost", "::1", "[::1]"].contains(host) { return true }
+        let parts = host.split(separator: ".")
+        return host.hasPrefix("127.") && parts.count == 4 && parts.allSatisfy { Int($0) != nil }
+    }
+
     /// The host in the provider's server address, unless it is this Mac.
     private static func otherComputer(
         serving provider: ProviderRegistry.Provider?, environment: [String: String]
@@ -469,7 +480,7 @@ enum HarnLLMEnvironment {
         guard let address = provider?.resolvedBaseURL(environment: inherited) else { return nil }
         let host = URLComponents(string: address.contains("://") ? address : "http://\(address)")?.host
         // An address nobody can read is not proof that the work stays here.
-        guard !LocalAgentSessionLocatorTrustGate.isLoopbackHost(host) else { return nil }
+        guard !isLoopbackHost(host) else { return nil }
         return host ?? address
     }
 

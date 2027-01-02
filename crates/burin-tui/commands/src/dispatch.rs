@@ -157,9 +157,6 @@ pub fn dispatch_with_flags(
         "/bad" => ctx.feedback_action(canonical, Some("bad"), args),
         "/feedback" => ctx.feedback_action(canonical, None, args),
 
-        // ---- Context-delegated: attach ----------------------------------
-        "/attach" => ctx.attach_action(canonical, args),
-
         // ---- Context-delegated: image attachment (#3219) ----------------
         "/image" => ctx.run_app_command("/image", args),
 
@@ -202,12 +199,13 @@ pub fn dispatch_with_flags(
         "/setup" => ctx.run_app_command("/setup", args),
 
         // ---- Context-delegated: headless / subprocess-backed ------------
-        "/portal" | "/notify" | "/lane" | "/gui" | "/usage" | "/analyze-feedback" | "/guard"
-        | "/ollama" | "/llama-server" | "/workflow" | "/context" | "/context-profile"
-        | "/flags" | "/computer" | "/library" | "/workflows" | "/persona" | "/merge-captain"
-        | "/scan" | "/worktree-prune" | "/env" | "/eval" | "/monitor-pr" | "/inbox"
-        | "/session" | "/rename" | "/goal" | "/import-pack" | "/run" | "/doctor" | "/settings"
-        | "/report" => ctx.run_app_command(canonical, args),
+        "/portal" | "/notify" | "/lane" | "/gui" | "/usage" | "/analyze-feedback" | "/ollama"
+        | "/llama-server" | "/workflow" | "/context" | "/context-profile" | "/flags"
+        | "/computer" | "/library" | "/workflows" | "/persona" | "/merge-captain" | "/scan"
+        | "/worktree-prune" | "/env" | "/eval" | "/monitor-pr" | "/inbox" | "/session"
+        | "/rename" | "/goal" | "/import-pack" | "/run" | "/doctor" | "/settings" | "/report" => {
+            ctx.run_app_command(canonical, args)
+        }
 
         // The registry and this match are kept in lockstep by tests; an
         // unrouted-but-registered command is a bug, so surface it loudly
@@ -370,9 +368,6 @@ mod tests {
         }
         fn review_action(&mut self, args: &[String]) -> CommandResult {
             self.record("review_action", args.join(" "))
-        }
-        fn attach_action(&mut self, command: &str, _args: &[String]) -> CommandResult {
-            self.record("attach_action", command)
         }
         fn pending_prompt_action(&mut self, command: &str, _args: &[String]) -> CommandResult {
             self.record("pending_prompt_action", command)
@@ -808,11 +803,6 @@ mod tests {
     }
 
     #[test]
-    fn attach_routes_to_attach_action() {
-        assert_routes("/attach url --session x", "attach_action");
-    }
-
-    #[test]
     fn anchor_family_routes_to_anchor_action() {
         assert_routes("/roots", "anchor_action");
         assert_routes("/add-root /tmp", "anchor_action");
@@ -891,7 +881,6 @@ mod tests {
             "/open-gui src/main.rs --line 7",
             "/usage 7d",
             "/analyze-feedback",
-            "/guard status",
             "/ollama status",
             "/llama-server status",
             "/llama status", // alias

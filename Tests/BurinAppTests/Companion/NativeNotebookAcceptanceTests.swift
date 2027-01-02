@@ -325,7 +325,7 @@ extension NativeNotebookAcceptanceTests {
         let workspaces = CompanionWorkspaces()
         workspaces.register(manager)
         let reader = try await CompanionWorkspaces.canonicalClient(projectRoot: project.path)
-        _ = try await reader.listSessions(limit: 1)
+        try await reader.openStore()
         let request = try CompanionSubmissionRequest(.init(id: UUID().uuidString, note: "Withdraw before queued work starts", target: manager.companionTarget, attachments: []))
         let admission = request.admit(to: manager, ownerIsCurrent: { true }, onCanonicalAcceptance: { _ in })
         let withdrawal = request.withdraw(in: workspaces)
@@ -342,7 +342,7 @@ extension NativeNotebookAcceptanceTests {
         let workspaces = CompanionWorkspaces()
         workspaces.register(manager)
         let reader = try await CompanionWorkspaces.canonicalClient(projectRoot: project.path)
-        _ = try await reader.listSessions(limit: 1)
+        try await reader.openStore()
         let request = try CompanionSubmissionRequest(.init(id: UUID().uuidString, note: "Withdraw before admission", target: manager.companionTarget, attachments: []))
         let generation = manager.executionGeneration
         var withdrawal: Task<WithdrawalReceipt, Never>?
@@ -364,7 +364,7 @@ extension NativeNotebookAcceptanceTests {
         let workspaces = CompanionWorkspaces()
         workspaces.register(manager)
         let reader = try await CompanionWorkspaces.canonicalClient(projectRoot: project.path)
-        _ = try await reader.listSessions(limit: 1)
+        try await reader.openStore()
         let request = try CompanionSubmissionRequest(.init(id: UUID().uuidString, note: "An unsent drawing", target: manager.companionTarget, attachments: []))
         let generation = manager.executionGeneration
         let entries = manager.entries.count
@@ -909,7 +909,6 @@ extension NativeNotebookAcceptanceTests {
         try #"{"name":"native-notebook","private":true,"scripts":{"test":"test -s notes.txt"}}"#.write(to: root.appendingPathComponent("package.json"), atomically: true, encoding: .utf8)
         try "lockfileVersion: '9.0'\nimporters: {}\n".write(to: root.appendingPathComponent("pnpm-lock.yaml"), atomically: true, encoding: .utf8)
         addTeardownBlock {
-            try? await ExternalHarnRuntime().shutdown(workspaceRoot: root.path)
             try? FileManager.default.removeItem(at: root)
         }
         return root

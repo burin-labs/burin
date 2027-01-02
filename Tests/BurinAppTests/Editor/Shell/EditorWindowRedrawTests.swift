@@ -27,7 +27,6 @@ final class EditorWindowRedrawTests: XCTestCase {
         EditorView.initialLayout = LayoutPreference()
         services = EditorServices()
         hosting = NSHostingView(rootView: EditorView(
-            initialProjectPath: nil,
             launchOptions: FirstRunLaunchOptions(arguments: []),
             services: self.services
         ))

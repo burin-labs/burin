@@ -322,6 +322,10 @@ struct LLMPanelView: View {
                 AssistantStatusBanner(banner: messagesNotLoaded)
             }
 
+            if conversation.usesChatHistorySessionGoal {
+                ChatListStatus(chatHistory: chatHistory)
+            }
+
             if let goal = conversation.activeSessionGoal {
                 SessionGoalBannerView(goal: goal)
             }
@@ -481,7 +485,10 @@ struct LLMPanelView: View {
                                 canSteerActiveRun: conversation.canSteerActiveRun
                             )
                     )
-                    .onChange(of: inputText) { mentionManager.checkForMention(in: inputText) }
+                    .onChange(of: inputText) {
+                        mentionManager.checkForMention(in: inputText)
+                        conversation.noteTyping(inputText)
+                    }
                     .onChange(of: isInputFocused) { mentionManager.isInputFocused = isInputFocused }
                     .onAppear {
                         mentionManager.activate(
@@ -574,11 +581,10 @@ struct LLMPanelView: View {
         let canSteer = conversation.activeVMBridge?.promptDeliveryCapability.supportsSteer == true
         ChatEntryView(
             entry: entry,
-            branchInfo: conversation.branchCount(for: entry.id),
             projectRoot: conversation.projectRoot,
             onRollback: { id in conversation.rollbackTo(entryId: id) },
             onRetry: { conversation.retryLastResponse() },
-            onSwitchBranch: { idx in conversation.switchBranch(nodeId: entry.id, childIndex: idx) },
+            canRetryUnsent: conversation.canRetryUnsent(entry),
             onStartSideChat: showsSideChatWorkspace && entry.historyAnchor != nil ? { startSideChat(from: entry.id) } : nil,
             onReplacePendingInject: canSteer ? { id, replacement in
                 conversation.replacePendingUserMessage(entryId: id, content: replacement)
@@ -590,7 +596,7 @@ struct LLMPanelView: View {
             pendingPlannerQuestionID: conversation.pendingPlannerQuestion?.id,
             plannerActionsAllowed: conversation.canChangeAssistantAccess,
             onSubmitPlannerAnswer: { id, answer in conversation.submitPlannerAnswer(entryID: id, answer: answer) },
-            onSkipPlannerQuestion: { id in conversation.submitPlannerAnswer(entryID: id, answer: "whatever you think") },
+            onSkipPlannerQuestion: { id in conversation.submitPlannerAnswer(entryID: id, answer: nil) },
             onApprovePlannerPlan: { id in conversation.approvePlannerPlan(entryID: id) },
             onAskPlannerPlanChanges: { id, changes in conversation.askForPlannerPlanChanges(entryID: id, changeRequest: changes) },
             onDiscardPlannerPlan: { id in conversation.discardPlannerPlan(entryID: id) }

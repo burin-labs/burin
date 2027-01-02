@@ -2,9 +2,8 @@
 
 The Burin Code editor extension is a VS Code-compatible package for VS Code,
 Cursor, VSCodium, and other editors that preserve the VS Code extension API
-surface. It is intentionally thin: it gathers explicit editor context, talks to
-the local Harn/Burin Agents API when one is running, and falls back to the
-integrated terminal when no local server is available.
+surface. It opens Burin in the integrated terminal or the Mac app, and can hand
+the selected text to a run in the terminal.
 
 ## Build and install
 
@@ -30,76 +29,32 @@ CLI install command.
 
 | Command | Behavior |
 | --- | --- |
-| `Burin: Start or Attach Session` | Connects to `burin.serverUrl`; attaches to an existing workspace session or starts a new one. If the API is offline, opens the configured `burin.command` in an integrated terminal. |
-| `Burin: New Session` | Creates a workspace and session through the local Agents API, seeding it with current editor context. If the API is offline, opens the TUI terminal fallback. |
-| `Burin: Attach Session` | Lists local API sessions for the workspace and marks the chosen session active for later commands. |
-| `Burin: Send Selected Context` | Sends the active file metadata, selected text, and visible tab paths to the active session as a task. If the API is offline, runs `burin headless agent --task ...` in an integrated terminal. |
-| `Burin: Approve Pending Request` | Lists pending local API permission requests and approves the chosen request. |
-| `Burin: Deny Pending Request` | Lists pending local API permission requests and denies the chosen request with an optional reason. |
-| `Burin: Copy Session Link` | Copies a `burin://session/...` locator for the active session. |
-| `Burin: Share Session Locator` | Copies a JSON locator with session id, server URL, workspace root, and native URI. |
-| `Burin: Export Session JSON` | Exports the active session, messages, and event range from the local API to a JSON file. |
-| `Burin: Open in Native App` | Opens `burin://open` with workspace and session query parameters. |
-| `Burin: Refresh Status` | Refreshes the status bar connection and pending permission count. |
+| `Burin: Open in Terminal` | Starts `burin.command` in an integrated terminal, in the workspace folder. |
+| `Burin: Send Selected Context` | Runs `burin headless agent --task ...` in an integrated terminal, with the active file's path and language, the selected text, and visible tab paths. |
+| `Burin: Open in Native App` | Opens the workspace folder in the Mac app through a `burin://open?path=...` link. |
 
 ## Settings
 
 | Setting | Default | Notes |
 | --- | --- | --- |
-| `burin.serverUrl` | `http://127.0.0.1:8787` | Local Harn/Burin Agents API base URL. |
-| `burin.serverToken` | empty | Sent as `Authorization: Bearer <token>` when configured. |
-| `burin.command` | `burin` | Integrated terminal fallback command. |
+| `burin.command` | `burin` | Command that starts Burin in the terminal. |
 | `burin.nativeUriScheme` | `burin` | URI scheme registered by the native Burin Code app. |
-| `burin.statusPollIntervalSeconds` | `15` | Set to `0` to disable polling. |
 | `burin.includeOpenTabPaths` | `true` | Sends visible tab paths only, never tab contents. |
 
 ## Security behavior
 
-The extension sends workspace data only after an explicit command invocation or
-status refresh:
+The extension runs nothing until you choose one of its commands, and it opens no
+network connection.
 
-- `Start or Attach`, `New Session`, and `Send Selected Context` include the
-  workspace root, active file path, active file language id, selected text when
-  a selection exists, and visible tab paths when `burin.includeOpenTabPaths` is
-  enabled.
-- The extension does not send full active-file contents unless those bytes are
-  selected in the editor.
-- The extension does not send contents of other visible tabs.
-- The status bar polls `/health` and `/v1/permission-requests`; it does not send
-  file contents.
-- `burin.serverToken` is used only for the local API `Authorization` header.
-- Terminal fallback starts the configured `burin.command` in the workspace root.
-  For selected context fallback, the selected context is passed as the
-  `burin headless agent --task` argument in the integrated terminal.
-
-Localhost server use is the default. Binding a Harn/Burin local API outside
-loopback should require explicit server-side auth and a clear operator decision;
-the extension does not weaken server auth.
-
-## Agents API SDK
-
-The extension's local HTTP client is intentionally thin over Harn's generated
-Agents API TypeScript SDK in `editor-extension/src/generated/harn-agents-api`.
-Regenerate that directory from Harn's pinned OpenAPI spec instead of adding
-hand-written REST endpoint mirrors:
-
-```sh
-~/projects/harn/scripts/generate_sdk_clients.sh \
-  --language typescript \
-  --output-dir /tmp/harn-generated-sdks
-```
-
-Copy the generated `typescript/` output into
-`editor-extension/src/generated/harn-agents-api/` and keep
-`harn-sdk-generation.txt` with the generator metadata. CI compares the
-manifest's `openapi_sha256` with the pinned Harn
-`crates/harn-serve/openapi.yaml` so a Harn repin or SDK refresh cannot silently
-leave stale local Agents API bindings.
+- `Send Selected Context` passes the workspace root, active file path, its
+  language id, the selected text, and visible tab paths (when
+  `burin.includeOpenTabPaths` is on) as the `--task` argument in the integrated
+  terminal.
+- It passes nothing else from the active file, and no contents of other tabs.
 
 ## ACP bootstrap
 
-Editors with a native ACP client should prefer Harn's ACP adapter instead of
-duplicating the VS Code extension's HTTP client:
+Editors with a native ACP client can use Harn's ACP adapter:
 
 ```sh
 harn serve acp path/to/agent.harn
@@ -127,19 +82,11 @@ for hosts where the VS Code extension API is the natural context source.
 
 Run this checklist before publishing a marketplace build:
 
-- VS Code: install the VSIX, open a repository, run `Burin: Start or Attach
-  Session` with no local API running, and confirm an integrated Burin terminal
-  opens in the workspace root.
-- VS Code: start a local Harn/Burin Agents API, set `burin.serverUrl`, run
-  `Burin: New Session`, and confirm the status bar shows the short session id.
+- VS Code: install the VSIX, open a repository, run `Burin: Open in Terminal`,
+  and confirm Burin starts in an integrated terminal in the workspace root.
 - VS Code: select text in a file, run `Burin: Send Selected Context`, and
-  confirm the server receives current file metadata plus selected text.
-- VS Code: create or fixture a pending permission request, run approve and deny
-  commands, and confirm `/v1/permission-requests/{id}/respond` records the
-  expected decision.
-- Cursor: install the same VSIX, repeat start/attach and selected-context smoke
-  paths.
-- VSCodium: install the same VSIX and repeat the offline terminal fallback.
-- Windsurf: install from VSIX through the extension UI and confirm command
-  registration, status bar rendering, and terminal fallback work with the APIs
-  that editor exposes.
+  confirm the run receives the file's path and the selected text.
+- Cursor: install the same VSIX and repeat both commands.
+- VSCodium: install the same VSIX and repeat both commands.
+- Windsurf: install from VSIX through the extension UI and confirm both
+  commands work with the APIs that editor exposes.

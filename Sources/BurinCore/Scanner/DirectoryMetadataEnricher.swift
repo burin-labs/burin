@@ -101,7 +101,6 @@ public class DirectoryMetadataEnricher {
         ctx.config = AgentPipelineConfig(selectedModelId: provider.modelId, selectedProvider: provider.harnProviderName)
 
         let env = MinimalAgentEnvironment(projectRoot: projectRoot)
-        env.provider = provider
         let del = MinimalAgentDelegate()
 
         // 1-hour ceiling. Enrichment is `O(directories × LLM_call_time)`,
@@ -181,7 +180,13 @@ public class DirectoryMetadataEnricher {
             writeToStandardError("[enrich] Pipeline failed: \(error.localizedDescription)\n")
         }
 
-        // Invalidate cache and reload — the Harn VM writes directly to disk
+        // Each phase saved its results. If the last of those saves failed, the caller gets the results unsaved, so
+        // that its own save tries again and can report the failure.
+        if let enriched = ctx.directoryMetadata, (try? enriched.save(to: projectRoot)) == nil {
+            store = enriched
+            return
+        }
+        // Reload: another program may have saved something too.
         MetadataStorage.shared.invalidateCache(for: projectRoot)
         if let refreshed = DirectoryMetadataStore.load(from: projectRoot) {
             store = refreshed

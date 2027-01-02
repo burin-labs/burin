@@ -1,301 +1,104 @@
 const assert = require("node:assert/strict")
 const test = require("node:test")
-const http = require("node:http")
 
-const { activateBurinExtension, headlessFallbackCommand } = require("../out/app.js")
+const { activateBurinExtension, headlessCommand } = require("../out/app.js")
+const manifest = require("../package.json")
 
-function fakeHost(options = {}) {
+function fakeHost() {
   const registered = new Map()
-  const disposed = []
-  const informationMessages = []
-  const errorMessages = []
-  const quickPicks = []
-  let clipboardText = ""
-  const status = {
-    text: "",
-    tooltip: undefined,
-    command: undefined,
-    show() {},
-    dispose() {
-      disposed.push("status")
-    },
-  }
+  const terminals = []
   return {
     registered,
-    disposed,
+    terminals,
     host: {
-      l10n: {
-        t: options.translate ?? ((message, ...args) => message.replace(/\{(\d+)\}/g, (_, index) => String(args[Number(index)]))),
-      },
+      l10n: { t: (message) => message },
       commands: {
         registerCommand(command, callback) {
           registered.set(command, callback)
-          return {
-            dispose() {
-              disposed.push(command)
-            },
-          }
+          return { dispose: () => registered.delete(command) }
         },
       },
       window: {
         activeTextEditor: undefined,
         visibleTextEditors: [],
-        createStatusBarItem() {
-          return status
-        },
-        createTerminal() {
+        createTerminal(options) {
+          const terminal = { options, shown: false, sent: [] }
+          terminals.push(terminal)
           return {
-            sendText() {},
-            show() {},
+            show: () => (terminal.shown = true),
+            sendText: (text) => terminal.sent.push(text),
           }
         },
-        showInformationMessage: async (message) => {
-          informationMessages.push(message)
-          return undefined
-        },
         showWarningMessage: async () => undefined,
-        showErrorMessage: async (message) => {
-          errorMessages.push(message)
-        },
-        showInputBox: async () => undefined,
-        showQuickPick: async (items) => {
-          quickPicks.push(items)
-          return options.pickQuickPick ? options.pickQuickPick(items) : undefined
-        },
       },
       workspace: {
         workspaceFolders: [
-          {
-            name: "repo",
-            uri: { fsPath: "/repo", toString: () => "file:///repo" },
-          },
+          { name: "repo", uri: { fsPath: "/repo", toString: () => "file:///repo" } },
         ],
-        getConfiguration: () => ({
-          get(key, fallback) {
-            if (key === "statusPollIntervalSeconds") {
-              return 0
-            }
-            if (key === "serverUrl") return options.serverUrl ?? fallback
-            if (key === "serverToken") return options.serverToken ?? fallback
-            return fallback
-          },
-        }),
+        getConfiguration: () => ({ get: (_key, fallback) => fallback }),
       },
-      env: {
-        clipboard: {
-          writeText: async (value) => {
-            clipboardText = value
-          },
-        },
-        openExternal: async () => true,
-      },
-      Uri: {
-        parse: (value) => ({ toString: () => value }),
-      },
-      setInterval() {
-        throw new Error("polling disabled in this test")
-      },
-      clearInterval() {},
-    },
-    status,
-    config: options,
-    informationMessages,
-    errorMessages,
-    quickPicks,
-    get clipboardText() {
-      return clipboardText
+      env: { openExternal: async () => true },
+      Uri: { parse: (value) => ({ toString: () => value }) },
     },
   }
 }
 
-async function withApi(route, run, options = {}) {
-  const server = http.createServer(async (request, response) => {
-    let body = ""
-    for await (const chunk of request) body += chunk
-    const payload = route(
-      new URL(request.url, "http://localhost"),
-      body ? JSON.parse(body) : null,
-      request.headers,
-    )
-    response.writeHead(200, { "content-type": "application/json" })
-    response.end(JSON.stringify(payload))
-  })
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))
-  const fixture = fakeHost({
-    serverUrl: `http://127.0.0.1:${server.address().port}`,
-    pickQuickPick: (items) => items.at(-1),
-    ...options,
-  })
+test("every command in the manifest is registered, and no other", () => {
+  const fixture = fakeHost()
   const extension = activateBurinExtension(fixture.host)
-  try {
-    await run(fixture)
-  } finally {
-    extension.dispose()
-    await new Promise((resolve) => server.close(resolve))
+  const declared = manifest.contributes.commands.map(({ command }) => command)
+  assert.deepEqual([...fixture.registered.keys()].sort(), declared.sort())
+  extension.dispose()
+  assert.equal(fixture.registered.size, 0)
+})
+
+test("the terminal command opens Burin in the workspace folder", () => {
+  const fixture = fakeHost()
+  activateBurinExtension(fixture.host)
+  fixture.registered.get("burin.openTerminal")()
+  assert.deepEqual(fixture.terminals, [
+    { options: { name: "Burin", cwd: "/repo" }, shown: true, sent: ["burin"] },
+  ])
+})
+
+test("the context command runs one quoted task in the terminal", () => {
+  const fixture = fakeHost()
+  fixture.host.window.activeTextEditor = {
+    selection: {
+      isEmpty: false,
+      start: { line: 0, character: 0 },
+      end: { line: 0, character: 4 },
+    },
+    document: {
+      uri: { fsPath: "/repo/a.md", toString: () => "file:///repo/a.md" },
+      fileName: "/repo/a.md",
+      languageId: "markdown",
+      getText: () => "it's",
+    },
   }
-}
-
-test("translated permission prompts preserve the denial control on the real command path", async () => {
-  for (const locale of ["es", "fr", "de", "pt-br", "it", "ja", "ko", "zh-cn"]) {
-    const messages = require(`../l10n/bundle.l10n.${locale}.json`)
-    const decisions = []
-    let prompt
-    await withApi(
-      (url, body) => {
-        if (body) {
-          decisions.push(body)
-          return { id: "request", status: "denied" }
-        }
-        return url.pathname.endsWith("/permission-requests")
-          ? { data: [{ id: "request", status: "pending" }], page: { has_more: false } }
-          : {}
-      },
-      async (fixture) => {
-        fixture.host.window.showInputBox = async (options) => { prompt = options; return "" }
-        await fixture.registered.get("burin.denyRequest")()
-        assert.equal(prompt.prompt, messages["Reason for denying this Burin request"], locale)
-        assert.equal(prompt.placeHolder, messages.Optional, locale)
-        assert.equal(decisions.length, 1, locale)
-        assert.equal(decisions[0].outcome, "denied", locale)
-        assert.deepEqual(fixture.errorMessages, [], locale)
-        assert.equal(
-          fixture.informationMessages.at(-1),
-          messages["Denied Burin request {0}."].replace("{0}", "request"),
-          locale,
-        )
-      },
-      { translate: (message, ...args) => (messages[message] ?? message).replace(/\{(\d+)\}/g, (_, index) => String(args[Number(index)])) },
-    )
-  }
+  activateBurinExtension(fixture.host)
+  fixture.registered.get("burin.sendSelectedContext")()
+  assert.equal(fixture.terminals.length, 1)
+  const [sent] = fixture.terminals[0].sent
+  assert.match(sent, /^burin headless agent --task 'Editor context from Burin extension:\n/)
+  assert.match(sent, /\nCurrent file: a\.md\n/)
+  assert.match(sent, /\nit'\\''s\n```'$/)
 })
 
-test("denial command preserves cancellation but accepts an empty reason", async () => {
-  const decisions = []
-  await withApi(
-    (url, body) => {
-      if (body) {
-        decisions.push(body)
-        return { id: "request", status: "denied" }
-      }
-      return url.pathname.endsWith("/permission-requests")
-        ? { data: [{ id: "request", status: "pending" }], page: { has_more: false } }
-        : {}
-    },
-    async (fixture) => {
-      await fixture.registered.get("burin.denyRequest")()
-      assert.equal(decisions.length, 0, "Escape must leave the request pending")
-      fixture.host.window.showInputBox = async () => ""
-      await fixture.registered.get("burin.denyRequest")()
-      assert.equal(decisions.length, 1)
-      assert.equal(decisions[0].outcome, "denied")
-      assert.deepEqual(fixture.errorMessages, [])
-    },
-  )
+test("a task runs through the headless subcommand of burin", () => {
+  assert.equal(headlessCommand("burin"), "burin headless")
+  assert.equal(headlessCommand("/opt/burin/bin/burin"), "/opt/burin/bin/burin headless")
+  assert.equal(headlessCommand("C:\\tools\\burin.exe"), "C:\\tools\\burin.exe headless")
+  assert.equal(headlessCommand("custom-cli"), "custom-cli")
 })
 
-test("context commands discard sessions when the API server or credentials change", async () => {
-  const sessions = []
-  const tasks = []
-  await withApi(
-    (url, body, headers) => {
-      if (url.pathname.endsWith("/workspaces")) {
-        return { data: [{ id: "workspace", root: "/repo" }], page: { has_more: false } }
-      }
-      if (url.pathname.endsWith("/sessions") && body) {
-        const session = { ...body, id: `session-${sessions.length}` }
-        sessions.push(session)
-        return session
-      }
-      if (url.pathname.endsWith("/tasks") && body) {
-        tasks.push({ path: url.pathname, authorization: headers.authorization, ...body })
-        return { id: "task" }
-      }
-      return url.pathname.endsWith("/permission-requests")
-        ? { data: [], page: { has_more: false } }
-        : {}
-    },
-    async (fixture) => {
-      await fixture.registered.get("burin.newSession")()
-      fixture.config.serverUrl += "/alternate"
-      await fixture.registered.get("burin.sendSelectedContext")()
-      assert.equal(sessions.length, 2)
-      assert.equal(tasks.length, 1)
-      assert.equal(tasks[0].path, "/alternate/v1/sessions/session-1/tasks")
-      fixture.config.serverToken = "test-account-token"
-      await fixture.registered.get("burin.sendSelectedContext")()
-      assert.equal(sessions.length, 3)
-      assert.equal(tasks.length, 2)
-      assert.equal(tasks[1].path, "/alternate/v1/sessions/session-2/tasks")
-      assert.equal(tasks[1].authorization, "Bearer test-account-token")
-      assert.deepEqual(fixture.errorMessages, [])
-    },
-  )
-})
-
-test("first selected-context command submits a task, then reuses its session", async () => {
-  const tasks = []
-  const sessions = []
-  await withApi(
-    (url, body) => {
-      if (url.pathname.endsWith("/workspaces"))
-        return { data: [{ id: "workspace", root: "/repo" }], page: { has_more: false } }
-      if (url.pathname.endsWith("/sessions") && body) {
-        sessions.push(body)
-        return { id: "session" }
-      }
-      if (url.pathname.endsWith("/tasks") && body) {
-        tasks.push(body)
-        return { id: "task" }
-      }
-      return url.pathname.endsWith("/permission-requests")
-        ? { data: [], page: { has_more: false } }
-        : {}
-    },
-    async (fixture) => {
-      await fixture.registered.get("burin.sendSelectedContext")()
-      assert.equal(tasks.length, 1, "creating an idle session must not swallow the task")
-      assert.match(tasks[0].input.parts[0].text, /Workspace: \/repo/)
-      assert.equal(tasks[0].input.parts[1].visibility, "internal")
-      await fixture.registered.get("burin.sendSelectedContext")()
-      assert.equal(tasks.length, 2)
-      assert.equal(sessions.length, 1)
-      assert.deepEqual(fixture.errorMessages, [])
-    },
-  )
-})
-
-test("terminal task fallback uses the Rust headless binary", () => {
-  assert.equal(headlessFallbackCommand("burin"), "burin headless")
-  assert.equal(headlessFallbackCommand("/opt/burin/bin/burin"), "/opt/burin/bin/burin headless")
-  assert.equal(headlessFallbackCommand("C:\\tools\\burin.exe"), "C:\\tools\\burin.exe headless")
-  assert.equal(headlessFallbackCommand("custom-cli"), "custom-cli")
-})
-
-test("workflow trigger command lists and copies selected run", async () => {
-  await withApi(
-    (url) => {
-      if (url.pathname.endsWith("/workflow-trigger-runs"))
-        return {
-          data: [
-            {
-              id: "workflow_trigger_run_1",
-              status: "succeeded",
-              trigger_id: "github.comment",
-              occurred_at_ms: 2000,
-            },
-          ],
-        }
-      return url.pathname.endsWith("/permission-requests")
-        ? { data: [], page: { has_more: false } }
-        : {}
-    },
-    async (fixture) => {
-      await fixture.registered.get("burin.showWorkflowTriggerRuns")()
-      assert.equal(fixture.quickPicks.length, 1)
-      assert.equal(fixture.quickPicks[0][0].description, "succeeded github.comment")
-      assert.equal(JSON.parse(fixture.clipboardText).id, "workflow_trigger_run_1")
-
-      assert.deepEqual(fixture.errorMessages, [])
-    },
-  )
+test("Open in Native App sends the link that the Mac app's own test reads", async () => {
+  const { folder, link } = require("./open-native-link.json")
+  const fixture = fakeHost()
+  fixture.host.workspace.workspaceFolders[0].uri.fsPath = folder
+  const opened = []
+  fixture.host.env.openExternal = async (uri) => opened.push(uri.toString())
+  activateBurinExtension(fixture.host)
+  await fixture.registered.get("burin.openNative")()
+  assert.deepEqual(opened, [link])
 })

@@ -92,6 +92,7 @@ public struct HarnCanonicalSessionStore: Sendable {
     public func listSessions(limit: Int = 500) throws -> [HarnCanonicalSession] {
         guard exists else { return [] }
         return try withReadOnlyDatabase { database in
+            guard try Self.hasTables(database) else { return [] }
             let sql = """
                 SELECT id, title, cwd, model, session_type, project_scope,
                        parent_session_id, created_at_ms, updated_at_ms, status,
@@ -192,6 +193,28 @@ public struct HarnCanonicalSessionStore: Sendable {
         }
     }
 
+    /// Whether the session's newest goal record still names a goal, whoever wrote it.
+    public func hasGoal(sessionID: String) throws -> Bool {
+        guard exists else { return false }
+        return try withReadOnlyDatabase { database in
+            let sql = """
+                SELECT json_type(payload_json, '$.transcript_event.metadata.state.spec') FROM session_events
+                 WHERE session_id = ?1 AND custom_kind = 'agent_goal' ORDER BY event_id DESC LIMIT 1
+                """
+            var statement: OpaquePointer?
+            guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
+                throw HarnCanonicalSessionStoreError.prepare(Self.databaseMessage(database))
+            }
+            defer { sqlite3_finalize(statement) }
+            sqlite3_bind_text(statement, 1, sessionID, -1, sqliteTransient)
+            switch sqlite3_step(statement) {
+            case SQLITE_ROW: return Self.optionalText(statement, 0) != "null"
+            case SQLITE_DONE: return false
+            default: throw HarnCanonicalSessionStoreError.query(Self.databaseMessage(database))
+            }
+        }
+    }
+
     /// Caller IDs correlate authored turns. Multiple matches stay visible:
     /// an ID alone is never unique admission authority.
     public func userMessages(callerID: String, resourceURI: String? = nil) throws -> [UserMessage] {
@@ -262,6 +285,24 @@ public struct HarnCanonicalSessionStore: Sendable {
         }
         sqlite3_busy_timeout(database, 250)
         return try body(database)
+    }
+
+    /// Harn creates the file first and all its tables in one later step, so a
+    /// file without any is a history still being set up. One that has others but
+    /// not ours is wrong, and the query on it says so.
+    private static func hasTables(_ database: OpaquePointer) throws -> Bool {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(database, "SELECT 1 FROM sqlite_master LIMIT 1", -1, &statement, nil) == SQLITE_OK,
+              let statement
+        else {
+            throw HarnCanonicalSessionStoreError.prepare(databaseMessage(database))
+        }
+        defer { sqlite3_finalize(statement) }
+        switch sqlite3_step(statement) {
+        case SQLITE_ROW: return true
+        case SQLITE_DONE: return false
+        default: throw HarnCanonicalSessionStoreError.query(databaseMessage(database))
+        }
     }
 
     private static func requiredText(_ statement: OpaquePointer, _ column: Int32) -> String {

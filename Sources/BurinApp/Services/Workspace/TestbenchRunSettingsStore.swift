@@ -16,10 +16,7 @@ private let testbenchRunSettingsLogger = Logger(
     category: "TestbenchRunSettings"
 )
 
-enum TestbenchAgentRunMode: String, Codable {
-    case live
-    case mock
-
+extension TestbenchAgentRunMode {
     /// Whether this run consumes the selected provider's live model supply.
     ///
     /// Mock still exercises the real Harn runtime and host surface,
@@ -30,11 +27,6 @@ enum TestbenchAgentRunMode: String, Codable {
     var modelSource: HarnLLMEnvironment.ModelSource {
         self == .live ? .liveProvider : .fixture
     }
-}
-
-struct TestbenchRunSettings: Codable, Equatable {
-    var mode: TestbenchAgentRunMode = .live
-    var mockFixturePath: String = ""
 }
 
 /// One immutable answer to how a turn obtains model responses.
@@ -115,47 +107,18 @@ final class TestbenchRunSettingsStore: ObservableObject {
         executionPlan(projectRoot: projectRoot).runtimeEnvironment
     }
 
-    /// How a project's turns are answered, whichever project is shown here.
-    func mode(of root: String) -> TestbenchAgentRunMode {
-        root == projectRoot ? settings.mode : read(Self.settingsURL(of: root)).mode
-    }
-
-    private var settingsURL: URL? { projectRoot.map(Self.settingsURL(of:)) }
-
-    private static func settingsURL(of projectRoot: String) -> URL {
-        URL(fileURLWithPath: projectRoot)
-            .appendingPathComponent(".burin", isDirectory: true)
-            .appendingPathComponent("testbench-settings.json", isDirectory: false)
-    }
-
     private func load() {
         isLoading = true
         defer { isLoading = false }
-        settings = settingsURL.map(read) ?? TestbenchRunSettings()
-    }
-
-    private func read(_ url: URL) -> TestbenchRunSettings {
-        guard fileManager.fileExists(atPath: url.path) else { return TestbenchRunSettings() }
-        do {
-            return try JSONDecoder().decode(TestbenchRunSettings.self, from: Data(contentsOf: url))
-        } catch {
-            testbenchRunSettingsLogger.error(
-                "Failed to load testbench settings: \(error.localizedDescription, privacy: .public)"
-            )
-            return TestbenchRunSettings()
-        }
+        settings = projectRoot.map(TestbenchRunSettings.saved(in:)) ?? TestbenchRunSettings()
     }
 
     private func saveIfConfigured() {
-        guard !isLoading, let settingsURL else { return }
+        guard !isLoading, let projectRoot else { return }
         do {
-            try fileManager.createDirectory(
-                at: settingsURL.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            try encoder.encode(settings).write(to: settingsURL, options: .atomic)
+            try ProjectHousekeeping.write(encoder.encode(settings), to: TestbenchRunSettings.file, in: projectRoot)
         } catch {
             testbenchRunSettingsLogger.error(
                 "Failed to save testbench settings: \(error.localizedDescription, privacy: .public)"

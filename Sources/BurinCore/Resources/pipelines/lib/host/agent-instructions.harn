@@ -26,6 +26,7 @@ import { disclosure_look_recovery } from "../context/disclosure"
 import { SKIPPED_WORKSPACE_ENTRY_NAMES, workspace_skip_entry } from "../context/workspace-ignore"
 import { path_normalize } from "../tools/path-utils"
 import { select_files_to_show, stored_path, written_path } from "./file-access"
+import { host_folder_is_trusted } from "./folder-trust"
 import { host_pipeline_input } from "./runtime"
 import { host_project_root } from "./workspace"
 
@@ -225,6 +226,7 @@ fn gather_agent_instruction_result(
       include_ancestors: false,
     },
   )
+  const trusted = host_folder_is_trusted(harness.env, root)
   const withheld = protected_instruction_files(
     harness,
     resolved.sources.map(
@@ -235,6 +237,9 @@ fn gather_agent_instruction_result(
   )
   let blocks: list<AgentInstructionBlock> = []
   for entry in resolved.sources {
+    if !trusted && to_string(entry.scope) != "user" {
+      continue
+    }
     if !burin_guidance_admits(root, to_string(entry.path), to_string(entry.scope)) {
       continue
     }
@@ -267,6 +272,9 @@ fn gather_agent_instruction_result(
   for omission in resolved.omitted {
     if to_string(omission.reason) == "duplicate_body" {
       const inside = starts_with(omission.path, root + "/")
+      if inside && !trusted {
+        continue
+      }
       duplicates = duplicates
         + [
           {

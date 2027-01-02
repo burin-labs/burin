@@ -5247,6 +5247,13 @@ public func prepareDefaultHarnStateDirectory(projectRoot: String) -> String  {
     )
 })
 }
+public func questionNoAnswer() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_burin_host_core_ffi_fn_func_question_no_answer(uniffiCallStatus
+    )
+})
+}
 public func suggestedModelDisclosure(provider: String) -> String  {
     return try!  FfiConverterString.lift(try! rustCall() {
         uniffiCallStatus in
@@ -5347,6 +5354,13 @@ public func inheritedWorkspacePolicyParent(ledgerPath: String, projectRoot: Stri
     )
 })
 }
+public func readOnlyUntilTrusted() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_burin_host_core_ffi_fn_func_read_only_until_trusted(uniffiCallStatus
+    )
+})
+}
 public func recordDerivedWorkspaceTrust(ledgerPath: String, projectRoot: String, parentRoot: String, operation: String, nowIso: String)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeWorkspaceTrustError_lift) {
         uniffiCallStatus in
@@ -5441,6 +5455,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_burin_host_core_ffi_checksum_func_prepare_default_harn_state_directory() != 55466) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_burin_host_core_ffi_checksum_func_question_no_answer() != 7421) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_burin_host_core_ffi_checksum_func_suggested_model_disclosure() != 39423) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -5472,6 +5489,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_burin_host_core_ffi_checksum_func_inherited_workspace_policy_parent() != 14838) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_burin_host_core_ffi_checksum_func_read_only_until_trusted() != 52627) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_burin_host_core_ffi_checksum_func_record_derived_workspace_trust() != 56582) {

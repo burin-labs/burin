@@ -270,7 +270,7 @@ extension HarnHostServer {
         }
         let path = persistJSON(
             bundleValue,
-            into: workflowDirectory(projectRoot: projectRoot, prNumber: prNumber),
+            into: workflowDirectory(prNumber: prNumber),
             filename: "bundle.json",
             projectRoot: projectRoot
         )
@@ -286,16 +286,15 @@ extension HarnHostServer {
         }
         let path = persistJSON(
             reportValue,
-            into: workflowDirectory(projectRoot: projectRoot, prNumber: prNumber),
+            into: workflowDirectory(prNumber: prNumber),
             filename: "report.json",
             projectRoot: projectRoot
         )
         return .string(path)
     }
 
-    private func workflowDirectory(projectRoot: String, prNumber: Int) -> String {
-        (projectRoot as NSString)
-            .appendingPathComponent(".burin/workflows/pr-monitor/pr-\(prNumber)")
+    private func workflowDirectory(prNumber: Int) -> String {
+        ".burin/workflows/pr-monitor/pr-\(prNumber)"
     }
 
     private func persistJSON(
@@ -305,19 +304,14 @@ extension HarnHostServer {
         projectRoot: String
     ) -> String {
         do {
-            try BurinGitignoreManager.ensureProjectBurinDirectory(projectRoot: projectRoot)
-            try FileManager.default.createDirectory(
-                atPath: directory,
-                withIntermediateDirectories: true
-            )
-            let path = (directory as NSString).appendingPathComponent(filename)
             let raw = ACPValueJSONBridge.jsonObject(of: value) ?? [:]
             let data = try JSONSerialization.data(
                 withJSONObject: raw,
                 options: [.prettyPrinted, .sortedKeys]
             )
-            try data.write(to: URL(fileURLWithPath: path), options: .atomic)
-            return path
+            let path = "\(directory)/\(filename)"
+            try ProjectHousekeeping.write(data, to: path, in: projectRoot)
+            return (projectRoot as NSString).appendingPathComponent(path)
         } catch {
             return ""
         }
@@ -454,6 +448,13 @@ extension HarnHostServer {
         ]
     }
 
+    /// A workflow runs for the folder it names, on behalf of this session's.
+    private func requireTrustedFolders(_ projectRoot: String) throws {
+        for folder in Set([projectRoot, environment.projectRoot]) {
+            try WorkspaceTrustStore.shared.requireProjectPrograms(in: folder)
+        }
+    }
+
     private func handleWorkflowList(params: ACPValue) -> ACPValue {
         let object = params.objectValue ?? [:]
         let projectRoot = object["project_root"]?.stringValue ?? environment.projectRoot
@@ -478,6 +479,7 @@ extension HarnHostServer {
         let path = object["path"]?.stringValue ?? ""
         let projectRoot = object["project_root"]?.stringValue ?? environment.projectRoot
         do {
+            try requireTrustedFolders(projectRoot)
             let preview = try HarnWorkflowPreviewRunner().previewBundle(
                 at: path,
                 projectRoot: projectRoot
@@ -511,6 +513,7 @@ extension HarnHostServer {
         let directory = object["directory"]?.stringValue ?? ""
         let projectRoot = object["project_root"]?.stringValue ?? environment.projectRoot
         do {
+            try requireTrustedFolders(projectRoot)
             let record = try BurinWorkflowProposalImporter.read(
                 directory: directory,
                 projectRoot: projectRoot
@@ -541,6 +544,7 @@ extension HarnHostServer {
             ? Self.defaultReceiptPath(projectRoot: projectRoot, bundlePath: path)
             : receiptOut
         do {
+            try requireTrustedFolders(projectRoot)
             let result = try HarnWorkflowRunReceiptRunner().runBundle(
                 at: path,
                 projectRoot: projectRoot,
@@ -583,6 +587,7 @@ extension HarnHostServer {
         let artifactRoot = object["artifact_root"]?.stringValue ?? ""
         let runner = CrystallizationShadowRunner()
         do {
+            try requireTrustedFolders(projectRoot)
             let formatter = ISO8601DateFormatter()
             formatter.formatOptions = [.withInternetDateTime]
             let stamp = formatter.string(from: Date())
@@ -649,6 +654,7 @@ extension HarnHostServer {
         let reason = object["reason"]?.stringValue ?? ""
         let driver = BurinWorkflowProposalDriver()
         do {
+            try requireTrustedFolders(projectRoot)
             let record = try BurinWorkflowProposalImporter.read(
                 directory: directory,
                 projectRoot: projectRoot

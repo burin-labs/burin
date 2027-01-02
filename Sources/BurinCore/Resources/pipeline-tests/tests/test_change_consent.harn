@@ -1,17 +1,13 @@
 // A request that leaves open whether files may change is asked about once,
 // before the first change, where a person can answer.
-import { with_capability_fixtures, with_llm_mocks, with_scenario, with_temp_dir } from "std/testing"
-import { reset_bootstrap_cache } from "../../pipelines/lib/context/bootstrap"
-import { run_turn } from "../../pipelines/lib/runtime/agent-loop"
+import { with_capability_fixtures } from "std/testing"
 import { agrees_with_reply } from "../../pipelines/lib/runtime/change-consent"
-import { install_llm_mock_fixture_text } from "../../pipelines/lib/runtime/llm-mock-fixtures"
 import { burin_tool_caller } from "../../pipelines/lib/tools/middleware"
 import {
   read_only_task_intent_fixture,
   task_intent_fixture,
   write_task_intent_fixture,
 } from "./task_intent_test_helpers"
-import { unified_loop_project_mocks } from "./unified_loop_test_helpers"
 
 const EDIT: dict = {tool_name: "edit", tool_args: {action: "create", path: "a.py", content: "x"}}
 
@@ -47,10 +43,9 @@ fn dispatched(harness: Harness, session_id: string, setup: dict, calls: list<dic
           said = said + [to_string(result?.rendered_result ?? "")]
         }
       }
-      const asked = harness.testing.calls().filter(
-        { made -> made?.capability == "interaction" },
-      )
-      return {ran: ran, said: said, asked: len(asked.to_list())}
+      const asked = harness.testing.calls().filter({ made -> made?.capability == "interaction" })
+        .to_list()
+      return {ran: ran, said: said, asked: len(asked), question: asked.first()?.params}
     },
   )
 }
@@ -72,9 +67,25 @@ pipeline test_an_unclear_request_is_asked_about_once(harness: Harness) {
   )
   assert_eq(yes.ran, ["edit", "edit"])
   assert_eq(yes.asked, 1, "one question for the request, not one per change")
-  // The Mac app's Skip button sends its own words; they are not a yes.
+  // Both apps read exactly these fields (AgentQuestionRequest, App::open_question).
+  assert_eq(
+    yes.question,
+    {
+      question: "Your message doesn't say whether files should change. May I change them?",
+      type: "approval",
+      options: ["Change files", "Only answer", "Always change files in this chat"],
+      yes_options: ["Change files", "Always change files in this chat"],
+      multiple: false,
+    },
+  )
+  // A host that answers in its own words gives no yes.
   for answer in ["Only answer", "whatever you think", "", nil] {
-    const no = dispatched(harness, fresh(harness), {intent: unclear(), answer: answer}, [EDIT, EDIT])
+    const no = dispatched(
+      harness,
+      fresh(harness),
+      {intent: unclear(), answer: answer},
+      [EDIT, EDIT],
+    )
     assert_eq(no.ran, [])
     assert_eq(no.asked, 1)
     assert(no.said[0].contains("Go ahead and change the files"), "says how to allow it")

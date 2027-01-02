@@ -26,12 +26,15 @@ extension EditorView {
 
     func seedPendingHandoffIfNeeded(for workspace: Workspace) {
         guard let envelope = HandoffLaunchStore.shared.consume(for: workspace) else { return }
-        let targetName = URL(fileURLWithPath: envelope.targetPrimaryPath, isDirectory: true).lastPathComponent
-        let chat = conversation.chatHistory.createConversation(title: "Handoff: \(targetName)")
-        conversation.seedHandoff(envelope)
-        conversation.savedConversationID = chat
+        // A new chat would stop the reply being written.
+        if !conversation.isProcessing, !conversation.admittingTurn {
+            let targetName = URL(fileURLWithPath: envelope.targetPrimaryPath, isDirectory: true).lastPathComponent
+            let chat = conversation.chatHistory.createConversation(title: "Handoff: \(targetName)")
+            conversation.clearConversation()
+            conversation.savedChatID = chat
+        }
+        services.fillMessageBox(envelope.message)
         openEditorLocation(from: envelope, in: workspace)
-        showLLMPanel = true
     }
 
     private func launchHandoff(_ envelope: HandoffEnvelope) {

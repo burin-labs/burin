@@ -110,7 +110,7 @@ test("macOS TUI PR proof follows the runtime owner and app dependency closure", 
     "crates/burin-tui/util/src/completion_control.rs",
     "crates/burin-tui/engine/src/transport.rs",
     "crates/burin-tui/app/src/main.rs",
-    "Sources/BurinCore/Resources/pipelines/mode/research.harn",
+    "Sources/BurinCore/Resources/pipelines/mode/assistant.harn",
     "Sources/BurinCore/Resources/pipelines/lib/runtime/completion-judge.harn",
     "Sources/BurinCore/Resources/pipelines/lib/runtime/workflow/completion-attempt.harn",
     "Sources/BurinCore/Resources/pipelines/lib/runtime/completion-judge-shards/gate-decision.harn",
@@ -163,7 +163,7 @@ test("Darwin Swift and app inputs keep macOS coverage", () => {
   const agentLoop = "Sources/BurinCore/Resources/pipelines/lib/runtime/agent-loop.harn";
   assert.deepEqual(selectPlatformJobs([agentLoop], [], [agentLoop], registry, false),
     { swiftMacos: true, swiftMacosPullRequestProof: false, rustTuiMacos: true, rustTuiMacosPullRequestProof: true });
-  assert.equal(requiresMacos(["Sources/BurinCore/Resources/pipelines/mode/research.harn"], registry), true);
+  assert.equal(requiresMacos(["Sources/BurinCore/Resources/pipelines/mode/assistant.harn"], registry), true);
   assert.equal(requiresMacos(["Package.swift"], registry), true);
 });
 

@@ -42,7 +42,6 @@ import {
 import { failed_verification_repair_response } from "../verification-recovery-feedback"
 import { verified_terminal_policy } from "../verified-terminal-policy"
 import { turn_failed_run_result_has_swallow_marker } from "../write-turn-policy"
-import { burin_verification_escalation_post_turn_callback } from "./escalation-economics"
 import { failed_verification_repair_session_id } from "./stage-basics"
 
 fn failed_verification_repair_key(session_id: string) -> string {
@@ -285,12 +284,7 @@ fn task_was_delivered(agent: HarnessAgent, session_id: string, task: string) -> 
   return false
 }
 
-fn post_edit_verify_verdict(
-  harness: Harness,
-  info: dict,
-  routing: dict,
-  verify_command: string,
-) -> dict? {
+fn post_edit_verify_verdict(harness: Harness, info: dict, verify_command: string) -> dict? {
   const session_id = failed_verification_repair_session_id(info)
   const deferred = turn_deferred_verification_commands(info, verify_command)
   const same_root = len(deferred) > 0
@@ -298,12 +292,6 @@ fn post_edit_verify_verdict(
   const feedback = post_edit_verify_feedback(harness, session_id, same_root ? deferred : [])
   guard feedback else {
     return nil
-  }
-  if routing?.escalation_enabled ?? false {
-    const escalation = burin_verification_escalation_post_turn_callback(harness, info)
-    if escalation != nil {
-      return escalation
-    }
   }
   return with_prefill(
     harness,
@@ -326,7 +314,7 @@ fn host_check_verified_after_write(harness: Harness, info: dict, session_id: str
   return (status?.ok ?? false) && status?.reason == "verified_after_write"
 }
 
-pub fn post_write_verification_nudge(harness: Harness, info: dict, routing: dict = {}) -> dict? {
+pub fn post_write_verification_nudge(harness: Harness, info: dict) -> dict? {
   if !turn_has_successful_write(harness, info) {
     return nil
   }
@@ -386,7 +374,7 @@ pub fn post_write_verification_nudge(harness: Harness, info: dict, routing: dict
     )
   }
   // The optional post-edit loop runs the verifier host-side; OFF falls through to this nudge.
-  const host_verify_verdict = post_edit_verify_verdict(harness, info, routing, verify_command)
+  const host_verify_verdict = post_edit_verify_verdict(harness, info, verify_command)
   if host_verify_verdict != nil {
     return host_verify_verdict
   }

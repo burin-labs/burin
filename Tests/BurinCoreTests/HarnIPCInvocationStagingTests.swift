@@ -8,6 +8,7 @@ final class HarnIPCInvocationStagingTests: XCTestCase {
         super.setUp()
         tempDir = NSTemporaryDirectory() + "harn-ipc-staging-\(UUID().uuidString)"
         try? FileManager.default.createDirectory(atPath: tempDir, withIntermediateDirectories: true)
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: tempDir)
     }
 
     override func tearDown() {
@@ -24,7 +25,6 @@ final class HarnIPCInvocationStagingTests: XCTestCase {
         ))
         defer { files.cleanup() }
 
-        XCTAssertFalse(files.requiresSandboxBypass)
         let expectedPrefix = (tempDir as NSString)
             .appendingPathComponent(".burin/ipc/test-invocation-")
         XCTAssertTrue(files.directory.hasPrefix(expectedPrefix), files.directory)
@@ -32,20 +32,40 @@ final class HarnIPCInvocationStagingTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: files.inputPath))
     }
 
-    func testFallsBackToTemporaryDirectoryWithoutProjectRoot() throws {
-        let files = try XCTUnwrap(HarnIPCInvocationStaging.writeInvocation(
-            projectRoot: "",
-            directoryPrefix: "test-invocation",
-            pipelineSource: "pipeline default(task: any) {}",
-            inputData: Data(#"{"ok":true}"#.utf8)
-        ))
-        defer { files.cleanup() }
+    func testStagesInBurinsOwnFolderWithoutATrustedProject() throws {
+        WorkspaceTrustStore.shared.setTrustLevel(.untrusted, forProjectRoot: tempDir)
+        for projectRoot in ["", tempDir!] {
+            let files = try XCTUnwrap(HarnIPCInvocationStaging.writeInvocation(
+                projectRoot: projectRoot,
+                directoryPrefix: "test-invocation",
+                pipelineSource: "pipeline default(task: any) {}",
+                inputData: Data(#"{"ok":true}"#.utf8)
+            ))
+            defer { files.cleanup() }
 
-        XCTAssertTrue(files.requiresSandboxBypass)
-        XCTAssertTrue(
-            files.directory.hasPrefix(FileManager.default.temporaryDirectory.path),
-            files.directory
-        )
+            XCTAssertTrue(files.directory.hasPrefix(BurinPlatformPaths.burinFile("ipc") + "/"), files.directory)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: files.directory + "/harn.toml"))
+            XCTAssertEqual(files.runArguments().first, "run")
+            XCTAssertFalse(files.runArguments().contains("--no-sandbox"))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: burinDirectory.path))
+        }
+    }
+
+    func testOnlyTheOwnerCanOpenTheFolderInBurinsOwn() throws {
+        let before = ProcessInfo.processInfo.environment["BURIN_HOME"]
+        defer { if let before { setenv("BURIN_HOME", before, 1) } else { unsetenv("BURIN_HOME") } }
+        let home = (tempDir as NSString).appendingPathComponent("made-up-home")
+        try FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true)
+        setenv("BURIN_HOME", home, 1)
+
+        let files = try XCTUnwrap(HarnIPCInvocationStaging.writeInvocation(
+            projectRoot: "", directoryPrefix: "test", pipelineSource: "", inputData: Data()
+        ))
+        let ipc = (files.directory as NSString).deletingLastPathComponent
+        XCTAssertEqual(ipc, (home as NSString).appendingPathComponent("ipc"))
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: ipc)[.posixPermissions] as? Int, 0o700)
+        files.cleanup()
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: home), [])
     }
 
     func testStagesBundledInvocationSourceUnderProjectRoot() throws {
@@ -60,7 +80,6 @@ final class HarnIPCInvocationStagingTests: XCTestCase {
         ))
         defer { files.cleanup() }
 
-        XCTAssertFalse(files.requiresSandboxBypass)
         let expectedPrefix = (tempDir as NSString)
             .appendingPathComponent(".burin/ipc/test-input-")
         XCTAssertTrue(files.directory.hasPrefix(expectedPrefix), files.directory)
@@ -89,6 +108,7 @@ final class HarnIPCInvocationStagingTests: XCTestCase {
     func testStagesInvocationWhenProjectRootDoesNotExist() throws {
         let missingRoot = URL(fileURLWithPath: tempDir, isDirectory: true)
             .appendingPathComponent("missing-root", isDirectory: true)
+        WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: missingRoot.path)
         let files = try XCTUnwrap(HarnIPCInvocationStaging.writeInvocation(
             projectRoot: missingRoot.path,
             directoryPrefix: "test-invocation",

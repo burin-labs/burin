@@ -280,7 +280,10 @@ struct TranscriptView<
             ))
         }
 
-        if isProcessing {
+        // While a question is open it is the person's turn, and nothing runs.
+        let newest = entries.last { $0.kind == .userMessage || $0.kind == .plannerQuestion }
+        let isAsking = newest?.kind == .plannerQuestion && newest?.toolResult == nil
+        if isProcessing, !isAsking {
             let anchorTime = items.last?.timestamp ?? Date()
             items.append(TranscriptDisplayItem(
                 id: "progress",

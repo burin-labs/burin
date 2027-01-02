@@ -33,13 +33,13 @@ final class CompanionBridge: ObservableObject {
     @Published private(set) var connectedDeviceIDs: Set<String> = []
     @Published private(set) var pairedDevices: [CompanionDeviceStore.Device] = []
 
-    private var listener: NWListener?
+    private(set) var listener: NWListener?
     private var clients: [ObjectIdentifier: Client] = [:]
     private weak var conversation: ConversationManager?
     private var conversationObservers: [ObjectIdentifier: Set<AnyCancellable>] = [:]
     private var replyWork: [ObjectIdentifier: (hash: String, task: Task<Void, Never>)] = [:]
     private var snapshotScheduled = false
-    private let store = CompanionDeviceStore()
+    private let store: CompanionDeviceStore
     private let workspaces = CompanionWorkspaces()
     private let prototypes = CompanionPrototypes()
 
@@ -76,7 +76,8 @@ final class CompanionBridge: ObservableObject {
         }
     }
 
-    private init() {
+    init(store: CompanionDeviceStore = CompanionDeviceStore()) {
+        self.store = store
         pairedDevices = store.devices()
         prototypes.onChange = { [weak self] list, changed in
             self?.broadcast(.prototypes(list))
@@ -631,6 +632,10 @@ extension CompanionBridge {
                 target.sendMidTurnSteering(text, entryID: control.id)
             case .answer(let id, let text):
                 if let pending = target.pendingPlannerQuestion, id == pending.id.uuidString {
+                    guard pending.request.accepts(text.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+                        send(.notice(Notice(text: "This question takes only its choices. Choose one of them.")), over: channel, to: client)
+                        return
+                    }
                     target.submitPlannerAnswer(entryID: pending.id, answer: text)
                 } else {
                     send(.notice(Notice(text: "That question has already changed. Answer the current question.")), over: channel, to: client)

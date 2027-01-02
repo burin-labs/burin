@@ -251,8 +251,7 @@ public class TemplateLibrary {
             throw TemplateError.notFound(id)
         }
         let tmpl = manifest.templates[idx]
-        let filePath = templateFilePath(tmpl)
-        try? FileManager.default.removeItem(atPath: filePath)
+        try? ProjectHousekeeping.removeFile(Self.storedPath(tmpl), in: projectRoot)
         manifest.templates.remove(at: idx)
     }
 
@@ -271,22 +270,12 @@ public class TemplateLibrary {
 
     /// Save the manifest to .burin/templates/manifest.json.
     public func save() throws {
-        let templatesDir = burinTemplatesDir()
-        let filesDir = (templatesDir as NSString).appendingPathComponent(
-            TemplateManifest.filesDirName
-        )
-        let fm = FileManager.default
-        try BurinGitignoreManager.ensureProjectBurinDirectory(projectRoot: projectRoot)
-        try fm.createDirectory(atPath: filesDir, withIntermediateDirectories: true)
-
-        let manifestPath = (templatesDir as NSString).appendingPathComponent(
-            TemplateManifest.manifestFileName
-        )
+        try ProjectHousekeeping.makeFolder(Self.filesFolder, in: projectRoot)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
         let data = try encoder.encode(manifest)
-        try data.write(to: URL(fileURLWithPath: manifestPath), options: .atomic)
+        try ProjectHousekeeping.write(data, to: "\(Self.folder)/\(TemplateManifest.manifestFileName)", in: projectRoot)
 
         Self.ensureBurinGitignore(projectRoot: projectRoot)
     }
@@ -318,31 +307,19 @@ public class TemplateLibrary {
 
     // MARK: - File I/O helpers
 
-    private func burinTemplatesDir() -> String {
-        (projectRoot as NSString).appendingPathComponent(
-            ".burin/\(TemplateManifest.templatesDirName)"
-        )
-    }
+    private static let folder = ".burin/\(TemplateManifest.templatesDirName)"
+    private static let filesFolder = "\(folder)/\(TemplateManifest.filesDirName)"
 
-    private func templateFilePath(_ template: Template) -> String {
-        let filesDir = (burinTemplatesDir() as NSString).appendingPathComponent(
-            TemplateManifest.filesDirName
-        )
-        return (filesDir as NSString).appendingPathComponent(template.fileName)
-    }
+    /// Inside the project. The name can come with a downloaded one.
+    private static func storedPath(_ template: Template) -> String { "\(filesFolder)/\(template.fileName)" }
 
     private func readTemplateContent(_ template: Template) -> String? {
-        let path = templateFilePath(template)
+        let path = (projectRoot as NSString).appendingPathComponent(Self.storedPath(template))
         return try? String(contentsOfFile: path, encoding: .utf8)
     }
 
     private func writeTemplateContent(_ template: Template, content: String) throws {
-        let path = templateFilePath(template)
-        let dir = (path as NSString).deletingLastPathComponent
-        try FileManager.default.createDirectory(
-            atPath: dir, withIntermediateDirectories: true
-        )
-        try content.write(toFile: path, atomically: true, encoding: .utf8)
+        try ProjectHousekeeping.write(Data(content.utf8), to: Self.storedPath(template), in: projectRoot)
     }
 }
 

@@ -30,11 +30,13 @@ extension L10n {
     /// `spec/keybinding-catalog.json` and read through `CommandLabel` instead
     /// (#6365). Adding a command's name back here forks it.
     enum Menu {
+        static let newWindow = String(localized: "New Window")
         static let checkForUpdates = String(localized: "Check for Updates\u{2026}")
         static let openRepoWithHandoff = String(localized: "Open Repo in New Window with Handoff...")
         static let recentProjects = String(localized: "Recent Projects")
         static let noRecentProjects = String(localized: "No Recent Projects")
         static let clearRecentProjects = String(localized: "Clear Recent Projects")
+        static let showDebugBar = String(localized: "Show Debug Bar")
         static let burinHome = String(localized: "Burin Home")
         static let editRunConfigurations = String(localized: "Edit Run Configurations...")
         static let pull = String(localized: "Pull")
@@ -230,5 +232,10 @@ extension L10n {
         static func placeHasUnsavedChanges(_ fileName: String) -> String {
             String(localized: "\(fileName) is open with unsaved changes")
         }
+    }
+
+    enum FileLink {
+        static func notOpened(_ fileName: String) -> String { String(localized: "\(fileName) was not opened") }
+        static let needsItsProject = String(localized: "It is in no open project. Open its folder first with File > Open Folder...")
     }
 }

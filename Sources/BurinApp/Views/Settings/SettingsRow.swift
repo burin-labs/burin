@@ -40,7 +40,6 @@ enum SettingsRow: String, CaseIterable {
     case allowBreakpointsInAnyFile = "agent.allow-breakpoints-in-any-file"
     case approvalMode = "agent.approval-mode"
     case promptInjectionDefense = "agent.prompt-injection-defense"
-    case protectionModels = "agent.prompt-injection-models"
     case diffReviewStyle = "agent.diff-review-style"
     case sendShortcut = "agent.send-shortcut"
     case siblingProjectDetection = "agent.sibling-project-detection"
@@ -161,14 +160,6 @@ private extension SettingsRow {
         case .promptInjectionDefense:
             return SettingsRowCopy(category: .agent, section: SettingsL10n.Agent.approvalsAndSafety, title: String(localized: "Prompt-injection defense"),
                                    valueLabels: SecurityDetectionMode.allCases.map(SecurityModePicker.label(for:)))
-        case .protectionModels:
-            return SettingsRowCopy(
-                category: .agent,
-                section: SettingsL10n.Agent.approvalsAndSafety,
-                title: String(localized: "Prompt-injection protection models"),
-                help: String(localized: "Chats don't use these models yet, so none can be installed here."),
-                synonyms: ["guard"]
-            )
         case .diffReviewStyle:
             return SettingsRowCopy(category: .agent, section: SettingsL10n.Agent.workingWithTheAgent, title: SettingsL10n.Agent.diffReviewStyle,
                                    help: SettingsL10n.Agent.diffReviewStyleHelp,
@@ -337,11 +328,11 @@ private extension SettingsRow {
         case .fontScaling:
             return SettingsRowCopy(
                 category: .accessibility,
-                title: String(localized: "Font scaling"),
+                title: String(localized: "Text sizes"),
                 synonyms: [
-                    String(localized: "UI chrome"),
-                    String(localized: "Agent transcript"),
-                    String(localized: "Reset font scaling")
+                    String(localized: "Whole app"),
+                    String(localized: "Chat text"),
+                    String(localized: "Reset text sizes")
                 ]
             )
         case .assistiveCommands:

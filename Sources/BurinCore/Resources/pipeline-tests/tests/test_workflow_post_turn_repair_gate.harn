@@ -249,7 +249,6 @@ pipeline test_write_recovery_suppressed_after_applied_edit_with_diagnostics(
   const sid = "write_recovery_applied"
   harness.runtime.store_set("burin.workflow.parse_write_recovery.${sid}.reinjections", nil)
   harness.runtime.store_set("burin.workflow.session_write_landed.${sid}", nil)
-  harness.runtime.store_set("burin.stop_policy.test_variant_override", "off")
   with_empty_project(
     pick(harness, ["fs", "testing"]),
     write_recovery_mocks(),

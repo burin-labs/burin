@@ -79,14 +79,15 @@ public struct ReviewBotConfig: Equatable, Sendable {
 }
 
 public enum ReviewBotConfigLoader {
-    /// Load `<projectRoot>/.burin/review-bot.toml`. Missing file →
+    /// Load a trusted `<projectRoot>/.burin/review-bot.toml`. Missing file →
     /// `.default`; malformed file → `.default` (errors are swallowed
     /// because the bot is best-effort and shouldn't break PR creation).
     public static func load(
         projectRoot: String?,
         fileManager: FileManager = .default
     ) -> ReviewBotConfig {
-        guard let projectRoot, !projectRoot.isEmpty else { return .default }
+        guard let projectRoot, !projectRoot.isEmpty,
+              WorkspaceTrustStore.shared.allowsProjectPrograms(in: projectRoot) else { return .default }
         let path = (projectRoot as NSString)
             .appendingPathComponent(".burin/review-bot.toml")
         guard fileManager.fileExists(atPath: path),

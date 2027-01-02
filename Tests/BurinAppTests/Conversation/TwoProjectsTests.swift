@@ -188,7 +188,7 @@ final class TwoProjectsTests: XCTestCase {
         XCTAssertTrue(ProjectServices.existing(at: first.folder.path) === first.manager.project)
         second.manager.isInWindow = true
         XCTAssertTrue(first.history === second.history)
-        _ = try await beta.history.canonicalSessionClient().listSessions(limit: 1)
+        try await beta.history.canonicalSessionClient().openStore()
     }
 
     func testQuittingWithBothWindowsOpenKeepsBothChats() async throws {
@@ -655,6 +655,8 @@ extension TwoProjectsTests {
         let first = try await chat("With a goal", in: pane)
         try await setGoal(in: pane.manager)
         let session = try XCTUnwrap(pane.manager.representedSessionID)
+        let store = HarnCanonicalSessionStore(projectRoot: pane.folder)
+        XCTAssertTrue(try store.hasGoal(sessionID: session), "the app must know the goal Harn wrote")
         let events = "SELECT event_id FROM session_events WHERE session_id = '\(session)'"
         let before = try sessions(events, in: pane)
 
@@ -669,6 +671,19 @@ extension TwoProjectsTests {
         try await waitUntil("the goal") { pane.manager.activeSessionGoal?.objective == "Ship it" }
         pane.manager.handleGoalCommand("/goal clear")
         try await waitUntil("the goal to go") { pane.manager.activeSessionGoal == nil }
+        XCTAssertFalse(try store.hasGoal(sessionID: session))
+
+        // A goal set before the first message moves into the session with it.
+        pane.panel.newChat()
+        await settle()
+        try await setGoal(in: pane.manager)
+        let early = pane.manager.sessionGoalIdentifier(createIfNeeded: false)
+        XCTAssertTrue(try store.hasGoal(sessionID: early))
+        try await send("The first message", in: pane)
+        let moved = try XCTUnwrap(pane.manager.representedSessionID)
+        XCTAssertNotEqual(moved, early)
+        XCTAssertTrue(try store.hasGoal(sessionID: moved))
+        XCTAssertFalse(try store.hasGoal(sessionID: early))
     }
 
     /// What a deleted chat was written back as: a cleared goal and no message.
@@ -726,5 +741,60 @@ extension TwoProjectsTests {
         await pane.history.loadConversations()
         let listed = Set(pane.history.conversations.compactMap(\.canonicalSessionID))
         XCTAssertEqual(listed.intersection(deleted), [], "nor show in the list")
+    }
+}
+
+// MARK: - Messages that are not sent
+
+extension TwoProjectsTests {
+    /// Another window or the terminal app can delete the chat on screen.
+    func testAMessageToAChatThatIsGoneStaysAndCanBeSentAgain() async throws {
+        try SubprocessIntegrationTestSupport.requireOptIn()
+        let pane = try await open("alpha")
+        try await send("An earlier question", in: pane)
+        let gone = try XCTUnwrap(pane.manager.representedSessionID)
+        try await pane.history.canonicalSessionClient().deleteCanonicalSession(sessionID: gone)
+        let picture = Data("the picture that belongs to it".utf8)
+        XCTAssertTrue(pane.manager.startTurn("Do not lose me", images: [picture], contentBlocks: []))
+        try await waitUntil("the turn to be refused") { pane.manager.entries.contains { $0.isUnsent } }
+        await settle(2)
+        XCTAssertEqual(pane.questions, ["Do not lose me"], "the rest was deleted")
+        XCTAssertNil(pane.manager.representedSessionID)
+
+        let chat = try XCTUnwrap(pane.manager.savedChatID)
+        pane.panel.newChat()
+        await settle()
+        await pane.history.loadConversations()
+        pane.panel.switchToChat(chat)
+        try await waitUntil("the message on screen") { pane.questions == ["Do not lose me"] }
+        XCTAssertEqual(pane.manager.entries.first?.isUnsent, true)
+
+        pane.manager.retryLastResponse()
+        try await waitUntil("the reply") { !pane.manager.isProcessing }
+        await settle(1)
+        XCTAssertEqual(pane.questions, ["Do not lose me"])
+        XCTAssertFalse(pane.manager.entries.contains { $0.isUnsent })
+        XCTAssertTrue(pane.manager.entries.last { $0.kind == .assistantText }?.text.contains(Self.reply) == true)
+        XCTAssertEqual(try sessions(holding: "Do not lose me", in: pane).count, 1)
+        XCTAssertEqual(try sessions(holding: picture.base64EncodedString(), in: pane).count, 1)
+        XCTAssertEqual(try sessions(holding: "An earlier question", in: pane), [], "a deleted chat must not come back")
+        XCTAssertFalse(try sessions("SELECT id FROM sessions", in: pane).contains(gone))
+    }
+
+    func testNothingIsSentToAChatThatIsBeingDeleted() async throws {
+        let pane = try await open("alpha")
+        let old = try await chat("Delete me", in: pane)
+        let session = try XCTUnwrap(pane.manager.representedSessionID)
+        holdServer(of: pane.history)
+        pane.history.deleteConversation(id: old)
+        XCTAssertFalse(pane.manager.canSubmitComposerMessage, "the composer keeps the text")
+        XCTAssertFalse(pane.manager.startTurn("Too late", images: [], contentBlocks: []))
+        pane.manager.sendMessage("Too late")
+        XCTAssertFalse(pane.manager.admittingTurn || pane.manager.isProcessing)
+        holdsServer = false
+        try await waitUntil("the chat to go") { pane.history.conversation(id: old) == nil }
+        XCTAssertTrue(pane.manager.canSubmitComposerMessage)
+        try await assertGone([session], from: pane)
+        XCTAssertEqual(try sessions(holding: "Too late", in: pane), [])
     }
 }

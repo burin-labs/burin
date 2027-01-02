@@ -127,8 +127,7 @@ class SettingsImporter {
             }
         }
         if let size = settings.fontSize {
-            let clamped = max(8, min(32, size))
-            themeManager.setAllFontScales(to: clamped - 13)
+            BurinZoom.shared[.editor] = BurinZoom.step(from: BurinFontSize.code, to: CGFloat(size))
         }
         if let tabSize = settings.tabSize {
             let clamped = max(1, min(8, tabSize))

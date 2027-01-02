@@ -60,9 +60,8 @@ public enum ScanResultCache {
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         guard let data = try? encoder.encode(cached) else { return false }
-        let path = URL(fileURLWithPath: persistedPath(projectRoot: projectRoot))
         do {
-            try data.write(to: path, options: .atomic)
+            try ProjectHousekeeping.write(data, to: ".burin/index/scan-result.json", in: projectRoot)
             return true
         } catch {
             return false
@@ -99,7 +98,9 @@ public enum ScanResultCache {
 
     // MARK: - Internal helpers
 
+    /// A scan saved in a folder counts once the folder is trusted.
     private static func loadRaw(projectRoot: String) -> ScanResult? {
+        guard WorkspaceTrustStore.shared.allowsProjectPrograms(in: projectRoot) else { return nil }
         _ = ShardedMetadataStorage.savedTextRules(projectRoot: projectRoot)
         guard let data = FileManager.default.contents(atPath: persistedPath(projectRoot: projectRoot)) else {
             return nil

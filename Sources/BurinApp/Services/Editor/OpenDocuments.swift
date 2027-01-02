@@ -24,7 +24,7 @@ final class OpenDocuments {
 
     /// Everything open in this window. Reading it does not make a view follow it.
     private(set) var all: [String: DocumentModel] = [:]
-    /// Sent after a document is opened, closed or renamed.
+    /// Sent after a document is opened, closed or renamed, or the window closed.
     let changes = PassthroughSubject<Void, Never>()
     /// Sent at once when a file shown here gets another path.
     let renames = PassthroughSubject<(from: String, to: String), Never>()
@@ -32,7 +32,13 @@ final class OpenDocuments {
     /// False once the window has closed. App-wide handlers may keep this object
     /// longer, but only its unsaved edits still count as open.
     var isInWindow = true {
-        didSet { if isInWindow != oldValue { Self.record(self) } }
+        didSet {
+            guard isInWindow != oldValue else { return }
+            Self.record(self)
+            changes.send()
+            guard !isInWindow else { return }
+            for document in all.values where !Self.isInSomeWindow(document) { document.syntax.freeTree() }
+        }
     }
 
     /// One per path a view has asked about.
@@ -102,6 +108,7 @@ final class OpenDocuments {
         all[path] = document
         entries[path]?.document = document
         Self.record(self)
+        AutoSaveService.shared.documentsChanged()
         changes.send()
     }
 
@@ -149,6 +156,10 @@ final class OpenDocuments {
 
     private static func isOpen(_ document: DocumentModel) -> Bool {
         everywhere.values.contains { $0 === document }
+    }
+
+    private static func isInSomeWindow(_ document: DocumentModel) -> Bool {
+        windows.values.contains { $0.owner != nil && $0.documents.values.contains { $0 === document } }
     }
 
     private static func resolve(_ path: String) -> String {

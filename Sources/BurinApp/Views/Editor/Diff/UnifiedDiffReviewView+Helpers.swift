@@ -28,7 +28,7 @@ extension UnifiedDiffReviewView {
             Spacer()
             if hasAnyPending {
                 Text(L10n.AgentDiff.keyboardHint)
-                    .font(.burin(BurinFontSize.label, design: .monospaced))
+                    .font(.burin(BurinFontSize.label))
                     .foregroundColor(.secondary.opacity(0.7))
                     .accessibilityHidden(true)
             } else {

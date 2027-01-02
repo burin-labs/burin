@@ -16,8 +16,6 @@
 #   scripts/converge.sh <cell> [model] [trials]
 #   scripts/converge.sh zig-feat                       # cheap primary, N=1
 #   scripts/converge.sh zig-feat fw-gpt-oss-120b 5     # N=5 gate
-#   ESCALATE=1 SMART_MODEL=sonnet SMART_PROVIDER=anthropic scripts/converge.sh zig-feat
-#                                                       # arm cheap->frontier escalation ladder
 set -uo pipefail
 cd "$(dirname "$0")/.."
 # shellcheck source=scripts/lib/harn-version.sh
@@ -38,22 +36,9 @@ PROVEN=(
   agent.post_edit_verify_loop=on
   agent.changed_file_verify_coverage=on
 )
-# Escalation ladder (opt-in via ESCALATE=1) — the pragmatic 5/5 path: cheap model, escalate
-# the genuinely stuck step to a stronger model. The verification-escalation trigger is the
-# `agent.stop_policy=escalate_single` variant (per lib/host/feature-flags.harn: production arms
-# BOTH `agent.stop_policy=escalate_single` AND `BURIN_SMART_ESCALATION=1`). Without the stop_policy
-# the smart_model target registers but the selector never plans escalation
-# ("Lane selector escalation: no"). The ripcord
-# flags bound a genuinely-stuck run so it hands control back to the workflow to escalate/verify.
-if [ "${ESCALATE:-0}" = "1" ]; then
-  # escalation_min_turns must be pinned explicitly under BURIN_SMART_ESCALATION=1
-  # (harness-config guard): the runtime defaults the k8 floor when armed, and the
-  # recorded active_flags must match the executed floor.
-  PROVEN+=(agent.stop_policy=escalate_single agent.escalation_min_turns=k8)
-fi
 FLAGS=(); for f in "${PROVEN[@]}"; do FLAGS+=(--flag "$f"); done
 
-echo "=== converge: $CELL on $MODEL  N=$TRIALS  (escalation=${ESCALATE:-0}) ==="
+echo "=== converge: $CELL on $MODEL  N=$TRIALS ==="
 
 # --- precheck 1: provider keys ---
 set -a; source .env 2>/dev/null; set +a
@@ -80,10 +65,7 @@ LOG="/tmp/converge-${CELL}-$(date +%H%M%S).log"
 echo "  log: $LOG"
 echo ""
 
-BURIN_SMART_ESCALATION="${ESCALATE:-0}" \
-BURIN_EVAL_SMART_MODEL="${SMART_MODEL:-}" \
-BURIN_EVAL_SMART_PROVIDER="${SMART_PROVIDER:-}" \
-  ./scripts/run-eval.sh "$CELL" --model "$MODEL" --trials "$TRIALS" \
+./scripts/run-eval.sh "$CELL" --model "$MODEL" --trials "$TRIALS" \
   --concurrency 1 --run-profile measurement --timeout "$TIMEOUT" "${FLAGS[@]}" 2>&1 | tee "$LOG"
 
 # --- post-run: VALIDITY (armed flags resolved ON) + the produced source, not just the verdict ---
@@ -96,7 +78,7 @@ if [ -n "$J" ]; then
   INVALID=0
   for f in "${PROVEN[@]}"; do
     key="${f%%=*}"          # flag key (before the first '=')
-    want="${f#*=}"          # expected resolved value (after the first '='): on | escalate_single | ...
+    want="${f#*=}"          # expected resolved value (after the first '='): on | off | ...
     v=$(jq -r --arg k "$key" '(.resolved_flags[$k]) // (.active_flags[$k]) // "ABSENT"' "$J" 2>/dev/null)
     printf "  %-44s %s\n" "$key" "$v"
     [ "$v" != "$want" ] && INVALID=1

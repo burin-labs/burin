@@ -64,7 +64,9 @@ public final class AgentOutputStyleStore {
     public func listStyles(workspaceRoot: String) throws -> [AgentOutputStyleRecord] {
         let roots = try styleRoots(workspaceRoot: workspaceRoot)
         var records: [AgentOutputStyleRecord] = []
-        for scope in [AgentOutputStyleScope.project, .user] {
+        let scopes: [AgentOutputStyleScope] =
+            WorkspaceTrustStore.shared.allowsProjectPrograms(in: workspaceRoot) ? [.project, .user] : [.user]
+        for scope in scopes {
             guard let root = roots[scope] else { continue }
             records.append(contentsOf: readStyles(scope: scope, directory: root))
         }
@@ -88,8 +90,13 @@ public final class AgentOutputStyleStore {
         let trimmedBody = body.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedBody.isEmpty else { throw AgentOutputStyleStoreError.emptyStyle }
         let path = try pathForID(id, scope: scope, workspaceRoot: workspaceRoot)
-        try fileManager.createDirectory(at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try trimmedBody.write(to: path, atomically: true, encoding: .utf8)
+        switch scope {
+        case .project:
+            try ProjectHousekeeping.write(
+                Data(trimmedBody.utf8), to: "\(Self.folder)/\(id).md", in: normalizedURL(for: workspaceRoot).path
+            )
+        case .user: try ProjectHousekeeping.writeOwn(Data(trimmedBody.utf8), to: path.path)
+        }
         return AgentOutputStyleRecord(
             id: id,
             scope: scope,
@@ -101,8 +108,11 @@ public final class AgentOutputStyleStore {
 
     public func delete(id: String, scope: AgentOutputStyleScope, workspaceRoot: String) throws {
         let path = try pathForID(id, scope: scope, workspaceRoot: workspaceRoot)
-        if fileManager.fileExists(atPath: path.path) {
-            try fileManager.removeItem(at: path)
+        switch scope {
+        case .project:
+            try ProjectHousekeeping.removeFile("\(Self.folder)/\(id).md", in: normalizedURL(for: workspaceRoot).path)
+        case .user:
+            try ProjectHousekeeping.removeFile(path.lastPathComponent, in: path.deletingLastPathComponent().path)
         }
     }
 
@@ -118,13 +128,10 @@ public final class AgentOutputStyleStore {
 
     public func setActiveStyle(id: String, scope: AgentOutputStyleScope, workspaceRoot: String) throws {
         _ = try pathForID(id, scope: scope, workspaceRoot: workspaceRoot)
-        let roots = try styleRoots(workspaceRoot: workspaceRoot)
-        guard let projectRoot = roots[.project] else { throw AgentOutputStyleStoreError.emptyWorkspaceRoot }
-        try fileManager.createDirectory(at: projectRoot, withIntermediateDirectories: true)
-        try "\(scope.rawValue):\(id)\n".write(
-            to: projectRoot.appendingPathComponent(activeFileName),
-            atomically: true,
-            encoding: .utf8
+        try ProjectHousekeeping.write(
+            Data("\(scope.rawValue):\(id)\n".utf8),
+            to: "\(Self.folder)/\(activeFileName)",
+            in: normalizedURL(for: workspaceRoot).path
         )
     }
 
@@ -194,7 +201,8 @@ public final class AgentOutputStyleStore {
 
     private func activeSelection(workspaceRoot: String) throws -> (scope: AgentOutputStyleScope, id: String)? {
         let roots = try styleRoots(workspaceRoot: workspaceRoot)
-        guard let projectRoot = roots[.project] else { return nil }
+        guard let projectRoot = roots[.project],
+              WorkspaceTrustStore.shared.allowsProjectPrograms(in: workspaceRoot) else { return nil }
         let path = projectRoot.appendingPathComponent(activeFileName)
         guard let raw = try? String(contentsOf: path, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
               !raw.isEmpty else {
@@ -220,6 +228,8 @@ public final class AgentOutputStyleStore {
         }
         return path
     }
+
+    private static let folder = ".burin/output-styles"
 
     private func displayName(from body: String, fallback: String) -> String {
         for line in body.components(separatedBy: "\n") {

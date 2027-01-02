@@ -107,20 +107,34 @@ impl Provider {
     }
 
     pub fn start_with_usage(invalid_classifier: bool, tokens: Option<(usize, usize)>) -> Self {
-        Self::start_with_dispatch(invalid_classifier, tokens, None)
+        Self::start_with_dispatch(invalid_classifier, tokens, Vec::new())
     }
 
     /// Decide from the actual request history, including any served prefix.
     #[allow(dead_code)]
     pub fn start_with_run(command: &str) -> Self {
-        assert!(!command.is_empty());
-        Self::start_with_dispatch(false, REPORTED_TOKENS, Some(command.to_string()))
+        Self::start_with_runs(&[command])
+    }
+
+    /// One command after the other. Asked to review a command, it approves only
+    /// the first.
+    #[allow(dead_code)]
+    pub fn start_with_runs(commands: &[&str]) -> Self {
+        assert!(commands.iter().all(|command| !command.is_empty()));
+        let run = |command: &&str| ("run", json!({"command": command}));
+        Self::start_with_tools(commands.iter().map(run).collect())
+    }
+
+    /// Ask for these tools, one per reply, then answer.
+    #[allow(dead_code)]
+    pub fn start_with_tools(calls: Vec<(&'static str, Value)>) -> Self {
+        Self::start_with_dispatch(false, REPORTED_TOKENS, calls)
     }
 
     fn start_with_dispatch(
         invalid_classifier: bool,
         tokens: Option<(usize, usize)>,
-        dispatch: Option<String>,
+        calls: Vec<(&'static str, Value)>,
     ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -146,7 +160,7 @@ impl Provider {
                         &request,
                         invalid.load(Ordering::Acquire),
                         tokens,
-                        dispatch.as_deref(),
+                        &calls,
                     )
                 } else {
                     (
@@ -255,20 +269,18 @@ fn reply(
     request: &Value,
     invalid_classifier: bool,
     tokens: Option<(usize, usize)>,
-    dispatch: Option<&str>,
+    calls: &[(&str, Value)],
 ) -> (&'static str, String) {
     let schema = request
         .pointer("/response_format/json_schema/schema")
         .or_else(|| request.pointer("/response_format/schema"));
     let properties = schema.and_then(|schema| schema.get("properties"));
-    let run = dispatch.filter(|_| {
-        properties.is_none()
-            && request["tools"]
-                .as_array()
-                .is_some_and(|tools| tools.iter().any(|tool| tool["function"]["name"] == "run"))
-            && !request["messages"]
-                .as_array()
-                .is_some_and(|messages| messages.iter().any(|message| message["role"] == "tool"))
+    let listed = |field: &str| request[field].as_array().into_iter().flatten();
+    let answered = listed("messages")
+        .filter(|message| message["role"] == "tool")
+        .count();
+    let call = calls.get(answered).filter(|(name, _)| {
+        properties.is_none() && listed("tools").any(|tool| tool["function"]["name"] == *name)
     });
     let text = if properties.is_some_and(|properties| properties.get("deliverable").is_some()) {
         if invalid_classifier {
@@ -295,13 +307,26 @@ fn reply(
             verdict["goal_assessment"] = json!({"kind":"unknown", "evidence_refs":[]});
         }
         verdict.to_string()
+    } else if properties.is_some_and(|properties| properties.get("risk").is_some()) {
+        let asked = request["messages"].to_string();
+        let refused = calls
+            .iter()
+            .skip(1)
+            .filter_map(|(_, arguments)| arguments["command"].as_str())
+            .any(|later| asked.contains(later));
+        let (risk, authorization) = if refused {
+            ("high", "low")
+        } else {
+            ("low", "high")
+        };
+        json!({"risk":risk, "authorization":authorization, "rationale":"fixture"}).to_string()
     } else {
         "<user_response>ready</user_response><done>##DONE##</done>".to_string()
     };
-    let native_call = run.map(|command| {
+    let native_call = call.map(|(name, arguments)| {
         json!({
-            "id": "studio-run", "type": "function",
-            "function": {"name": "run", "arguments": json!({"command": command}).to_string()}
+            "id": format!("call-{answered}"), "type": "function",
+            "function": {"name": name, "arguments": arguments.to_string()}
         })
     });
     let finish_reason = if native_call.is_some() {

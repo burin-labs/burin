@@ -28,22 +28,21 @@ extension EditorView {
             }
         }
         if let path = selectedFilePath, openDocuments[path] != nil {
-            Task { await saveDocument(at: path) }
+            saveDocument(at: path)
         }
     }
 
-    func saveDocument(at path: String, closeAfterSave: Bool = false) async {
-        guard let doc = openDocuments[path] else { return }
-        if doc.isUntitledDraft {
-            requestFirstSaveName(for: path, closeAfterSave: closeAfterSave)
-            return
-        }
-        await saveWithFormatting(doc: doc, path: path)
-        if closeAfterSave {
-            guard !doc.hasUnsavedChanges else { cancelTabClosures(); return }
-            removeClosedTab(path: path)
-            continueClosingTabs()
-        }
+    func saveDocument(at path: String) {
+        // Not in the task: nothing else on the main actor could run while the save panel is open.
+        guard let doc = openDocuments[path], !doc.isUntitledDraft || saveUntitled(doc) else { return }
+        Task { await saveWithFormatting(doc: doc, path: doc.filePath) }
+    }
+
+    private func saveUntitled(_ draft: DocumentModel) -> Bool {
+        guard LeaveProjectQuestion.saveUntitled(draft) else { return false }
+        fileSystem.refreshDirectory(path: (draft.filePath as NSString).deletingLastPathComponent)
+        fileSystem.revealFile(path: draft.filePath)
+        return true
     }
 
     func saveWithFormatting(doc: DocumentModel, path: String) async {
@@ -148,9 +147,10 @@ extension EditorView {
         }
         guard ensureDocumentLoaded(for: path) else { return }
 
-        // Close existing preview tab if different
+        // Close the last preview, unless it has edits or another half shows it.
         if let existing = previewTabPath, existing != path {
-            if openDocuments[existing]?.hasUnsavedChanges == true {
+            if openDocuments[existing]?.hasUnsavedChanges == true
+                || splitState.paneFiles.contains(where: { $0.key != splitState.focusedPane && $0.value == existing }) {
                 promotePreviewTab()
             } else {
                 removeClosedTab(path: existing)
@@ -172,7 +172,7 @@ extension EditorView {
             HoverTooltipWindow.showAnswer(String(localized: "This tab is pinned. Unpin it to close it."))
             return
         }
-        requestTabClosures([path])
+        closeTabs([path])
     }
 
     private func removeClosedTab(path: String) {
@@ -180,61 +180,54 @@ extension EditorView {
         pinnedTabPaths.remove(path)
         if previewTabPath == path { previewTabPath = nil }
         openDocuments.close(path)
+        splitState.replace(path, with: nil)
         if selectedFilePath == path { openToType(openTabPaths.last) }
-        tabCloseRequest?.paths.removeAll { $0 == path }
     }
 
-    private func requestTabClosures(_ paths: [String]) {
-        guard tabCloseRequest == nil else { return }
-        tabCloseRequest = TabCloseRequest(paths: paths.filter { !pinnedTabPaths.contains($0) },
-                                          originalSelection: selectedFilePath)
-        continueClosingTabs()
-    }
-
-    func continueClosingTabs() {
-        while let path = tabCloseRequest?.paths.first {
-            if openDocuments[path]?.hasUnsavedChanges == true {
-                selectedFilePath = path
-                DispatchQueue.main.async {
-                    if tabCloseRequest != nil { activeEditorAlert = .saveChanges }
-                }
-                return
+    /// Asks once about all of them, and closes all or none.
+    private func closeTabs(_ paths: [String]) {
+        let paths = paths.filter { !pinnedTabPaths.contains($0) }
+        let unsaved = paths.compactMap { openDocuments[$0] }.filter(\.hasUnsavedChanges)
+        switch unsaved.isEmpty ? .discard : LeaveProjectQuestion.answer(for: unsaved) {
+        case .cancel: return
+        case .discard: removeClosedTabs(paths)
+        case .save:
+            let drafts = unsaved.filter(\.isUntitledDraft)
+            let untitled = Set(drafts.map(\.filePath))
+            guard drafts.allSatisfy({ saveUntitled($0) }) else { return }
+            let named = paths.filter { !untitled.contains($0) } + drafts.map(\.filePath)
+            Task {
+                for doc in unsaved { await saveWithFormatting(doc: doc, path: doc.filePath) }
+                // Meanwhile someone can type in any of them, or pin one.
+                guard !named.contains(where: { openDocuments[$0]?.hasUnsavedChanges == true }) else { return }
+                removeClosedTabs(named.filter { !pinnedTabPaths.contains($0) })
             }
-            removeClosedTab(path: path)
         }
-        if let original = tabCloseRequest?.originalSelection, openTabPaths.contains(original) {
-            openToType(original)
-        }
-        tabCloseRequest = nil
     }
 
-    func cancelTabClosures() {
-        tabCloseRequest = nil
-        activeEditorAlert = nil
-    }
-
-    func discardTabAndContinue() {
-        if let path = unsavedAlertPath { removeClosedTab(path: path) }
-        continueClosingTabs()
+    private func removeClosedTabs(_ paths: [String]) {
+        let shown = selectedFilePath
+        for path in paths { removeClosedTab(path: path) }
+        if let shown, openTabPaths.contains(shown) { openToType(shown) }
     }
 
     func closeOtherTabs(keeping path: String) {
         openToType(path)
-        requestTabClosures(openTabPaths.filter { $0 != path })
+        closeTabs(openTabPaths.filter { $0 != path })
     }
 
     func closeTabsToLeft(of path: String) {
         guard let idx = openTabPaths.firstIndex(of: path) else { return }
-        requestTabClosures(Array(openTabPaths[..<idx]))
+        closeTabs(Array(openTabPaths[..<idx]))
     }
 
     func closeTabsToRight(of path: String) {
         guard let idx = openTabPaths.firstIndex(of: path) else { return }
-        requestTabClosures(Array(openTabPaths[(idx + 1)...]))
+        closeTabs(Array(openTabPaths[(idx + 1)...]))
     }
 
     func closeAllTabs() {
-        requestTabClosures(openTabPaths)
+        closeTabs(openTabPaths)
     }
 
     // MARK: - New Untitled File
@@ -290,82 +283,20 @@ extension EditorView {
 
     // MARK: - Save All
 
+    /// Asks for new files in the order of their tabs, until one is cancelled.
+    /// The other files are saved either way.
     func saveAllOpenFiles() {
-        let draftPaths = openDocuments.all.compactMap { path, doc in
-            doc.hasUnsavedChanges && doc.isUntitledDraft ? path : nil
+        let unsaved = openDocuments.all.values.filter(\.hasUnsavedChanges)
+        let drafts = openTabPaths.compactMap { openDocuments[$0] }.filter { $0.isUntitledDraft && $0.hasUnsavedChanges }
+        let named = unsaved.filter { !$0.isUntitledDraft } + drafts.prefix { saveUntitled($0) }
+        for doc in named {
+            Task { await saveWithFormatting(doc: doc, path: doc.filePath) }
         }
-        if let firstDraftPath = draftPaths.first {
-            requestFirstSaveName(for: firstDraftPath, closeAfterSave: false)
-            if draftPaths.count > 1 {
-                NotificationManager.shared.addNotification(
-                    .info("Name untitled drafts before Save All can finish")
-                )
-            }
-        }
-        for (path, doc) in openDocuments.all where doc.hasUnsavedChanges && !doc.isUntitledDraft {
-            Task { await saveWithFormatting(doc: doc, path: path) }
-        }
-    }
-
-    func requestFirstSaveName(for draftPath: String, closeAfterSave: Bool) {
-        firstSaveDraftPath = draftPath
-        firstSaveFileName = URL(fileURLWithPath: draftPath).lastPathComponent
-        firstSaveShouldCloseAfter = closeAfterSave
-        showFirstSavePrompt = true
-    }
-
-    func completeFirstSavePrompt() async {
-        guard let draftPath = firstSaveDraftPath,
-              let doc = openDocuments[draftPath] else {
-            showFirstSavePrompt = false
-            firstSaveDraftPath = nil
-            firstSaveShouldCloseAfter = false
-            return
-        }
-
-        let targetPath = UntitledFilePlanner.resolvedFirstSavePath(
-            draftPath: draftPath,
-            proposedFileName: firstSaveFileName
-        )
-        if targetPath != draftPath && FileManager.default.fileExists(atPath: targetPath) {
-            NotificationManager.shared.addNotification(
-                .error("Save failed", detail: "\(URL(fileURLWithPath: targetPath).lastPathComponent) already exists.")
-            )
-            return
-        }
-
-        let shouldCloseAfterSave = firstSaveShouldCloseAfter
-        remapDraftDocument(from: draftPath, to: targetPath)
-        showFirstSavePrompt = false
-        firstSaveDraftPath = nil
-        firstSaveShouldCloseAfter = false
-
-        await saveWithFormatting(doc: doc, path: targetPath)
-
-        let directory = (targetPath as NSString).deletingLastPathComponent
-        fileSystem.refreshDirectory(path: directory)
-        fileSystem.revealFile(path: targetPath)
-
-        if shouldCloseAfterSave {
-            guard !doc.hasUnsavedChanges else { cancelTabClosures(); return }
-            removeClosedTab(path: targetPath)
-            continueClosingTabs()
-        }
-    }
-
-    private func remapDraftDocument(from oldPath: String, to newPath: String) {
-        guard let doc = openDocuments[oldPath] else { return }
-        doc.prepareForFirstSave(at: newPath)
-        OpenDocuments.rename(oldPath, to: newPath)
-        editorActionsLogger.info(
-            "Promoted untitled draft from \(oldPath, privacy: .private(mask: .hash)) to \(newPath, privacy: .private(mask: .hash))"
-        )
     }
 
     /// A draft got its name, here or in the question asked before closing.
     func followRename(from oldPath: String, to newPath: String) {
         openTabPaths = openTabPaths.filter { $0 != newPath }.map { $0 == oldPath ? newPath : $0 }
-        tabCloseRequest?.paths = tabCloseRequest?.paths.map { $0 == oldPath ? newPath : $0 } ?? []
 
         if pinnedTabPaths.contains(oldPath) {
             pinnedTabPaths.remove(oldPath)
@@ -374,6 +305,7 @@ extension EditorView {
         if previewTabPath == oldPath {
             previewTabPath = newPath
         }
+        splitState.replace(oldPath, with: newPath)
         if selectedFilePath == oldPath {
             selectedFilePath = newPath
         }
@@ -754,7 +686,7 @@ extension EditorView {
             && !isHomeTabActive
     }
 
-    func configureConversation() async {
+    func configureConversation() {
         guard let workspace = fileSystem.workspace else { return }
         let root = workspace.primary.path
         lspManager.configure(projectRoot: root)
@@ -772,15 +704,15 @@ extension EditorView {
         if !conversation.entries.isEmpty {
             conversation.compressHistoryIfNeeded()
         }
-        // Last, because it walks the project tree: everything above is cheap
-        // and should land before the launcher finishes detecting (bc#6610).
-        await RunConfigurationManager.shared.loadForProject(root)
+        // Saved commands are there at once. Nothing waits for the search for
+        // others: it walks the project and asks Harn, which may not answer.
+        let runConfigurations = services.runConfigurations(in: root)
+        Task { await runConfigurations.findConfigurations() }
     }
 
     func launchPreferredRunConfiguration() {
         guard canLaunchProjectCommand() else { return }
-        let manager = RunConfigurationManager.shared
-        guard let config = manager.configurationToRun(in: fileSystem.rootPath, activeFilePath: selectedFilePath) else {
+        guard let config = runConfigurations?.configurationToRun(activeFilePath: selectedFilePath) else {
             // Where one is made.
             if fileSystem.rootPath == nil { NSSound.beep() } else { showRunConfigurationEditor = true }
             return
@@ -799,10 +731,10 @@ extension EditorView {
             return
         }
 
+        guard terminalTabManager.launch(request) else { return }
         showTerminal = true
         bottomPanelTab = .terminal
-        terminalTabManager.launch(request)
-        RunConfigurationManager.shared.selectConfiguration(id: config.id)
+        runConfigurations?.selectConfiguration(id: config.id)
     }
 
     func canLaunchProjectCommand() -> Bool {

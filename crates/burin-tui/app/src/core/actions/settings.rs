@@ -342,7 +342,6 @@ fn merge_session_field(
 ) {
     match id {
         SettingsFieldId::SecurityMode => current.security_mode.clone_from(&desired.security_mode),
-        SettingsFieldId::GuardModel => current.guard_model.clone_from(&desired.guard_model),
         SettingsFieldId::Language => current
             .conversation_language
             .clone_from(&desired.conversation_language),
@@ -424,7 +423,7 @@ mod tests {
             ..session_config::SessionConfig::default()
         };
         let mut current = session_config::SessionConfig {
-            guard_model: Some("keep-me".to_string()),
+            conversation_language: Some("fr".to_string()),
             ..session_config::SessionConfig::default()
         };
 
@@ -437,7 +436,7 @@ mod tests {
                 .and_then(session_config::SandboxProfileSetting::text),
             Some("unrestricted")
         );
-        assert_eq!(current.guard_model.as_deref(), Some("keep-me"));
+        assert_eq!(current.conversation_language.as_deref(), Some("fr"));
     }
 
     #[test]

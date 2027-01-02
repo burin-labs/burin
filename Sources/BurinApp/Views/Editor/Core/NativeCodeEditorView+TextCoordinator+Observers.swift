@@ -21,6 +21,8 @@ extension NativeCodeEditorView.Coordinator {
         changeInLength delta: Int
     ) {
         guard editedMask.contains(.editedCharacters) else { return }
+        // Who knows where the other carets belong now sets them again.
+        textView?.selectionsWithCarets = nil
         lineIndex.applyEdit(editedRange: editedRange, changeInLength: delta, in: textStorage.mutableString)
         documentView?.textDidChange(in: editedRange, changeInLength: delta)
     }
@@ -75,14 +77,11 @@ extension NativeCodeEditorView.Coordinator {
         if let first = changes.first, isGoingThroughHistory {
             // Show what it did. Other panes stay put.
             let firstChange = NSRange(location: first.range.location, length: first.text.utf16.count)
-            textView.setSelectedRange(NSRange(location: NSMaxRange(firstChange), length: 0))
+            textView.setBurinSelectedRanges(document?.restoredCarets ?? [NSRange(location: NSMaxRange(firstChange), length: 0)])
             textView.scrollRangeToVisible(firstChange)
         }
         invalidateHighlighting()
-        if !foldedLines.isEmpty {
-            applyFoldVisuals()
-            lastAppliedFoldedLines = foldedLines
-        }
+        layOutFoldsOfNewText()
         // Not now: this can run while SwiftUI is updating its views.
         DispatchQueue.main.async { [weak self] in
             self?.documentView?.syncLayoutToViewport()
@@ -98,7 +97,8 @@ extension NativeCodeEditorView.Coordinator {
     func takeOutsideChange(_ newText: String) -> [TextReplacement] {
         guard let textView else { return [] }
         documentText = newText
-        let changes = TextMerge.replacements(from: currentText, to: newText)
+        let oldText = currentText
+        let changes = TextMerge.replacements(from: oldText, to: newText)
         guard !changes.isEmpty else { return [] }
         // Last first, so that each change's place still counts from the old text.
         let selections = textView.burinSelectedRanges.map { changes.reversed().reduce($0) { $0.moved(by: $1) } }
@@ -115,6 +115,7 @@ extension NativeCodeEditorView.Coordinator {
         textView.breakUndoCoalescing()
         textView.setBurinSelectedRanges(selections)
         isTakingOutsideChange = false
+        moveFolds(from: oldText, by: changes)
         return changes
     }
 
@@ -123,8 +124,9 @@ extension NativeCodeEditorView.Coordinator {
         let content = currentText
         let base = documentText
         documentText = content
+        moveFolds(from: base)
         isUpdatingFromTextView = true
-        if let document { document.change(to: content, basedOn: base, by: lineIndex) } else { text = content }
+        if let document { document.change(to: content, basedOn: base, by: lineIndex, at: severalCarets) } else { text = content }
         isUpdatingFromTextView = false
         if let document, !document.content.isSameText(as: content) { catchUpSoon() }
     }
@@ -135,13 +137,8 @@ extension NativeCodeEditorView.Coordinator {
         let content = documentText
         detectFileIndentation(content)
         invalidateHighlighting()
-        lastAppliedFoldedLines = []
         documentView?.syncLayoutToViewport()
-        if !foldedLines.isEmpty {
-            applyFoldVisuals()
-        } else {
-            cachedHiddenRanges = []
-        }
+        layOutFoldsOfNewText()
         scheduleHighlighting()
         scheduleCompletion()
         activateNextEditPredictionIfNeeded(afterContent: content)
@@ -213,6 +210,7 @@ extension NativeCodeEditorView.Coordinator {
     }
 
     private func postSelectionsChanged(_ ranges: [NSRange]) {
+        codeDestination?.refresh()
         NotificationCenter.default.post(
             name: .editorSelectionsChanged,
             object: lineIndex,
@@ -240,10 +238,6 @@ extension NativeCodeEditorView.Coordinator {
 
     /// Whether a command meant for the editor in use is not for this one.
     private var isBehindAnotherProject: Bool { textView?.window?.isBehindAnotherProject == true }
-
-    /// Whether code from a reply goes here, and a question is about what is
-    /// selected here: only in the editor last used.
-    private var takesCommands: Bool { isFocusedPane && !isBehindAnotherProject }
 
     // swiftlint:disable:next function_body_length cyclomatic_complexity
     func installNotificationObservers() {
@@ -305,104 +299,6 @@ extension NativeCodeEditorView.Coordinator {
                     else { return }
                     if let targetPath, targetPath != self.filePath { return }
                     self.flashLine(line, in: textView)
-                }
-            }
-        )
-
-        notificationObservers.append(
-            NotificationCenter.default.addObserver(
-                forName: .getEditorSelection,
-                object: nil,
-                queue: .main
-            ) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    guard let self, let textView = self.textView, self.takesCommands else { return }
-                    let selectedRange = textView.selectedRange()
-                    guard selectedRange.length > 0 else { return }
-                    let selection = (textView.string as NSString).substring(with: selectedRange)
-                    NotificationCenter.default.post(
-                        name: .editorSelectionResult,
-                        object: nil,
-                        userInfo: [
-                            "selection": selection,
-                            "filePath": self.filePath ?? "",
-                            "line": self.currentLine(in: textView)
-                        ]
-                    )
-                }
-            }
-        )
-
-        notificationObservers.append(
-            NotificationCenter.default.addObserver(
-                forName: .getEditorSelectionForInlineEdit,
-                object: nil,
-                queue: .main
-            ) { [weak self] notification in
-                let targetPath = notification.userInfo?["filePath"] as? String
-                MainActor.assumeIsolated {
-                    guard let self, let textView = self.textView, self.takesCommands else { return }
-                    if let targetPath, targetPath != self.filePath { return }
-                    let selectedRange = textView.selectedRange()
-                    guard selectedRange.length > 0 else { return }
-                    let selection = (textView.string as NSString).substring(with: selectedRange)
-                    NotificationCenter.default.post(
-                        name: .editorSelectionForInlineEdit,
-                        object: nil,
-                        userInfo: [
-                            "selection": selection,
-                            "range": selectedRange,
-                            "filePath": self.filePath ?? ""
-                        ]
-                    )
-                }
-            }
-        )
-
-        notificationObservers.append(
-            NotificationCenter.default.addObserver(
-                forName: .applyInlineEdit,
-                object: nil,
-                queue: nil
-            ) { [weak self] notification in
-                guard let acceptance = notification.object as? InlineEditService.Acceptance else { return }
-                MainActor.assumeIsolated { self?.apply(acceptance) }
-            }
-        )
-
-        notificationObservers.append(
-            NotificationCenter.default.addObserver(
-                forName: .applyCodeReplaceSelection,
-                object: nil,
-                queue: .main
-            ) { [weak self] notification in
-                let code = notification.userInfo?["code"] as? String
-                MainActor.assumeIsolated {
-                    guard let self, let textView = self.textView, let code, self.takesCommands else { return }
-                    let selectedRange = textView.selectedRange()
-                    guard selectedRange.length > 0 else { return }
-                    if textView.shouldChangeText(in: selectedRange, replacementString: code) {
-                        textView.replaceCharacters(in: selectedRange, with: code)
-                        textView.didChangeText()
-                    }
-                }
-            }
-        )
-
-        notificationObservers.append(
-            NotificationCenter.default.addObserver(
-                forName: .applyCodeInsertAtCursor,
-                object: nil,
-                queue: .main
-            ) { [weak self] notification in
-                let code = notification.userInfo?["code"] as? String
-                MainActor.assumeIsolated {
-                    guard let self, let textView = self.textView, let code, self.takesCommands else { return }
-                    let insertionPoint = NSRange(location: textView.selectedRange().location, length: 0)
-                    if textView.shouldChangeText(in: insertionPoint, replacementString: code) {
-                        textView.replaceCharacters(in: insertionPoint, with: code)
-                        textView.didChangeText()
-                    }
                 }
             }
         )

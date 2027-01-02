@@ -19,8 +19,7 @@ public final class HarnAgentToolBridge: Sendable {
     public func dispatch(name: String, args: [ACPValue]) async throws -> ACPValue {
         if ToolPolicy.hostToolName(for: name) == "ask_user" {
             let params = args.first?.objectValue ?? [:]
-            let answer = await delegate.agentDidAskQuestion(AgentQuestionRequest(arguments: params))
-            return answer.map(ACPValue.string) ?? .null
+            return .string(await delegate.answer(to: AgentQuestionRequest(arguments: params)))
         }
 
         // No host handler claimed this delegated builtin. Fail loudly — exactly

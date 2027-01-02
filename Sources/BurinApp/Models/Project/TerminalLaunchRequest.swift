@@ -12,17 +12,21 @@ struct TerminalLaunchRequest: Equatable {
     var command: String
     var workingDirectory: String
     var environment: [String: String]
+    /// The project whose code the command runs.
+    var projectRoot: String?
 
     init(
         title: String,
         command: String,
         workingDirectory: String,
-        environment: [String: String] = [:]
+        environment: [String: String] = [:],
+        projectRoot: String? = nil
     ) {
         self.title = title
         self.command = command
         self.workingDirectory = workingDirectory
         self.environment = environment
+        self.projectRoot = projectRoot
     }
 
     init(configuration: RunConfiguration, projectRoot: String?) {
@@ -30,7 +34,8 @@ struct TerminalLaunchRequest: Equatable {
             title: configuration.name,
             command: configuration.launchCommand,
             workingDirectory: configuration.resolvedWorkingDirectory(projectRoot: projectRoot),
-            environment: configuration.environmentVariables
+            environment: configuration.environmentVariables,
+            projectRoot: projectRoot
         )
     }
 }

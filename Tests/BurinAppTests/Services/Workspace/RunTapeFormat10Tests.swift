@@ -34,7 +34,7 @@ final class RunTapeFormat10Tests: XCTestCase {
             XCTAssertEqual(call.messages.count, 1)
             let message = try XCTUnwrap(call.messages.first?.value?.asDict?["content"]?.stringValue)
             XCTAssertTrue(message.hasSuffix("request"))
-            XCTAssertFalse(RunTimelineExport.requestJSON(call).contains(originalToken))
+            XCTAssertFalse("\(call.request) \(call.messages)".contains(originalToken))
         }
         let exported = RunTimeline.redactedJSONL(try Data(contentsOf: fixtureURL))
         XCTAssertTrue(exported.contains("stable_placeholder"))

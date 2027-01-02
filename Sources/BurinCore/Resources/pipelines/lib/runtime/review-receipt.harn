@@ -767,12 +767,8 @@ pub fn review_finding_counts(findings: list<ReviewFinding>) -> ReviewFindingCoun
 /**
  * Where a review writes when the caller named no destination.
  *
- * `emit_review` used to refuse whenever the host had projected no
- * `receipt_path`, which made the receipt a caller precondition: an ordinary
- * agent session that decided to review something could call the tool and get
- * back "no review receipt path was configured for this run". The receipt is an
- * OUTPUT contract, so the destination is resolved here rather than demanded of
- * whoever started the turn.
+ * The receipt is an OUTPUT contract, so the destination is resolved here
+ * rather than demanded of whoever started the review.
  *
  * The name is fixed rather than stamped with a clock or a session id because
  * two readers have to agree on it without talking: the tool handler writes the
@@ -882,9 +878,9 @@ pub fn review_context(harness: Harness) -> Result<ReviewContext, SchemaContractF
  * Build the receipt envelope.
  *
  * `mode` is stamped in deliberately. It is what lets the host prove the run it
- * asked for is the run that happened: `normalize_mode` falls back to `agent`
+ * asked for is the run that happened: `normalize_mode` falls back to `ask`
  * for any word it does not recognize, so a mistyped `--mode` would otherwise
- * run an ordinary agent turn and report success. A receipt that names its own
+ * run an ordinary question turn and report success. A receipt that names its own
  * mode turns that silent fallback into a failed assertion.
  *
  * Wall time is deliberately absent. The host already measures the turn it

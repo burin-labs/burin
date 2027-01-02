@@ -16,14 +16,8 @@ final class FileSwitchRedrawTests: XCTestCase {
     ]
 
     private var window: MountedEditorWindow!
-    private var savedArguments: [String: Any] = [:]
-
-    override func setUp() async throws {
-        savedArguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
-    }
 
     override func tearDown() async throws {
-        UserDefaults.standard.setVolatileDomain(savedArguments, forName: UserDefaults.argumentDomain)
         window?.close()
         window = nil
     }
@@ -66,15 +60,14 @@ final class FileSwitchRedrawTests: XCTestCase {
         }
     }
 
-    /// Fonts read the text size from user defaults, which nothing observes.
     func testAChangedTextSizeStillReachesTheAssistantAndRunMenu() throws {
         try openWindow()
+        let zoom = BurinZoom.shared
+        let (saved, defaults) = (zoom.all, zoom.defaults)
+        zoom.defaults = nil
+        defer { for (area, step) in saved { zoom[area] = step }; zoom.defaults = defaults }
         let redraws = redraws {
-            // Only this process sees the argument domain; saved settings are shared by every test process.
-            UserDefaults.standard.setVolatileDomain(
-                savedArguments.merging([BurinFontScaleArea.ui.defaultsKey: 3]) { $1 }, forName: UserDefaults.argumentDomain
-            )
-            ThemeManager.shared.objectWillChange.send()
+            zoom[.ui] += 1
             window.settle(1)
         }
         for view in ["LLMPanelView", "RunConfigDropdown"] {
@@ -171,7 +164,7 @@ final class FileSwitchRedrawTests: XCTestCase {
     private func waitUntilLaunched(_ window: MountedEditorWindow) {
         let conversation = window.services.conversation
         TestWait.until("the project opened") {
-            conversation.projectRoot == window.directory.path && conversation.chatHistory.isLoaded && conversation.openingWorkspace == nil
+            conversation.projectRoot == window.directory.path && conversation.chatHistory.listState == .loaded && conversation.openingWorkspace == nil
         }
         TestWait.until("the search for local models") {
             Self.localModelKeys.allSatisfy { UserDefaults.standard.object(forKey: $0) != nil }

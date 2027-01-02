@@ -440,8 +440,8 @@ fn runtime_set_feature_audit_is_captured() {
     assert_eq!(r.feature_audit(), None);
     let source = json!({
         "schema": "burin.feature_audit.v1",
-        "records": [{ "flag": "agent.stop_policy", "resolved_value": "off" }],
-        "expected": { "escalation_ladder": true },
+        "records": [{ "flag": "agent.peer_coordination", "resolved_value": "off" }],
+        "expected": { "peer_coordination": true },
     });
     let ack = host_call(&r, "runtime.set_feature_audit", json!({ "source": source }));
     assert_eq!(ack, json!(true));
@@ -482,4 +482,63 @@ fn runtime_set_result_rejects_noncanonical_params() {
         other => panic!("expected invalid params error, got {other:?}"),
     }
     assert_eq!(r.take_result(), None);
+}
+
+/// The host holds the rule as well as the model's tool list.
+#[test]
+fn workers_change_hands_only_in_agent_mode() {
+    let dir = TempDir::new().unwrap();
+    let mut config = HostConfig::default();
+    config.workers.pool_ceiling_usd = Some(1.0);
+    config.workers.root = Some(dir.path().join("workers"));
+    let headless = |input: Value| {
+        let mut config = config.clone();
+        config.pipeline_input_overlay = input.as_object().cloned().expect("input");
+        BurinHostResponder::with_config(dir.path().to_path_buf(), config)
+    };
+    let r = headless(json!({}));
+    let refusal_by = |r: &BurinHostResponder, name: &str| match r
+        .respond("host/call", &json!({ "name": name, "args": {} }))
+    {
+        HostResponse::Err { message, .. } => message,
+        other => panic!("expected a refusal of {name}, got {other:?}"),
+    };
+    let refusal = |name: &str| refusal_by(&r, name);
+    for (input, refused) in [
+        (json!({"selected_mode": "plan"}), true),
+        (json!({"selected_mode": "agent", "plan_only": true}), true),
+        (json!({"chat_mode": "ask"}), true),
+        (json!({"selected_mode": "", "plan_only": false}), false),
+        (json!({"selected_mode": " Agent "}), false),
+    ] {
+        let message = refusal_by(&headless(input.clone()), "workers.start");
+        assert_eq!(
+            message.contains("Agent mode"),
+            refused,
+            "{input}: {message}"
+        );
+    }
+    for mode in ["ask", "plan", "architect"] {
+        r.session_controls()
+            .set_turn_prompt("Go on.", None, Some(mode));
+        for name in [
+            "workers.start",
+            "workers.steer",
+            "workers.answer",
+            "workers.merge",
+        ] {
+            let message = refusal(name);
+            assert!(
+                message.contains("only") && message.contains("Agent mode"),
+                "{mode} {name}: {message}"
+            );
+        }
+        let listed = host_call(&r, "workers.list", json!({}));
+        assert_eq!(listed["workers"], json!([]), "{mode}");
+    }
+    for mode in [Some("agent"), None] {
+        r.session_controls().set_turn_prompt("Go on.", None, mode);
+        let message = refusal("workers.start");
+        assert!(message.contains("task"), "{mode:?}: {message}");
+    }
 }

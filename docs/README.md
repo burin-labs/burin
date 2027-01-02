@@ -8,8 +8,7 @@ how-to guides, reference, and explanation. The rules for writing them are in the
 
 - [First run](FIRST-RUN.md): from nothing to a first agent session in your own
   repository.
-- [Local MLX models](local-mlx.md) and the [local agent server](local-agent-server.md)
-  for running without a cloud provider.
+- [Local MLX models](local-mlx.md) for running without a cloud provider.
 
 ## Complete a task
 

@@ -105,22 +105,18 @@ pub const GITHUB_LOGIN_DEFAULT_OPTION: usize = 1;
 /// session-open card's sentinel, which routes the answer locally: there is no
 /// Harn waitpoint behind it either.
 pub fn github_login_request() -> ApprovalRequest {
-    use burin_tui_util::localization::translate;
+    let question =
+        burin_tui_util::github_cli_login::question(burin_tui_util::localization::locale());
     ApprovalRequest {
         request_id: WORKSPACE_TRUST_REQUEST_ID.to_string(),
-        tool_name: translate("Let the agent use your GitHub login?").to_string(),
+        tool_name: question.title.to_string(),
         action_summary: String::new(),
         diff_preview: None,
         execution_context: Vec::new(),
-        detail: Some(
-            translate(
-                "Read-only gh commands, like listing issues, would use your gh login and can see your private repositories. Burin keeps it in memory and gives it to gh alone. Commands that change anything never get it.",
-            )
-            .to_string(),
-        ),
+        detail: Some(question.detail.to_string()),
         options: vec![
-            ApprovalOption::approve(GITHUB_LOGIN_ALLOW, translate("Allow")).with_accelerator('y'),
-            ApprovalOption::deny(GITHUB_LOGIN_NOT_NOW, translate("Not now")).with_accelerator('n'),
+            ApprovalOption::approve(GITHUB_LOGIN_ALLOW, question.allow).with_accelerator('y'),
+            ApprovalOption::deny(GITHUB_LOGIN_NOT_NOW, question.not_now).with_accelerator('n'),
         ],
         locations: Vec::new(),
         tool_description: None,

@@ -98,8 +98,8 @@ struct HandoffEnvelope: Codable, Equatable {
         return envelope
     }
 
-    func seedMessage() -> String {
-        let prettyJSON = (try? String(data: Self.prettyEncoder.encode(self), encoding: .utf8)) ?? "{}"
+    /// All of it, for the person to read before they send it.
+    var message: String {
         var lines = [
             "Handoff context received from another Burin Code window.",
             "",
@@ -126,79 +126,11 @@ struct HandoffEnvelope: Codable, Equatable {
             lines += ["", "Allowed side effects:"]
             lines += allowedSideEffects.map { "- \($0)" }
         }
-        lines += [
-            "",
-            "Structured handoff envelope JSON:",
-            "```json",
-            prettyJSON,
-            "```"
-        ]
-        return lines.joined(separator: "\n")
-    }
-
-    func reminderEntry() -> ReminderEntry {
-        ReminderEntry(
-            body: seedMessage(),
-            tags: ["handoff", "workspace_anchor"],
-            source: "burin-code",
-            roleHint: "system",
-            dedupeKey: "handoff/\(sourceSessionID)/\(targetAnchor.primary)"
-        )
-    }
-
-    func reminderSpec() -> ReminderSpec {
-        ReminderSpec(
-            contentOrigin: .host,
-            body: seedMessage(),
-            tags: ["handoff", "workspace_anchor"],
-            dedupeKey: "handoff/\(sourceSessionID)/\(targetAnchor.primary)",
-            preserveOnCompact: true,
-            propagate: .session,
-            roleHint: .system
-        )
-    }
-
-    func handoffEventEntry() -> HandoffEventEntry {
-        let eventID = Self.stableEventID(
-            sourceSessionID: sourceSessionID,
-            targetPath: targetAnchor.primary,
-            createdAt: createdAt
-        )
-        return HandoffEventEntry(
-            artifactID: eventID,
-            handoff: AgentHandoffArtifact(
-                kind: kind,
-                id: eventID,
-                parentRunID: sourceSessionID,
-                sourcePersona: "Burin Code",
-                target: AgentHandoffTarget(
-                    kind: "workspace",
-                    id: targetAnchor.primary,
-                    label: URL(fileURLWithPath: targetAnchor.primary, isDirectory: true).lastPathComponent,
-                    uri: URL(fileURLWithPath: targetAnchor.primary, isDirectory: true).absoluteString
-                ),
-                task: summary,
-                reason: "Opened in a new Burin Code window with a typed workspace handoff envelope.",
-                evidenceRefs: evidenceRefs.map(\.agentEvidenceRef),
-                filesOrEntitiesTouched: filesTouched,
-                openQuestions: openQuestions,
-                allowedSideEffects: allowedSideEffects,
-                createdAt: ISO8601DateFormatter().string(from: createdAt)
-            ),
-            createdAt: createdAt
-        )
-    }
-
-    private static func stableEventID(
-        sourceSessionID: String,
-        targetPath: String,
-        createdAt: Date
-    ) -> String {
-        let raw = "\(sourceSessionID)-\(targetPath)-\(createdAt.timeIntervalSince1970)"
-        let safe = raw.map { character in
-            character.isLetter || character.isNumber ? character : "-"
+        if !evidenceRefs.isEmpty {
+            lines += ["", "Evidence:"]
+            lines += evidenceRefs.map { "- " + [$0.label, $0.path].compactMap { $0 }.joined(separator: ", ") }
         }
-        return "ide-handoff-\(String(safe).prefix(96))"
+        return lines.joined(separator: "\n")
     }
 
     private static let encoder: JSONEncoder = {
@@ -211,13 +143,6 @@ struct HandoffEnvelope: Codable, Equatable {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return decoder
-    }()
-
-    private static let prettyEncoder: JSONEncoder = {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        return encoder
     }()
 }
 
@@ -381,15 +306,6 @@ struct HandoffEvidenceRef: Codable, Equatable {
     }
 
     enum CodingKeys: String, SnakeCaseCodingKey { case kind, label, path, entryID }
-
-    var agentEvidenceRef: AgentHandoffEvidenceRef {
-        AgentHandoffEvidenceRef(
-            kind: kind,
-            label: label,
-            path: path,
-            uri: entryID
-        )
-    }
 }
 
 enum HandoffEnvelopeURLCodecError: LocalizedError, Equatable {

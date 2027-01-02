@@ -24,13 +24,16 @@ public struct HarnRuntimeLauncher: Sendable, Equatable {
     /// confine its own server process, so it needs no grant.
     public func acpArguments(
         pipelinePath: String, mode: String? = nil, workspaceRoot: String? = nil,
-        extraWriteRoots: [String] = []
+        extraWriteRoots: [String] = [], gitHubLoginLanguage: String? = nil
     ) -> [String] {
         switch kind {
         case .burin:
             var arguments = ["acp-serve", "--app-version", burinVersion()]
             if let mode, !mode.trimmingCharacters(in: .whitespaces).isEmpty {
                 arguments.append(contentsOf: ["--mode", mode])
+            }
+            if let gitHubLoginLanguage {
+                arguments.append(contentsOf: ["--github-login", gitHubLoginLanguage])
             }
             arguments.append(pipelinePath)
             return arguments

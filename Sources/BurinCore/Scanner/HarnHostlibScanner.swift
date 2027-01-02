@@ -45,9 +45,8 @@ public final class HarnHostlibScanner {
             let currentDirectory = projectRoot.isEmpty ? FileManager.default.currentDirectoryPath : projectRoot
             var environment = HarnVMBridge.harnProcessEnvironment(extra: vmConfig.extraEnvironment)
             environment["PWD"] = currentDirectory
-            // Stage under <projectRoot>/.burin/ipc so Harn's workspace sandbox
-            // can load the invocation input. `runArguments` owns whether the
-            // run is confined, and only a caller with no root is not.
+            // Staged under <projectRoot>/.burin/ipc, so the project is the
+            // folder Harn confines this run to, and the scan can read it.
             let arguments = files.runArguments()
             let processResult = try SubprocessDrain.run(
                 executable: binaryPath,
@@ -113,21 +112,13 @@ public final class HarnHostlibScanner {
     private func persist(_ result: ScanResult) {
         // First, because it discards a scan that was saved under other path rules.
         _ = prepareDefaultHarnStateDirectory(projectRoot: projectRoot)
-        let indexDir = (try? BurinGitignoreManager.ensureProjectBurinSubdirectory(
-            projectRoot: projectRoot,
-            relativePath: "index"
-        )) ?? (projectRoot as NSString).appendingPathComponent(".burin/index")
-        let fm = FileManager.default
-
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         if let data = try? encoder.encode(result) {
-            let path = (indexDir as NSString).appendingPathComponent("scan-result.json")
-            _ = fm.createFile(atPath: path, contents: data)
+            try? ProjectHousekeeping.write(data, to: ".burin/index/scan-result.json", in: projectRoot)
         }
-        let mapPath = (indexDir as NSString).appendingPathComponent("repo-map.txt")
-        try? result.repoMap.write(toFile: mapPath, atomically: true, encoding: .utf8)
+        try? ProjectHousekeeping.write(Data(result.repoMap.utf8), to: ".burin/index/repo-map.txt", in: projectRoot)
 
         if let fingerprint = result.codebaseFingerprint, !fingerprint.isEmpty {
             CodebaseFingerprint.save(fingerprint, projectRoot: projectRoot)

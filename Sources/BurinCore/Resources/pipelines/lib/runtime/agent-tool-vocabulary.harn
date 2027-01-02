@@ -24,16 +24,8 @@ import { product_gated_tool_names, with_agent_dynamic_tools } from "./tool-surfa
 /**
  * Complete agent-mode capability surface before host availability gates.
  *
- * `emit_review` is here so a review-shaped request reaches the same receipt in
- * an ordinary read-write session as `--mode review` does. A skill's
- * `allowed-tools` scopes the surface DOWN, so the `code-review` skill can never
- * add a tool the mode does not already serve; without this entry the skill
- * could teach the procedure and then have no way to record its findings.
- *
- * It is not terminal here. Review mode carries `stop_after_successful_tools`
- * for it because the receipt IS that mode's deliverable, but in agent mode a
- * review is one step in a longer turn and ending the turn on it would strand
- * whatever the user asked for next.
+ * The review tools are left out: only review mode reads the receipt they
+ * write. An ordinary session answers a review request in the chat.
  */
 pub const AGENT_TOOL_NAMES: list = [
   "look",
@@ -49,8 +41,6 @@ pub const AGENT_TOOL_NAMES: list = [
   "read_command_output",
   "scaffold",
   "ask_user",
-  "emit_review",
-  "read_review_diff",
   "web_search",
   "web_fetch",
   "dashboard_get_state",
@@ -73,22 +63,31 @@ pub const AGENT_TOOL_NAMES: list = [
 
 const AGENT_PROGRESS_TOOL_NAME: string = "agent_progress"
 
-/** Normalize caller-selected modes into the unified loop's supported surfaces. */
+/**
+ * Normalize caller-selected modes into the unified loop's supported surfaces.
+ *
+ * No mode means the working agent: a headless run or another caller without
+ * modes may leave it out, the two apps send one with every turn. A mode this
+ * loop doesn't know gets the surface that changes nothing, so a typo or a
+ * newer app never widens a turn.
+ */
 pub fn normalize_mode(mode: string) -> string {
   const trimmed = (mode ?? "").trim().lower()
-  if trimmed == "plan" {
+  if trimmed == "" {
+    return "agent"
+  }
+  if ["agent", "plan", "architect", "review"].contains(trimmed) {
+    return trimmed
+  }
+  return "ask"
+}
+
+/** The mode the host chose for this turn. */
+pub fn mode_from_input(input: dict) -> string {
+  if input?.plan_only ?? false {
     return "plan"
   }
-  if trimmed == "ask" {
-    return "ask"
-  }
-  if trimmed == "architect" {
-    return "architect"
-  }
-  if trimmed == "review" {
-    return "review"
-  }
-  return "agent"
+  return normalize_mode(input?.selected_mode ?? input?.chat_mode ?? "")
 }
 
 /** Return progress-tool metadata when agent progress narration is enabled. */

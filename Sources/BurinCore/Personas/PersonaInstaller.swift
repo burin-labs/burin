@@ -98,16 +98,15 @@ public final class PersonaInstaller: @unchecked Sendable {
         overrides: PersonaInstallOverrides = PersonaInstallOverrides()
     ) throws -> (path: String, manifest: PersonaManifest) {
         let resolved = try applyOverrides(to: template, overrides: overrides)
+        let place = try place(for: scope)
         let directory = try resolveInstallDirectory(scope: scope)
-        try fileManager.createDirectory(
-            atPath: directory,
-            withIntermediateDirectories: true,
-            attributes: nil
-        )
         let path = (directory as NSString).appendingPathComponent("\(resolved.id).json")
         do {
             let data = try PersonaCatalog.encoder.encode(resolved)
-            try data.write(to: URL(fileURLWithPath: path), options: .atomic)
+            switch scope {
+            case .repo: try ProjectHousekeeping.write(data, to: "\(place.folder)/\(resolved.id).json", in: place.root)
+            case .workspace: try ProjectHousekeeping.writeOwn(data, to: path)
+            }
         } catch {
             throw PersonaInstallError.writeFailed(String(describing: error))
         }
@@ -116,25 +115,34 @@ public final class PersonaInstaller: @unchecked Sendable {
 
     /// Remove an installed persona. No-op if the file isn't present.
     public func uninstall(id: String, scope: PersonaInstallScope) throws {
+        let place = try place(for: scope)
         let directory = try resolveInstallDirectory(scope: scope)
         let path = (directory as NSString).appendingPathComponent("\(id).json")
         guard fileManager.fileExists(atPath: path) else { return }
         do {
-            try fileManager.removeItem(atPath: path)
+            switch scope {
+            case .repo: try ProjectHousekeeping.removeFile("\(place.folder)/\(id).json", in: place.root)
+            case .workspace: try ProjectHousekeeping.removeFile("\(id).json", in: directory)
+            }
         } catch {
             throw PersonaInstallError.writeFailed(String(describing: error))
         }
     }
 
     public func resolveInstallDirectory(scope: PersonaInstallScope) throws -> String {
+        let place = try place(for: scope)
+        return (place.root as NSString).appendingPathComponent(place.folder)
+    }
+
+    private func place(for scope: PersonaInstallScope) throws -> (root: String, folder: String) {
         switch scope {
         case .repo:
             guard let root = projectRoot(), !root.isEmpty else {
                 throw PersonaInstallError.missingProjectRoot
             }
-            return (root as NSString).appendingPathComponent(".burin/personas")
+            return (root, ".burin/personas")
         case .workspace:
-            return (workspaceRoot() as NSString).appendingPathComponent("personas")
+            return (workspaceRoot(), "personas")
         }
     }
 

@@ -35,6 +35,7 @@ extension CodeEditorView {
         NativeCodeEditorView(
             text: .constant(document.content),
             document: document,
+            pane: pane,
             font: themeManager.editorNSFont,
             textColor: swuiColorToNSColor(colors.editorForeground),
             backgroundColor: swuiColorToNSColor(colors.editorBackground),
@@ -56,6 +57,7 @@ extension CodeEditorView {
             allowsBreakpointInteraction: breakpointEligibility.isAllowed,
             breakpointSuppressionReason: breakpointEligibility.reason,
             onFoldToggle: { line in foldingState.toggleFold(at: line) },
+            onFoldsMoved: { (foldingState.foldRanges, foldingState.foldedLines) = ($0, $1) },
             onRunTest: { testItem in
                 let runner = TestRunnerService.shared
                 if let root = ProjectStateManager.shared.projectRoot {
@@ -73,7 +75,7 @@ extension CodeEditorView {
             onFocus: onFocus,
             gutterData: gutterData,
             selection: selection,
-            highlighter: highlighter,
+            syntax: document.syntax,
             lineIndex: lineIndex
         )
     }
@@ -407,6 +409,7 @@ extension CodeEditorView {
             NotificationManager.shared.addNotification(.warning("Open a project before running a probe"))
             return
         }
+        guard ProjectPrograms.mayRun(in: projectRoot) else { return }
 
         let preview = trimmed
             .split(whereSeparator: \.isNewline)

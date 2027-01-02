@@ -199,14 +199,12 @@ public final class MaintenanceQueueStore: @unchecked Sendable {
             return state
         }()
         let path = Self.persistedPath(projectRoot: projectRoot)
-        let dir = (path as NSString).deletingLastPathComponent
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         do {
-            try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
             let data = try encoder.encode(snapshot)
-            try data.write(to: URL(fileURLWithPath: path), options: .atomic)
+            try ProjectHousekeeping.write(data, to: ".burin/index/maintenance-queue.json", in: projectRoot)
         } catch {
             queueStoreLog.warning("failed to persist maintenance queue at \(path): \(error.localizedDescription)")
         }

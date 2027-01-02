@@ -8,7 +8,7 @@ struct TrustGraphSidebarView: View {
     @State private var selectedOutcomes: Set<TrustRecordSummary.Outcome> = []
 
     var body: some View {
-        SidebarListDetail {
+        SidebarListDetail(page: "trust") {
             listColumn
         } detail: {
             detailColumn

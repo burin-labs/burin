@@ -18,7 +18,7 @@ class ConversationManager: ObservableObject {
     let userDefaults: UserDefaults
     let workspaceTrustResolver: (String) -> WorkspaceTrustLevel
 
-    /// Tree-based conversation model supporting branching (retry creates siblings)
+    /// The entries of this chat.
     let tree = ConversationTree()
     /// Session-lived notice deduplication shared by every turn delegate.
     let guidanceNoticeTracker = GuidanceNoticeTracker()
@@ -84,11 +84,7 @@ class ConversationManager: ObservableObject {
     var sessionGoalRun = ConversationManager.runSessionGoal
 
     var canSteerActiveRun: Bool {
-        guard isProcessing else { return false }
-        if let destination = runtimeState.activeExecutionState {
-            return destination == .local
-        }
-        return activeLocalAgentSession != nil
+        isProcessing && runtimeState.activeExecutionState == .local
     }
 
     var estimatedTokensUsed: Int {
@@ -135,10 +131,6 @@ class ConversationManager: ObservableObject {
     }
     @Published var activeSessionGoal: ActiveSessionGoal?
     var currentRunRecordPath: String?
-    /// ACP session id reported by the active Harn VM. Side-chat forks use
-    /// this while the parent VM is still alive; persisted transcripts fall
-    /// back to a fresh session seeded from visible context.
-    var currentACPSessionId: String?
     /// Canonical session represented by this pane, independent of the global
     /// history picker and of whether its VM is currently running.
     var representedSessionID: String?
@@ -148,9 +140,8 @@ class ConversationManager: ObservableObject {
     /// neither has a session or a saved row yet.
     var draftConversationID = UUID()
     /// The saved chat this pane shows: restored here, or created for it. None
-    /// while it is blank, whatever chat is selected. Read `savedChatID` instead,
-    /// which also covers side chats.
-    var savedConversationID: UUID?
+    /// while it is blank and in a side chat, whatever chat is selected.
+    @Published var savedChatID: UUID?
     var conversationLogID: String?
     /// Canonical journal ownership survives an explicit working-directory reanchor.
     var companionStoreRoot: String?
@@ -161,7 +152,6 @@ class ConversationManager: ObservableObject {
     var pendingSideChatFork: HarnSessionForkRequest?
     var pendingSideChatParentRegistryId: String?
     var pendingSideChatForkEventIndex: Int?
-    var pendingHandoffReminders: [ReminderSpec] = []
     @Published var pendingReminderSteers: [PendingSteeringReminder] = []
     var usesChatHistorySessionGoal = true
     /// Model used by the currently loaded or active transcript.
@@ -190,10 +180,9 @@ class ConversationManager: ObservableObject {
 
     var plannerQuestionContinuation: CheckedContinuation<String?, Never>?
 
-    func requestPlannerQuestion(_ question: String, type: String, options: [String] = [], multiple: Bool = false) async -> String? {
+    func requestPlannerQuestion(_ request: AgentQuestionRequest) async -> String? {
         await withCheckedContinuation { continuation in
-            let request = AgentQuestionRequest(question: question, type: type, options: options, multiple: multiple)
-            var entry = ChatEntry(kind: .plannerQuestion, text: question, toolName: type)
+            var entry = ChatEntry(kind: .plannerQuestion, text: request.question, toolName: request.type)
             entry.toolInputJson = (try? JSONEncoder().encode(request)).flatMap { String(data: $0, encoding: .utf8) }
             entry.origin = .system
             entry.stream = .conversation
@@ -205,13 +194,15 @@ class ConversationManager: ObservableObject {
     }
 
     func submitPlannerAnswer(entryID: UUID, answer: String?) {
-        guard pendingPlannerQuestion?.id == entryID else { return }
-        pendingPlannerQuestion = nil
+        guard let request = pendingPlannerQuestion?.request, pendingPlannerQuestion?.id == entryID else { return }
         let trimmed = answer?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard request.accepts(trimmed ?? "") else { return }
+        pendingPlannerQuestion = nil
+        let given = trimmed?.isEmpty == false ? trimmed : nil
         tree.updateEntry(id: entryID) { entry in
-            entry.toolResult = trimmed?.isEmpty == false ? trimmed : "Skipped: whatever you think"
+            entry.toolResult = given ?? String(localized: "Skipped")
         }
-        plannerQuestionContinuation?.resume(returning: trimmed?.isEmpty == false ? trimmed : "whatever you think")
+        plannerQuestionContinuation?.resume(returning: given)
         plannerQuestionContinuation = nil
     }
 
@@ -391,19 +382,11 @@ class ConversationManager: ObservableObject {
     var monitorDeliveryTask: Task<Void, Never>?
     let workspaceRuntime = HarnWorkspaceRuntime()
     var activeVMGeneration: UUID?
-    var activeLocalAgentSession: ActiveLocalAgentSessionHandle?
-    var activeLocalAgentAttachTask: Task<Void, Never>?
-    var activeLocalAgentStream: HarnAgentsTaskStreamBridge?
-    var activeLocalAgentHostServer: HarnHostServer?
-    var activeLocalAgentTaskMonitor: Task<Void, Never>?
 
     /// Set when the Harn pipeline explicitly publishes a final result.
     var pipelineDidSetResult: Bool = false
     /// Final result text published through `host.runtime.set_result`.
     var pipelineResultText: String?
-
-    /// When retrying, new nodes are appended as children of this parent (creating a sibling branch)
-    var currentRetryParentId: UUID?
 
     /// Internal for testability (accessed via @testable import in tests)
     var messageHistory: [[String: Any]] = []
@@ -612,24 +595,10 @@ class ConversationManager: ObservableObject {
         self.userRules = defaults.string(forKey: "burin_userRules") ?? ""
         self.worktreePerPane = defaults.bool(forKey: "burin_worktreePerPane")
         sessionInputs.onWindowClose = { [weak self] in self?.cancelCurrentOperation() }
-        sessionInputs.onReset = { [weak self] inputs in
-            guard let attached = self?.activeLocalAgentSession else { return }
-            Task { [weak controller = self?.sessionInputs] in
-                do {
-                    try await attached.client.synchronizeSessionInputs(inputs, sessionID: attached.sessionID)
-                } catch {
-                    controller?.notice = L10n.SessionInputs.remoteRemovalFailed
-                }
-            }
-        }
         sessionInputs.synchronize = { [weak self] inputs in
             guard let self else { return }
             do {
-                if let bridge = self.activeVMBridge {
-                    try await bridge.synchronizeSessionInputs(inputs)
-                } else if let attached = self.activeLocalAgentSession {
-                    try await attached.client.synchronizeSessionInputs(inputs, sessionID: attached.sessionID)
-                }
+                try await self.activeVMBridge?.synchronizeSessionInputs(inputs)
             } catch {
                 self.cancelCurrentOperation()
                 throw error
@@ -664,8 +633,6 @@ class ConversationManager: ObservableObject {
     deinit {
         notebookMilestoneTask?.cancel()
         monitorDeliveryTask?.cancel()
-        activeLocalAgentTaskMonitor?.cancel()
-        activeLocalAgentStream?.cancel()
         if let token = workerControlObserverToken {
             NotificationCenter.default.removeObserver(token)
         }

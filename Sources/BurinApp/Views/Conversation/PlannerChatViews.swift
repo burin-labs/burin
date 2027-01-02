@@ -24,53 +24,63 @@ struct PlannerQuestionBubbleView: View {
             ChatAvatar(systemName: "questionmark.bubble.fill", tint: BurinColors.accent)
 
             VStack(alignment: .leading, spacing: 10) {
-                Text(entry.text)
-                    .font(AgentTypography.font(12, weight: .medium, minimum: 11))
-                    .foregroundColor(.primary)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
+                // The question itself, then its explanation.
+                let paragraphs = entry.text.split(separator: "\n\n", maxSplits: 1)
+                ForEach(Array(paragraphs.enumerated()), id: \.offset) { index, paragraph in
+                    Text(paragraph)
+                        .font(AgentTypography.font(12, weight: index == 0 ? .semibold : .regular, minimum: 11))
+                        .foregroundColor(.primary)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
 
                 if isPending {
                     if let request, !request.options.isEmpty {
-                        ForEach(Array(request.options.enumerated()), id: \.offset) { index, option in
-                            if request.multiple {
+                        if request.multiple {
+                            ForEach(Array(request.options.enumerated()), id: \.offset) { index, option in
                                 Toggle(option, isOn: Binding(get: { selected.contains(index) }, set: { enabled in
                                     if enabled { selected.insert(index) } else { selected.remove(index) }
                                 }))
-                            } else {
-                                Button(option) { onSubmit(option) }
-                                    .buttonStyle(.burinStandard)
                             }
-                        }
-                        if request.multiple {
                             Button("Answer with selected choices") { onSubmit(selected.sorted().map { request.options[$0] }.joined(separator: "; ")) }
                                 .buttonStyle(.burinStandard)
                                 .disabled(selected.isEmpty)
+                        } else {
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: 8) { optionButtons(request.options) }
+                                VStack(alignment: .leading, spacing: 8) { optionButtons(request.options) }
+                            }
                         }
                     }
-                    HStack(spacing: 8) {
-                        TextField("Answer", text: $answer)
-                            .textFieldStyle(.burin)
-                            .font(AgentTypography.font(12, minimum: 11))
-                            .onSubmit { submitIfPossible() }
+                    if request?.yesOptions.isEmpty ?? true {
+                        HStack(spacing: 8) {
+                            TextField("Answer", text: $answer)
+                                .textFieldStyle(.burin)
+                                .font(AgentTypography.font(12, minimum: 11))
+                                .onSubmit { submitIfPossible() }
 
-                        Button("Submit") {
-                            submitIfPossible()
-                        }
-                        .buttonStyle(.burinPrimary)
-                        .keyboardShortcut(.return, modifiers: .command)
-                        .disabled(answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            Button("Submit") {
+                                submitIfPossible()
+                            }
+                            .buttonStyle(.burinPrimary)
+                            .keyboardShortcut(.return, modifiers: .command)
+                            .disabled(answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
-                        Button("Skip / use default") {
-                            onSkip()
+                            Button("Skip") {
+                                onSkip()
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundColor(.secondary)
                         }
-                        .buttonStyle(.plain)
-                        .foregroundColor(.secondary)
                     }
-                } else if let answer = entry.toolResult, !answer.isEmpty {
+                } else {
+                    // Nothing is stored when the person stopped instead.
+                    let answer = entry.toolResult ?? L10n.Chat.noAnswer
                     HStack(spacing: 6) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundColor(.green)
+                        if request?.yesOptions.contains(answer) == true {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundColor(.green)
+                        }
                         Text(answer)
                             .font(AgentTypography.font(11, minimum: 10))
                             .foregroundColor(.secondary)
@@ -89,6 +99,13 @@ struct PlannerQuestionBubbleView: View {
             }
         }
         .padding(.horizontal, 6)
+    }
+
+    private func optionButtons(_ options: [String]) -> some View {
+        ForEach(Array(options.enumerated()), id: \.offset) { _, option in
+            Button(option) { onSubmit(option) }
+                .buttonStyle(.burinStandard)
+        }
     }
 
     private func submitIfPossible() {

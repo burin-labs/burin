@@ -17,6 +17,8 @@ final class EditorWindowTitleTests: XCTestCase {
         override var titleVisibility: NSWindow.TitleVisibility {
             didSet { shown.append(titleVisibility == .visible) }
         }
+        /// A request from outside brings its window forward. A test's stays off the screen.
+        override func makeKeyAndOrderFront(_ sender: Any?) {}
     }
 
     private var project: URL!
@@ -30,8 +32,6 @@ final class EditorWindowTitleTests: XCTestCase {
         for name in ["one.txt", "two.txt"] {
             try name.write(to: project.appendingPathComponent(name), atomically: true, encoding: .utf8)
         }
-        setenv("BURIN_UI_AUTOMATION", "1", 1)
-        setenv("BURIN_UI_TEST_PROJECT_PATH", project.path, 1)
     }
 
     override func tearDown() async throws {
@@ -42,8 +42,6 @@ final class EditorWindowTitleTests: XCTestCase {
         windows = []
         for services in opened { services.documents.closeAll() }
         opened = []
-        unsetenv("BURIN_UI_AUTOMATION")
-        unsetenv("BURIN_UI_TEST_PROJECT_PATH")
         saveAgentMode(false)
         // The project scan may still be writing here, which makes this fail.
         try? FileManager.default.removeItem(at: project)
@@ -88,6 +86,19 @@ final class EditorWindowTitleTests: XCTestCase {
         open("two.txt")
         expectTitle("\(name) \u{2014} two.txt", in: first, "after agent mode")
         XCTAssertFalse(first.shown.contains(true))
+    }
+
+    func testSplittingAnEditorAndClosingAHalfLeavesTheTitleBarAlone() throws {
+        let window = openedWindow()
+        open("one.txt")
+        let title = "\(project.lastPathComponent) \u{2014} one.txt"
+        expectTitle(title, in: window, "opening a file")
+        let split = opened[0].selection.splitState
+        for step in ["splitting", "closing a half"] {
+            if split.isSplit { split.closePane(split.focusedPane) } else { split.split(direction: .horizontal) }
+            expectTitle(title, in: window, step)
+            XCTAssertTrue(window.titlebarAppearsTransparent, step)
+        }
     }
 
     /// A project takes a while to open, and its last tabs come back at the end.
@@ -138,7 +149,7 @@ final class EditorWindowTitleTests: XCTestCase {
         let services = EditorServices()
         let window = openWindow(services)
         waitUntilOpened(project, services)
-        ask(.openProject(path: other.path))
+        XCTAssertEqual(services.fileSystem?.openFolder(at: other.path), true)
         waitUntilOpened(other, services)
         setAgentMode(false)
         expectTitle("\(other.lastPathComponent) \u{2014} four.txt", in: window, "the other project")
@@ -151,10 +162,10 @@ final class EditorWindowTitleTests: XCTestCase {
         let other = try makeOtherProject()
         saveTabs(["four.txt"], of: other)
         let services = EditorServices()
-        let window = openWindow(services)
-        waitUntilOpened(project, services)
+        let window = openWindow(services, on: nil)
+        XCTAssertTrue(wait { services.window != nil })
         let file = other.appendingPathComponent("five.txt").path
-        ask(.openFile(path: file, projectPath: other.path))
+        SystemIntegrationActionHandler.shared.handle(.openFile(path: file, projectPath: other.path))
         waitUntilOpened(other, services)
         expectTitle("\(other.lastPathComponent) \u{2014} five.txt", in: window, "the file asked for")
         XCTAssertEqual(openFiles(), ["five.txt", "four.txt"])
@@ -194,11 +205,6 @@ final class EditorWindowTitleTests: XCTestCase {
         opened[0].documents.all.keys.map { ($0 as NSString).lastPathComponent }.sorted()
     }
 
-    /// Asks the newest window, once it takes requests from outside.
-    private func ask(_ action: SystemIntegrationAction) {
-        XCTAssertTrue(wait(600) { SystemIntegrationActionHandler.shared.handle(action) })
-    }
-
     /// Waits for the project too, since its last tabs come back at the end.
     private func openedWindow() -> TitleWindow {
         let services = EditorServices()
@@ -207,11 +213,12 @@ final class EditorWindowTitleTests: XCTestCase {
         return window
     }
 
-    private func openWindow(_ services: EditorServices = EditorServices()) -> TitleWindow {
-        // Not the window of the test before.
-        SystemIntegrationActionHandler.shared.unregister()
+    private func openWindow(_ services: EditorServices) -> TitleWindow { openWindow(services, on: project) }
+
+    private func openWindow(_ services: EditorServices, on project: URL?) -> TitleWindow {
+        if let project { services.take(.openProject(path: project.path)) }
         let hosting = NSHostingView(rootView: EditorView(
-            initialProjectPath: project.path, launchOptions: FirstRunLaunchOptions(arguments: []), services: services
+            launchOptions: FirstRunLaunchOptions(arguments: []), services: services
         ))
         hosting.sceneBridgingOptions = .all
         let frame = CGRect(x: 0, y: 0, width: 1280, height: 800)

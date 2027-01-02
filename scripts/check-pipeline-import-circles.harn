@@ -1,0 +1,102 @@
+// A module that re-exports another one (`pub import`) must not be reachable from
+// it. Loading the re-exported module first then stops with a "Re-export error",
+// while every load order that starts elsewhere works, so tests can pass by luck.
+//
+// This reads the imports at the top level of each file. It cannot see a module
+// that a pipeline loads by a computed path while it runs.
+import { find_files } from "std/fs"
+import { require_evidence } from "./lib/gate-evidence"
+
+const ROOT = "Sources/BurinCore/Resources/pipelines"
+
+const IMPORT_PATTERN = r#"(?m)^(pub )?import\s+(?:(?:\{[^}]*\}|\*\s+as\s+\w+)\s+from\s+)?"([^"]+)""#
+
+type Imports = {all: list<string>, reexported: list<string>}
+
+/** The file an import names, or nil for the standard library and unknown paths. */
+fn imported_file(files: dict<string, bool>, from: string, target: string) -> string? {
+  const base = path_normalize(path_join(dirname(from), target))
+  for candidate in [base + ".harn", base, path_join(base, "mod.harn")] {
+    if files[candidate] ?? false {
+      return candidate
+    }
+  }
+  return nil
+}
+
+/** The shortest chain of imports that leads from `start` to `goal`. */
+fn import_chain(graph: dict<string, Imports>, start: string, goal: string) -> list<string>? {
+  let came_from: dict<string, string> = {[start]: ""}
+  let queue = [start]
+  let next = 0
+  while next < len(queue) {
+    const file = queue[next] ?? ""
+    next = next + 1
+    if file == goal {
+      let chain: list<string> = []
+      let step = file
+      while step != "" {
+        chain = [step] + chain
+        step = came_from[step] ?? ""
+      }
+      return chain
+    }
+    for target in graph[file]?.all ?? [] {
+      if came_from[target] == nil {
+        came_from[target] = file
+        queue.push(target)
+      }
+    }
+  }
+  return nil
+}
+
+/** Every re-export under `root` that fails when its target is loaded first. */
+pub fn check_import_circles(fs: HarnessFs, root: string) -> {files: int, circles: list<string>} {
+  const paths = find_files(fs, root, "**/*.harn").map({ path -> path_normalize(path) }).to_list()
+  let files: dict<string, bool> = {}
+  for path in paths {
+    files[path] = true
+  }
+  let graph: dict<string, Imports> = {}
+  for path in paths {
+    let all: list<string> = []
+    let reexported: list<string> = []
+    for found in regex_captures(IMPORT_PATTERN, fs.read_text(path)) {
+      const target = imported_file(files, path, to_string(found.groups[1]))
+      if target != nil {
+        all.push(target)
+        if found.groups[0] != nil {
+          reexported.push(target)
+        }
+      }
+    }
+    graph[path] = {all: all, reexported: reexported}
+  }
+  let circles: list<string> = []
+  for path in paths {
+    for target in graph[path]?.reexported ?? [] {
+      const chain = import_chain(graph, target, path)
+      if chain != nil {
+        circles.push(
+          join(
+            (chain + [target]).map({ file -> replace(file, root + "/", "") }).to_list(),
+            "\n    -> ",
+          ),
+        )
+      }
+    }
+  }
+  return {files: len(paths), circles: circles}
+}
+
+fn main(harness: Harness) {
+  const root = path_normalize(path_join(harness.fs.source_dir(), "..", ROOT))
+  const report = check_import_circles(harness.fs, root)
+  require_evidence(report.files, "check-pipeline-import-circles", "pipeline modules")
+  for circle in report.circles {
+    harness.stdio.eprintln("re-export inside an import circle:\n    ${circle}")
+  }
+  harness.stdio.println("Pipeline imports: files=${report.files} circles=${len(report.circles)}")
+  harness.runtime.exit(len(report.circles) == 0 ? 0 : 1)
+}

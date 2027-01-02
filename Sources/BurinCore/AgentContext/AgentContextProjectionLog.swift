@@ -142,11 +142,11 @@ final class AgentContextProjectionLog<Payload: Codable & Sendable>: @unchecked S
     }
 
     var eventsFileURL: URL {
-        root
-            .appendingPathComponent(".burin", isDirectory: true)
-            .appendingPathComponent("agent-context", isDirectory: true)
-            .appendingPathComponent("\(Self.safeSessionID(sessionID)).jsonl")
+        root.appendingPathComponent(path)
     }
+
+    /// Inside the project.
+    private var path: String { ".burin/agent-context/\(Self.safeSessionID(sessionID)).jsonl" }
 
     func append(_ payload: Payload, now: Date = Date()) throws -> AgentContextStoredEvent<Payload> {
         let lock = Self.appendLock(for: eventsFileURL)
@@ -174,21 +174,9 @@ final class AgentContextProjectionLog<Payload: Codable & Sendable>: @unchecked S
             ),
             prevHash: previous?.recordHash
         )
-        try fileManager.createDirectory(
-            at: eventsFileURL.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
         let encoder = Self.encoder()
-        let data = try encoder.encode(event)
-        let line = data + Data([0x0A])
-        if fileManager.fileExists(atPath: eventsFileURL.path) {
-            let handle = try FileHandle(forWritingTo: eventsFileURL)
-            defer { try? handle.close() }
-            try handle.seekToEnd()
-            try handle.write(contentsOf: line)
-        } else {
-            try line.write(to: eventsFileURL, options: .atomic)
-        }
+        let line = try encoder.encode(event) + Data([0x0A])
+        try ProjectHousekeeping.append(line, to: path, in: root.path)
         return event
     }
 

@@ -11,9 +11,10 @@ on:
   workflow_dispatch:
 
 concurrency:
-  # Each merge gets its own run: GitHub keeps one waiting run per group, so merges
-  # in a row replaced each other and a broken main went unseen.
-  group: public-ci-${{ github.event_name == 'push' && github.sha || github.ref }}
+  # Merges share one group: the run that started finishes, and GitHub keeps only the
+  # newest of those waiting. Canceling the started one could leave main without a
+  # result for as long as merges keep coming.
+  group: public-ci-${{ github.event_name == 'push' && 'merges' || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -194,7 +195,20 @@ jobs:
         run: ./scripts/fetch-harn.sh
       # The quick checks come first, and each step below runs even if an earlier
       # one failed, so one run reports every failure.
+      - name: Check that every Harn file compiled ahead of time
+        # The install above compiles them but carries on when one fails. It leaves
+        # the stamp out then. `harn check` can miss it: it accepts every host call
+        # on Burin's own list, also one that the pinned Harn does not know.
+        run: |
+          status=0
+          for folder in Sources/BurinCore/Resources/pipelines scripts/lib scripts/tests; do
+            [ -f "$folder/.precompile-stamp" ] && continue
+            echo "::error::A file in $folder did not compile. The log of the step before names it under \"type errors\"."
+            status=1
+          done
+          exit "$status"
       - name: Check that the IDE takes its colors and metrics from the design system
+        if: ${{ !cancelled() && steps.harn.outcome == 'success' }}
         run: |
           ./scripts/harnw test scripts/tests/test_check_chrome_colors_harn.harn
           ./scripts/harnw run scripts/check-chrome-colors.harn -- --check
@@ -206,6 +220,28 @@ jobs:
       - name: Check the documentation links and the menu and shortcut catalog
         if: ${{ !cancelled() && steps.harn.outcome == 'success' }}
         run: ./scripts/harnw run scripts/check-documentation-contracts.harn
+      - name: Check that the feature matrix lists every command and names real files
+        if: ${{ !cancelled() && steps.harn.outcome == 'success' }}
+        run: |
+          ./scripts/harnw test scripts/tests/test_check_cross_surface_matrix_harn.harn
+          ./scripts/harnw run scripts/check-cross-surface-matrix.harn
+      - name: Check that the pipelines load in any order
+        if: ${{ !cancelled() && steps.harn.outcome == 'success' }}
+        run: |
+          ./scripts/harnw test scripts/tests/test_check_pipeline_import_circles.harn
+          ./scripts/harnw run scripts/check-pipeline-import-circles.harn
+      - name: Check the format of the pipelines and their tests
+        if: ${{ !cancelled() && steps.harn.outcome == 'success' }}
+        run: ./scripts/harnw fmt --check Sources/BurinCore/Resources/pipelines Sources/BurinCore/Resources/pipeline-tests
+      - name: Check the types of the pipelines and their tests
+        # `harn lint` is not run here: it exits 0 even for an undefined name.
+        if: ${{ !cancelled() && steps.harn.outcome == 'success' }}
+        run: ./scripts/harnw check Sources/BurinCore/Resources/pipelines Sources/BurinCore/Resources/pipeline-tests
+      - name: Check that every pipeline file is used
+        if: ${{ !cancelled() && steps.harn.outcome == 'success' }}
+        run: |
+          ./scripts/harnw test scripts/tests/test_pipeline_reachability_harn.harn
+          ./scripts/harnw run scripts/check-pipeline-reachability.harn
       - name: Check the tool names and parameters that prompts mention
         if: ${{ !cancelled() && steps.harn.outcome == 'success' }}
         run: |
@@ -246,7 +282,7 @@ jobs:
             output: .build/host-core/debug/libburin_host_core_ffi.dylib
           - target: tui-binary
             folder: crates/burin-tui/target/debug
-            output: crates/burin-tui/target/debug/burin
+            output: crates/burin-tui/target/debug/burin crates/burin-tui/target/debug/metadata-writer
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -268,6 +304,12 @@ jobs:
           restore-keys: ${{ matrix.target }}-${{ runner.os }}-
       - name: Build ${{ matrix.target }}
         run: make ${{ matrix.target }}
+      - name: Build the Rust half of the shared metadata check
+        if: matrix.target == 'tui-binary'
+        working-directory: crates/burin-tui
+        run: |
+          cargo test --locked --no-run -p burin-tui-host --lib --message-format=json > "$RUNNER_TEMP/build.json"
+          cp "$(jq -r 'select(.executable and .target.name == "burin_tui_host") | .executable' "$RUNNER_TEMP/build.json")" target/debug/metadata-writer
       - name: Check that the committed Swift bindings are current
         if: matrix.target == 'host-core'
         run: |
@@ -314,8 +356,8 @@ jobs:
             .build/workspace-state.json
           # SwiftPM keeps the download of a package we dropped. Raise the number when
           # one goes, or every later cache still carries it.
-          key: swift-packages-2-${{ hashFiles('Package.resolved') }}
-          restore-keys: swift-packages-2-
+          key: swift-packages-3-${{ hashFiles('Package.resolved') }}
+          restore-keys: swift-packages-3-
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: ${{ runner.temp }}/rust
@@ -385,6 +427,12 @@ jobs:
                 all, count["passed"], count["skipped"], count["failed"], dead
               exit !(count["passed"] > 0 && !dead && !count["failed"])
             }' "$RUNNER_TEMP/swift-tests.log"
+
+      - name: Let the Mac app and the terminal program write one metadata file at the same time
+        env:
+          BURIN_SKIP_KEYCHAIN: "1"
+          BURIN_METADATA_RUST_WRITER: ${{ github.workspace }}/crates/burin-tui/target/debug/metadata-writer
+        run: bash ./scripts/test-cross-process-metadata.sh
 
   # The required check of the public repository's branch protection. It fails unless
   # every job above succeeded, so a skipped or cancelled job never reads as green.

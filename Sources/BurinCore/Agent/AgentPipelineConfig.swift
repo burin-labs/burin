@@ -18,19 +18,6 @@ public struct AgentPipelineConfig {
     public let executorModelId: String?
     public let executorProvider: String?
 
-    /// Optional EXPLICIT smart-escalation target override. Normally nil: when
-    /// the verification-escalation ladder is armed, the Harn pipeline derives
-    /// the target itself from the provider catalog
-    /// (`lib/runtime/smart-escalation.harn`). Set these only to pin an exact
-    /// operator-chosen target; they pass through to `smart_model` /
-    /// `smart_provider` in the pipeline input verbatim.
-    public let smartModelId: String?
-    public let smartProvider: String?
-    /// Optional tool-call format to thread for the explicit smart-escalation
-    /// target; when nil the runner falls back to the catalog's preferred
-    /// format for `smartModelId`.
-    public let smartToolFormat: String?
-
     /// Maximum time for the entire pipeline run
     public var maxDurationSeconds: TimeInterval
 
@@ -42,10 +29,6 @@ public struct AgentPipelineConfig {
 
     /// Stop after the first-order plan is produced.
     public var planOnly: Bool
-
-    /// Optional approval handler: pauses after planning for user approval.
-    /// Returns true to proceed, false to abort. When nil, auto-approves.
-    public var approvalHandler: (@Sendable (PlanResult) async -> Bool)?
 
     /// Optional workflow-owned verification command.
     public var verifyCommand: String?
@@ -98,14 +81,10 @@ public struct AgentPipelineConfig {
         selectedProvider: String,
         executorModelId: String? = nil,
         executorProvider: String? = nil,
-        smartModelId: String? = nil,
-        smartProvider: String? = nil,
-        smartToolFormat: String? = nil,
         maxDurationSeconds: TimeInterval = 300,
         dryRun: Bool = false,
         enableReflection: Bool = false,
         planOnly: Bool = false,
-        approvalHandler: (@Sendable (PlanResult) async -> Bool)? = nil,
         verifyCommand: String? = nil,
         resumeSessionId: String? = nil,
         resumeStatePath: String? = nil,
@@ -123,14 +102,10 @@ public struct AgentPipelineConfig {
         self.selectedProvider = selectedProvider
         self.executorModelId = executorModelId
         self.executorProvider = executorProvider
-        self.smartModelId = smartModelId
-        self.smartProvider = smartProvider
-        self.smartToolFormat = smartToolFormat
         self.maxDurationSeconds = maxDurationSeconds
         self.dryRun = dryRun
         self.enableReflection = enableReflection
         self.planOnly = planOnly
-        self.approvalHandler = approvalHandler
         self.verifyCommand = verifyCommand
         self.resumeSessionId = resumeSessionId
         self.resumeStatePath = resumeStatePath

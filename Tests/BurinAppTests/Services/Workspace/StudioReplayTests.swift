@@ -135,13 +135,4 @@ final class StudioReplayTests: XCTestCase {
         XCTAssertFalse(unchecked.checkPassedBefore)
         XCTAssertEqual(StudioCheckWords.words(unchecked.check, unchecked: unchecked.unchecked), "No check")
     }
-
-    /// The compare shows one unified diff: unchanged lines stay in place
-    /// between the original's removed lines and the replay's added ones.
-    func testAnswerDiffKeepsUnchangedLinesInOrder() {
-        let lines = StudioAnswerDiff.lines(original: "Read go.mod\nSearch the workspace\nDone", replay: "Read go.mod\nRead slug.go\nDone")
-        XCTAssertEqual(lines.map(\.kind), [.same, .removed, .added, .same])
-        XCTAssertEqual(lines.map(\.text), ["Read go.mod", "Search the workspace", "Read slug.go", "Done"])
-        XCTAssertEqual(StudioAnswerDiff.lines(original: "a", replay: "a").map(\.kind), [.same])
-    }
 }

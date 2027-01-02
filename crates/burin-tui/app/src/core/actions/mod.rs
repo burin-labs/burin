@@ -26,7 +26,7 @@ use super::{
         prompt_history_search_results, transcript_search_results,
         PROMPT_HISTORY_SEARCH_RESULT_LIMIT, TRANSCRIPT_SEARCH_RESULT_LIMIT,
     },
-    review_apply::apply_review_decisions,
+    review_apply::apply_open_review,
 };
 
 // Helpers this dispatcher wires but that no other module reaches.
@@ -138,6 +138,8 @@ pub enum Action {
     ModalUp,
     /// Move the modal/overlay selection down one row.
     ModalDown,
+    /// Move the selection of a full list by one page, down when true.
+    ModalPage(bool),
     /// Move horizontally within a catalog family grid.
     ModelPickerLeft,
     ModelPickerRight,
@@ -732,6 +734,7 @@ fn resolve_modal_key(app: &App, resolver: &mut ChordResolver<'_>, key: KeyEvent)
         }
         KeyCode::PageUp if app.approval.is_some() => Action::Scroll(-transcript_page_lines(app)),
         KeyCode::PageDown if app.approval.is_some() => Action::Scroll(transcript_page_lines(app)),
+        KeyCode::PageUp | KeyCode::PageDown => Action::ModalPage(key.code == KeyCode::PageDown),
         KeyCode::Tab
             if app
                 .approval
@@ -937,8 +940,8 @@ pub(super) fn cycle_mode(app: &mut App) {
         AgentMode::Ask => AgentMode::Architect,
         AgentMode::Architect => AgentMode::Agent,
     };
-    app.runtime.set_mode(next);
-    app.set_ui_notice(Some(format!("Mode set to {}.", next.as_str())));
+    let notice = app.choose_mode(next);
+    app.set_ui_notice(Some(notice));
 }
 
 /// Apply an [`Action`] to the app, sending a `session/prompt` through
@@ -1171,14 +1174,14 @@ pub fn apply_action(
         }
         Action::ModalDown => {
             if let Some(pending) = app.approval.as_mut() {
-                let count = pending.request.options.len();
-                pending.state.move_down(count);
+                pending.state.move_down(pending.request.options.len());
             } else if let Some(picker) = app.model_picker.as_mut() {
                 picker.move_down();
             } else if let Some(picker) = app.picker.as_mut() {
                 picker.move_down();
             }
         }
+        Action::ModalPage(down) => modal::page_list(app, down),
         Action::ModelPickerLeft => {
             if let Some(picker) = app.model_picker.as_mut() {
                 if picker.selected_column() == 0 {
@@ -1268,12 +1271,7 @@ pub fn apply_action(
                 if on { "on" } else { "off" }
             )));
         }
-        Action::ReviewApply => {
-            let mode = app.fs_apply_mode;
-            let notice =
-                apply_review_decisions(app, transport, mode).map_err(anyhow::Error::msg)?;
-            app.set_ui_notice(Some(notice));
-        }
+        Action::ReviewApply => apply_open_review(app, transport),
         // ---- Settings overlay -----------------------------------------------
         Action::SettingsMove(delta) => app.overlay_data.settings.move_cursor(delta),
         Action::SettingsAdjust(delta) => apply_settings_adjust(app, delta),

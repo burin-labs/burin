@@ -1,4 +1,5 @@
 import Foundation
+import AcceptanceSupport
 import XCTest
 import BurinCore
 @testable import BurinApp
@@ -7,13 +8,11 @@ import BurinCore
 final class ProjectBindingSubmissionTests: XCTestCase {
     override func setUp() async throws {
         try await super.setUp()
-        SystemIntegrationActionHandler.shared.unregister()
-        _ = SystemIntegrationActionQueue.shared.drain()
+        _ = SystemIntegrationActionHandler.shared.takeWaiting()
     }
 
     override func tearDown() async throws {
-        SystemIntegrationActionHandler.shared.unregister()
-        _ = SystemIntegrationActionQueue.shared.drain()
+        _ = SystemIntegrationActionHandler.shared.takeWaiting()
         try await super.tearDown()
     }
 
@@ -33,23 +32,14 @@ final class ProjectBindingSubmissionTests: XCTestCase {
 
     func testNoSelectedFolderKeepsTheNewProjectRouteAvailable() {
         let manager = ConversationManager()
-        var received: [SystemIntegrationAction] = []
-        SystemIntegrationActionHandler.shared.register { received.append($0) }
-
         XCTAssertFalse(manager.deferPromptForOpeningWorkspace("Create a project"))
         XCTAssertFalse(manager.hasProjectOpen)
-        XCTAssertTrue(received.isEmpty)
+        XCTAssertNil(manager.pendingSystemIntegrationAction)
     }
 
-    func testOpeningProjectPromptCannotBeReassignedToTheLastRegisteredEditor() {
+    func testAPromptForAnOpeningProjectStaysInItsWindow() {
         let opening = ConversationManager()
         opening.openingWorkspace = Workspace(primaryPath: "/tmp/opening-project")
-        let otherWindow = ConversationManager()
-        var receivedByOtherWindow: [SystemIntegrationAction] = []
-        SystemIntegrationActionHandler.shared.register { action in
-            receivedByOtherWindow.append(action)
-            otherWindow.reserveProjectPrompt()
-        }
 
         XCTAssertTrue(opening.deferPromptForOpeningWorkspace("Keep this task in its selected folder"))
 
@@ -57,8 +47,7 @@ final class ProjectBindingSubmissionTests: XCTestCase {
         XCTAssertEqual(opening.pendingSystemIntegrationAction?.action,
                        .runAgentTask(prompt: "Keep this task in its selected folder", projectPath: "/tmp/opening-project",
                                      access: opening.assistantAccess))
-        XCTAssertTrue(receivedByOtherWindow.isEmpty)
-        XCTAssertFalse(otherWindow.hasDeferredProjectPrompt)
+        XCTAssertEqual(SystemIntegrationActionHandler.shared.takeWaiting(), [])
     }
 
     func testDelayedHistoryProjectionCannotReplaceAnAdmittingFirstPrompt() {
@@ -78,13 +67,10 @@ final class ProjectBindingSubmissionTests: XCTestCase {
     func testEmptyOrRunningSubmissionDoesNotQueueAnotherTurn() {
         let manager = ConversationManager()
         manager.openingWorkspace = Workspace(primaryPath: "/tmp/finder-selected-project")
-        var received: [SystemIntegrationAction] = []
-        SystemIntegrationActionHandler.shared.register { received.append($0) }
-
         XCTAssertFalse(manager.deferPromptForOpeningWorkspace(" \n "))
         manager.isProcessing = true
         XCTAssertFalse(manager.deferPromptForOpeningWorkspace("Do something else"))
-        XCTAssertTrue(received.isEmpty)
+        XCTAssertNil(manager.pendingSystemIntegrationAction)
     }
 
     func testReservationSurvivesBindingAndOnlyItsFirstConsumerCanClaimIt() {
@@ -261,13 +247,25 @@ final class ProjectBindingSubmissionTests: XCTestCase {
         XCTAssertFalse(queued.isCurrent(generation: afterStop))
     }
 
+    func testAProjectWithoutChatsBeginsOneForAllItsWindows() async {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+        let service = ChatHistoryService(projectRoot: root, canonicalSessionLoader: { _ in [] }, retentionSweeper: { _, _ in
+            throw NSError(domain: "unused-retention", code: 1)
+        })
+        service.loadInBackground()
+        service.loadInBackground()
+        await TestWait.until("the chat") { !service.conversations.isEmpty }
+        try? await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(service.conversations.map(\.id), [service.activeConversationId])
+    }
+
     func testRepeatedProjectConfigurationPreservesTheUnsavedFirstConversation() async {
         let reads = MutexBox(initialState: 0)
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
         let service = ChatHistoryService(projectRoot: root, canonicalSessionLoader: { _ in
             reads.withLock { $0 += 1 }
             return []
-        }, retentionSweeper: { _ in throw NSError(domain: "unused-retention", code: 1) })
+        }, retentionSweeper: { _, _ in throw NSError(domain: "unused-retention", code: 1) })
         await service.load()
         let draft = service.createConversation(title: "First prompt awaiting canonical admission")
 

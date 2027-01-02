@@ -28,8 +28,7 @@ public enum ProjectArtifactStore {
     /// onto it and append product artifacts (review decisions, corrections) into
     /// a shared `.burin` that is scratch, never a user project. Two guards keep
     /// the walk off scratch, both fully portable with no hardcoded paths:
-    ///   - it stops at `FileManager.temporaryDirectory` (matching
-    ///     `BurinFileOpenResolver`'s #4378 fix), and
+    ///   - it stops where `BurinFileOpenResolver` does, and
     ///   - it rejects any marker-bearing candidate whose directory is
     ///     world-writable + sticky (`+t`) — the defining mode of `/tmp`,
     ///     `/private/tmp`, `/var/tmp`, `/dev/shm` — which the boundary alone
@@ -39,15 +38,15 @@ public enum ProjectArtifactStore {
     static func resolveProjectRoot(
         forFile filePath: String,
         fileManager: FileManager = .default,
-        boundaryDirectory: URL? = nil
+        boundaries: [String] = BurinPlatformPaths.projectSearchBoundaries()
     ) -> String? {
-        let stopPath = canonicalPath((boundaryDirectory ?? fileManager.temporaryDirectory).path)
+        let stopPaths = Set(boundaries.map(canonicalPath))
         var currentURL = URL(fileURLWithPath: filePath).deletingLastPathComponent()
         while currentURL.path != "/" {
             // Compare canonically so the macOS `/tmp` -> `/private/tmp` (and
             // `/var` -> `/private/var`) symlink divergence cannot let the walk
             // step past the boundary undetected.
-            if canonicalPath(currentURL.path) == stopPath {
+            if stopPaths.contains(canonicalPath(currentURL.path)) {
                 return nil
             }
             let hasMarker = fileManager.fileExists(atPath: currentURL.appendingPathComponent(".burin").path)
@@ -90,42 +89,11 @@ public enum ProjectArtifactStore {
     /// failure (logged, never throws).
     @discardableResult
     static func appendJSONLine(_ line: String, fileName: String, projectRoot: String) -> Bool {
-        let directory = BurinGitignoreManager.projectBurinDirectoryURL(projectRoot: projectRoot)
         do {
-            try BurinGitignoreManager.ensureProjectBurinDirectory(projectRoot: projectRoot)
-        } catch {
-            projectArtifactLog.error("Failed to create artifact directory (code \((error as NSError).code))")
-            return false
-        }
-        return appendLine(line, to: directory.appendingPathComponent(fileName))
-    }
-
-    @discardableResult
-    private static func appendLine(_ line: String, to url: URL) -> Bool {
-        let text = line + "\n"
-        if FileManager.default.fileExists(atPath: url.path) {
-            do {
-                let handle = try FileHandle(forWritingTo: url)
-                defer {
-                    do {
-                        try handle.close()
-                    } catch {
-                        projectArtifactLog.error("Failed to close artifact handle (code \((error as NSError).code))")
-                    }
-                }
-                _ = try handle.seekToEnd()
-                try handle.write(contentsOf: Data(text.utf8))
-                return true
-            } catch {
-                projectArtifactLog.error("Failed to append artifact record (code \((error as NSError).code))")
-                return false
-            }
-        }
-        do {
-            try text.write(to: url, atomically: true, encoding: .utf8)
+            try ProjectHousekeeping.append(Data((line + "\n").utf8), to: ".burin/\(fileName)", in: projectRoot)
             return true
         } catch {
-            projectArtifactLog.error("Failed to write initial artifact record (code \((error as NSError).code))")
+            projectArtifactLog.error("Failed to append artifact record (code \((error as NSError).code))")
             return false
         }
     }

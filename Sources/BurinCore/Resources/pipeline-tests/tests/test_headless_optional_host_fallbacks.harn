@@ -3,7 +3,6 @@ import {
   host_ast_remove_symbol,
   host_ast_replace_symbol,
 } from "../../pipelines/lib/host/ast"
-import { host_get_preread_files, host_parallel_read } from "../../pipelines/lib/host/context"
 import {
   host_lsp_diagnostics,
   host_lsp_hover,
@@ -35,11 +34,6 @@ pipeline test_optional_host_facts_degrade_without_an_embedding_host(harness: Har
   assert(
     replaced.health.coverage == "unavailable",
     "unavailable structural replacements must fail closed",
-  )
-  assert(host_get_preread_files() == {}, "missing preread cache degrades to an empty map")
-  assert(
-    host_parallel_read(["src/main.rs"]) == {},
-    "missing preread batch degrades to an empty map",
   )
   assert(
     host_lsp_diagnostics("src/main.rs")

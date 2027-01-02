@@ -55,6 +55,9 @@ extension HarnVMBridge {
                 return sessionId == nil
             }
             return matchesSession(incoming) && matchesPrompt(request.params)
+        case HarnHostServer.gitHubLoginQuestionMethod:
+            // Asked while the chat opens, so there is no session yet.
+            return sessionId == nil
         default:
             // Harn binds its owning session at the shared HostBridge.call
             // boundary, including legacy builtin and skill delegates.
@@ -79,6 +82,9 @@ extension HarnVMBridge {
             // Harn's shared host envelope owner stamps these existing
             // extensions too. Missing identity is never inherited from a turn.
             return matchesSession(incoming) && matchesPrompt(params)
+        case HarnHostServer.gitHubLoginUsedMethod:
+            // Sent by the program that holds the login, so it names no session.
+            return true
         default:
             return false
         }

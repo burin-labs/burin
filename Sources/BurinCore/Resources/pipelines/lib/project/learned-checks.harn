@@ -7,6 +7,7 @@
  * (generate, then build, then the tests that run locally), so it ranks above
  * what the repository declares and below what a person stated.
  */
+import { host_folder_is_trusted, host_started_read_only } from "../host/folder-trust"
 import { parse_json_or_nil } from "../types/coerce"
 
 const CAPABILITIES_DIR = ".burin/capabilities"
@@ -31,11 +32,17 @@ const RECEIPT_INTENTS: list = [
  * promotion can land between two sessions of one process.
  */
 pub fn learned_project_checks(
-  harness: {fs: HarnessFs, workspace: HarnessWorkspace},
+  harness: {env: HarnessEnv, fs: HarnessFs, workspace: HarnessWorkspace},
   cwd: string = "",
 ) -> list<LearnedCheck> {
   const root = cwd.trim() ? cwd.trim() : to_string(harness.workspace.project_root({}) ?? "").trim()
   guard root else {
+    return []
+  }
+  // This runs after every edit, so a run that started trusted must not wait for
+  // the host here.
+  if host_started_read_only(harness.env)
+    && !host_folder_is_trusted(harness.env, to_string(harness.workspace.project_root({}) ?? "")) {
     return []
   }
   const dir = path_join(root, CAPABILITIES_DIR)

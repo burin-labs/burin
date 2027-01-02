@@ -21,12 +21,14 @@ import {
   project_verify_set,
   project_verify_set_is_declared,
 } from "../project/checks"
+import { record_headless_verify_seed_decision } from "./completion-judge-shards/gate-budgets"
 import {
   completion_gate_command_matches_oracle,
-  completion_gate_safe_project_verify_command,
   host_run_verify_command_pinned,
-  record_headless_verify_seed_decision,
-} from "./completion-judge"
+} from "./completion-judge-shards/project-verify-command"
+import {
+  completion_gate_safe_project_verify_command,
+} from "./completion-judge-shards/verify-feedback-and-diagnostic-set"
 import {
   explicit_lane_targets_for_task_with_options,
   lane_options_from_pipeline_input,

@@ -23,12 +23,23 @@ pub fn turn_stop_notice(
     model_selector: Option<&str>,
     source_message: Option<&str>,
 ) -> TurnStopNotice {
-    render(
+    let mut notice = render(
         stop_notices_generated::template(class.as_str()),
         model_selector,
         source_message,
         None,
-    )
+    );
+    if model_selector.is_some() && *class == HarnAgentTerminalClass::ContextOverflow {
+        notice.transcript = with_other_model(&notice.transcript);
+    }
+    notice
+}
+
+/// Name the way to another model after an ending that another model may get past.
+/// Only the interactive app has `/model`, so the shared sentences leave it out.
+#[must_use]
+pub fn with_other_model(text: &str) -> String {
+    format!("{text} {}", translate("To use another model, type /model."))
 }
 
 #[must_use]

@@ -57,9 +57,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::protocol::Message;
 
-mod api_server;
 mod auth_required;
-pub use api_server::{run_local_agent_server, LocalAgentServerOptions, LocalAgentTransport};
 pub use harn_vm::security::EnvironmentPolicyKind as SessionEnvironmentPolicy;
 mod budget;
 #[cfg(test)]
@@ -100,6 +98,7 @@ mod session_projection;
 mod sign_in_check;
 mod startup_observation;
 pub use burin_monitor as signal_dispatch;
+mod acp_stdio;
 mod transport;
 
 // The public surface stays flat: callers keep addressing
@@ -109,6 +108,7 @@ use sandbox::{
     acp_sandbox_config, load_sandbox_config_from_process, withhold_unsupported_loopback,
 };
 
+pub use acp_stdio::{run_acp_stdio_server, serve_acp_lines};
 pub use auth_required::AcpAuthRequired;
 pub use budget::{parse_positive_f64 as parse_positive_usd, spend_ceiling_report, BudgetConfig};
 pub use capability::{
@@ -156,7 +156,7 @@ pub use session_projection::{install_process_session_store_backend, SessionRunRe
 pub use sign_in_check::{check_sign_in, provider_runs_here, SignInCheck};
 pub use startup_observation::WorkspaceIndexPreparation;
 pub use transport::{
-    await_response, run_acp_stdio_server, CapturedRuntimeRoots, ChannelTransport, EngineNotifier,
+    await_response, CapturedRuntimeRoots, ChannelTransport, EngineNotifier,
     EngineRuntimeProjection, PreparedEngineLaunch, SessionEnvironmentDeclaration,
     WebSocketTransport, WebSocketTransportConfig,
 };
@@ -577,7 +577,7 @@ impl AcpRuntimeConfigurator for BurinAcpRuntimeConfigurator {
     async fn configure(
         &self,
         vm: &mut harn_vm::Vm,
-        source_path: Option<&Path>,
+        _source_path: Option<&Path>,
     ) -> Result<(), String> {
         transport::configure_harn_event_sinks(self.harn_logs);
 
@@ -622,21 +622,6 @@ impl AcpRuntimeConfigurator for BurinAcpRuntimeConfigurator {
         if let Some(observation) = &self.startup_observation {
             observation.finish_index(warm_outcome);
         }
-
-        // Install the lazy Layer-2 neural injection-classifier loader. The
-        // runtime fires it the first time a `local-ml` policy scores untrusted
-        // content (never at startup), resolving the model from the `harn guard`
-        // store under the project base dir. Without the `guard-neural` feature
-        // `harn_guard::load_classifier` is a no-op returning `None`, so the
-        // dependency-free heuristic classifier stays active and no model runtime
-        // is linked. First registration wins, so calling it per session is safe.
-        let base_dir = source_path
-            .and_then(Path::parent)
-            .unwrap_or_else(|| Path::new("."))
-            .to_path_buf();
-        harn_vm::security::set_injection_classifier_loader(Box::new(move |selector| {
-            harn_guard::load_classifier(&base_dir, selector)
-        }));
 
         Ok(())
     }

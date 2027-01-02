@@ -23,7 +23,6 @@ Commands:
   echo                    Echo a task / stdin input stream back as JSON
   agent                   Run one agent task (drives the in-process harn engine)
   checkpoint              Create, inspect, and safely restore Git checkpoints
-  attach                  Inspect a Harn Agents API server, or submit a task to it
   agents                  Run and inspect agent jobs
   approvals               Audit and revoke remembered approval rules
   check                   Run provider credential health checks
@@ -50,7 +49,6 @@ Commands:
   repl                    Run REPL-compatible commands
   sandbox                 Run commands inside the agent's sandbox and report what they can reach
   scan                    Scan the project workspace (drives the in-process harn engine)
-  serve                   Start the local Harn Agents API server for attachable clients
   session                 Start, stop, steer, resume, or inspect one served ACP session
   sessions                List, inspect, report on, and exchange saved sessions
   setup                   Record the repository's checks and conventions for every agent session
@@ -89,7 +87,6 @@ Options:
 | [`echo`](#echo) | implemented | Echo a task or stdin input stream. |
 | [`agent`](#agent) | engine-driven | Run one agent task. |
 | [`checkpoint`](#checkpoint) | implemented | Create, inspect, and safely restore Git checkpoints. |
-| [`attach`](#attach) | implemented | Inspect and attach to a running local Harn Agents API server. |
 | [`agents`](#agents) | harn-delegated | Run and inspect agent jobs. |
 | [`approvals`](#approvals) | implemented | Audit and revoke remembered approval rules. |
 | [`check`](#check) | implemented | Run provider credential health checks. |
@@ -116,7 +113,6 @@ Options:
 | [`repl`](#repl) | harn-delegated | Run REPL-compatible commands. |
 | [`sandbox`](#sandbox) | engine-driven | Run commands inside the agent's sandbox and report what they can reach. |
 | [`scan`](#scan) | engine-driven | Scan the project workspace. |
-| [`serve`](#serve) | implemented | Start the local Harn Agents API server for attachable clients. |
 | [`session`](#session) | implemented | Start, stop, steer, resume, or inspect one served ACP session. |
 | [`sessions`](#sessions) | implemented | List, inspect, report on, and exchange saved sessions; manage local history retention. |
 | [`setup`](#setup) | harn-delegated | Record the repository's checks and conventions for every agent session. |
@@ -378,15 +374,6 @@ Options:
       --no-web
           Disable web tools
 
-      --smart-model <SMART_MODEL>
-          Smart-escalation target model id/alias. When the cheap->frontier verification-escalation ladder is active for the run (`--flag agent.stop_policy=escalate_single` or `BURIN_SMART_ESCALATION`), the loop switches to this model after repeated failed verifications. Absent, the Harn pipeline derives the target from the provider catalog (the next-stronger keyed model; lib/runtime/smart-escalation.harn). Also settable via `BURIN_SMART_MODEL`
-
-      --smart-provider <SMART_PROVIDER>
-          Provider for `--smart-model` (when the model id is ambiguous across providers). Also settable via `BURIN_SMART_PROVIDER`
-
-      --smart-tool-format <SMART_TOOL_FORMAT>
-          Harn tool-call format for the smart-escalation target. Absent, it is taken from the catalog. Also settable via `BURIN_SMART_TOOL_FORMAT`
-
       --thinking
           Enable extended thinking
 
@@ -472,99 +459,6 @@ Options:
 
   -h, --help
           Print help
-```
-
-### `attach`
-
-```text
-Inspects or controls an existing Harn Agents API server. Without a URL,
-uses .burin/local-agent-server.json from a running `burin headless serve` in this project.
-
-Options:
-  --url <server-url>       Server URL instead of positional URL
-  --api-key <token>        Token for Authorization Bearer
-  --session <id>           Existing session to submit --task into
-  --task <prompt>          Submit a user task to the attached server
-  --wait                   Poll the submitted task until it reaches a terminal status
-  --timeout-ms <ms>        How long to wait here, in milliseconds (default: 120000)
-  --json                   Render the attach summary as JSON
-  -h, --help               Show this help
-
-Usage: burin headless attach [OPTIONS] [SERVER_URL]
-
-Arguments:
-  [SERVER_URL]
-          Server base URL, when not supplied by --url or the project marker
-
-Options:
-      --json
-
-
-  -p, --project <PROJECT>
-          Project root (defaults to CWD). Mirrors the TS `--project/-p` global
-
-      --print-json
-          Emit compact single-line JSON instead of pretty-printed JSON
-
-      --wait
-
-
-      --trust-workspace
-          Acknowledge that this non-interactive invocation may execute workspace code and configuration. Default-off; no trust-ledger decision persists
-
-      --url <URL>
-
-
-      --api-key <API_KEY>
-
-
-      --workspace-as-data
-          Read the workspace as data only, for a checkout you do not own. Refuses command, network, desktop-control and edit tools by policy, and loads no configuration from the workspace: no MCP servers, skills, permission policy, provider catalog or endpoints, `.env`, or `harn` binary
-
-      --ignore-workspace-config
-          Load no configuration from the workspace, while a trusted run may still execute its commands: no MCP servers, skills, permission policy, provider catalog or endpoints, `.env`, or `harn` binary come from it. For a checkout you run but do not let steer this process, such as a pull request reviewed while a model key is in the environment
-
-      --session <SESSION>
-
-
-      --task <TASK>
-
-
-      --timeout-ms <TIMEOUT_MS>
-
-
-      --remote
-          Legacy compatibility flag; it does not change attachment behavior
-
-      --include-payload
-          Legacy compatibility flag; it does not change attachment behavior
-
-      --no-include-payload
-          Legacy compatibility flag; it does not change attachment behavior
-
-      --websocket
-          Legacy compatibility flag; it does not change attachment behavior
-
-      --sse
-          Legacy compatibility flag; it does not change attachment behavior
-
-      --streamable-http
-          Legacy compatibility flag; it does not change attachment behavior
-
-      --share <SHARE>
-          Legacy compatibility value; it does not change attachment behavior
-
-      --viewer-role <VIEWER_ROLE>
-          Legacy compatibility value; it does not change attachment behavior
-
-      --requested-role <REQUESTED_ROLE>
-          Legacy compatibility value; it does not change attachment behavior
-
-      --transport <TRANSPORT>
-          Legacy compatibility value; it does not change attachment behavior
-
-  -h, --help
-          Print help (see a summary with '-h')
 ```
 
 ### `agents`
@@ -1587,71 +1481,6 @@ Options:
           Print help (see a summary with '-h')
 ```
 
-### `serve`
-
-```text
-Flags: `--bind <addr>` (default `127.0.0.1:8787`, or `127.0.0.1:8789` for ACP WebSocket), `--api-key <key>` (or `HARN_SERVE_API_KEY`), `--public-url <url>`, `--pipeline <file.harn>` (default `mode/auto.harn`), `--transport <agents-api|acp-websocket>`, `--session-environment <inherited|isolated>` (ACP WebSocket; the environment for clients that choose none, default `inherited`), `--json`, `--dry-run`, `--no-auth`, `--no-web`. A non-loopback `--bind` requires a key and refuses `--no-auth`. Opens a network listener and writes `.burin/local-agent-server.json` (mode 0600) so `burin headless attach` can find it, removing that file on exit. `--dry-run` writes nothing.
-
-Usage: burin headless serve [OPTIONS]
-
-Options:
-      --bind <BIND>
-
-
-  -p, --project <PROJECT>
-          Project root (defaults to CWD). Mirrors the TS `--project/-p` global
-
-      --api-key <API_KEY>
-
-
-      --print-json
-          Emit compact single-line JSON instead of pretty-printed JSON
-
-      --public-url <PUBLIC_URL>
-
-
-      --trust-workspace
-          Acknowledge that this non-interactive invocation may execute workspace code and configuration. Default-off; no trust-ledger decision persists
-
-      --pipeline <PIPELINE>
-
-
-      --workspace-as-data
-          Read the workspace as data only, for a checkout you do not own. Refuses command, network, desktop-control and edit tools by policy, and loads no configuration from the workspace: no MCP servers, skills, permission policy, provider catalog or endpoints, `.env`, or `harn` binary
-
-      --ignore-workspace-config
-          Load no configuration from the workspace, while a trusted run may still execute its commands: no MCP servers, skills, permission policy, provider catalog or endpoints, `.env`, or `harn` binary come from it. For a checkout you run but do not let steer this process, such as a pull request reviewed while a model key is in the environment
-
-      --transport <TRANSPORT>
-          [possible values: agents-api, api, harn-agents-api-sse, acp-websocket, websocket, ws]
-
-      --session-environment <SESSION_ENVIRONMENT>
-          Environment the session's commands see when an ACP client does not choose one, as a standard editor never does. Defaults to `inherited`, the policy Burin's own clients send
-
-          [possible values: inherited, isolated]
-
-      --json
-
-
-      --dry-run
-
-
-      --no-auth
-
-
-      --no-web
-
-
-      --web-bind <WEB_BIND>
-          Accepted for legacy parity; the browser console is not served here
-
-      --web-url <WEB_URL>
-          Accepted for legacy parity; the browser console is not served here
-
-  -h, --help
-          Print help (see a summary with '-h')
-```
-
 ### `session`
 
 ```text
@@ -1712,23 +1541,26 @@ Options:
   -y, --yes
           Confirm a destructive action (`clear`) without a prompt
 
-  -o, --out <OUT>
-          Output bundle path (`export`/`import`)
+      --keep <SESSION_ID>
+          Session to keep however old it is (`sweep` only). Repeat for more
 
       --print-json
           Emit compact single-line JSON instead of pretty-printed JSON
 
-      --mode <MODE>
-          Export mode: sanitized | local | replay-only
+  -o, --out <OUT>
+          Output bundle path (`export`/`import`)
 
       --trust-workspace
           Acknowledge that this non-interactive invocation may execute workspace code and configuration. Default-off; no trust-ledger decision persists
 
-      --events-db <PATH>
-          SQLite event log included in `report`, or in the report reviewed by `review`
+      --mode <MODE>
+          Export mode: sanitized | local | replay-only
 
       --workspace-as-data
           Read the workspace as data only, for a checkout you do not own. Refuses command, network, desktop-control and edit tools by policy, and loads no configuration from the workspace: no MCP servers, skills, permission policy, provider catalog or endpoints, `.env`, or `harn` binary
+
+      --events-db <PATH>
+          SQLite event log included in `report`, or in the report reviewed by `review`
 
       --ignore-workspace-config
           Load no configuration from the workspace, while a trusted run may still execute its commands: no MCP servers, skills, permission policy, provider catalog or endpoints, `.env`, or `harn` binary come from it. For a checkout you run but do not let steer this process, such as a pull request reviewed while a model key is in the environment
@@ -1916,8 +1748,8 @@ Options:
 
 | Code | Meaning |
 | ---: | --- |
-| `0` | The command succeeded; for `agent`, it ended normally and its checks did not refuse the work. Read the JSON `goal_outcome` for whether the goal was met. |
-| `1` | The command failed, or the agent stopped before completing the task. Read the JSON `terminal` record to tell a policy stop from a failure. |
+| `0` | The command succeeded; for `agent`, it ended normally and its checks did not refuse the work. A run that a limit stopped also exits `0` if its checks had already passed. A run that changed no files and only reports a failing check also exits `0`. Exit `0` does not say the goal was met. The JSON `goal_outcome` stays `unknown` unless a run declares requirements, which no Burin mode does. Read `completed`, and the check results in `completion_receipt`. |
+| `1` | The command failed, or the agent stopped before completing the task. A run that changed files exits `1` while a check still fails. Read the JSON `terminal` record to tell a policy stop from a failure. |
 | `2` | The arguments were invalid; nothing ran. |
 | `70` | The agent ran but produced no final response. |
 | `129` | The launching terminal hung up (`SIGHUP`). |

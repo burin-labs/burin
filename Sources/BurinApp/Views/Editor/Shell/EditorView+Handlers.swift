@@ -16,16 +16,13 @@ extension EditorView {
     func handleSelectedFileSelectionChange(from oldPath: String?, to newPath: String?) {
         guard oldPath != newPath else { return }
 
-        if suppressSelectionHistoryTracking {
-            suppressSelectionHistoryTracking = false
-        } else {
-            if navigationHistory.currentLocation?.filePath != newPath {
-                if let oldPath, navigationHistory.currentLocation?.filePath != oldPath {
-                    navigationHistory.push(NavigationLocation(filePath: oldPath, line: caret.line))
-                }
-                if let newPath {
-                    navigationHistory.push(NavigationLocation(filePath: newPath, line: nil))
-                }
+        // A step back or forward is the current location already.
+        if navigationHistory.currentLocation?.filePath != newPath, !services.selection.cameWithItsPane {
+            if let oldPath, navigationHistory.currentLocation?.filePath != oldPath {
+                navigationHistory.push(NavigationLocation(filePath: oldPath, line: caret.line))
+            }
+            if let newPath {
+                navigationHistory.push(NavigationLocation(filePath: newPath, line: nil))
             }
         }
 
@@ -55,12 +52,10 @@ extension EditorView {
         }
         .onReceive(services.selection.outline.scopeChanged) { showCaretScope() }
         .onReceive(NotificationCenter.default.publisher(for: .modelChanged)) { _ in
-            Task { await configureConversation() }
+            configureConversation()
         }
-        .onWindowCommand(.applyCodeCreateNewFile) { notification in
-            guard let code = notification.userInfo?["code"] as? String else { return }
-            let language = notification.userInfo?["language"] as? String ?? ""
-            createNewFileWithContent(code, language: language)
+        .onReceive(services.codeDestination.newFiles) { file in
+            createNewFileWithContent(file.code, language: file.language)
         }
         .onWindowCommand(.restartCurrentLSP, when: selectedFilePath != nil) { _ in
             handleRestartCurrentLSP()
@@ -259,21 +254,17 @@ extension EditorView {
             NotificationCenter.default.post(name: .focusAIChatInput, object: services)
         }
         .onWindowCommand(.sendSelectionToAI, when: selectedFilePath != nil) { _ in
-            NotificationCenter.default.post(name: .getEditorSelection, object: nil)
+            guard let selection = services.codeDestination.selection() else { return }
+            let filePath = selection.filePath ?? ""
+            showLLMPanel = true
+            conversation.sendMessage(
+                aiExplanationMessage(selection: selection.text, filePath: filePath),
+                displayText: "Explain, \(URL(fileURLWithPath: filePath).lastPathComponent)"
+            )
         }
         .onWindowCommand(.runLastBuildCommand, when: fileSystem.rootPath != nil) { _ in
             if fileSystem.rootPath != nil, canLaunchProjectCommand() {
-                conversation.sendMessage("Run the build command for this project and report any errors.")
-            }
-        }
-        .onWindowCommand(.editorSelectionResult) { notification in
-            if let selection = notification.userInfo?["selection"] as? String,
-               let filePath = notification.userInfo?["filePath"] as? String {
-                showLLMPanel = true
-                conversation.sendMessage(
-                    aiExplanationMessage(selection: selection, filePath: filePath),
-                    displayText: "Explain, \(URL(fileURLWithPath: filePath).lastPathComponent)"
-                )
+                conversation.sendMessage(EditorServices.buildRequest)
             }
         }
     }
@@ -345,34 +336,20 @@ extension EditorView {
         .onWindowCommand(.openFileInEditor, perform: handleAgentModeOpenFile)
     }
 
-    private var agentModePresentationContent: some View {
-        agentModeNavigationContent
-        .preferredColorScheme(themeManager.activeScheme.swiftUIColorScheme)
-        .onWindowCommand(.openFolder) { _ in
-            fileSystem.openFolderDialog()
-        }
-        .onWindowCommand(.openRecentProject) { notification in
-            if let path = notification.userInfo?["path"] as? String { fileSystem.openFolder(at: path) }
-        }
-        .onWindowCommand(.newProject) { _ in
-            showNewProjectWizard = true
-        }
-    }
-
     private var agentModeLifecycleContent: some View {
-        agentModePresentationContent
+        agentModeNavigationContent
         .onReceive(fileSystem.$workspace) { workspace in
             observeProjectBinding(workspace)
             submitAutomationPromptOnProjectOpen(workspace)
         }
         .onChange(of: fileSystem.workspace) { oldWorkspace, newWorkspace in
-            Task { await handleWorkspaceChange(from: oldWorkspace, to: newWorkspace) }
+            Task { await handleWorkspaceChanged(oldWorkspace: oldWorkspace, newWorkspace: newWorkspace) }
         }
         .onChange(of: fileSystem.workspaceTrustLevel) { _, _ in
-            Task { await handleWorkspaceChange(from: fileSystem.workspace, to: fileSystem.workspace) }
+            Task { await handleWorkspaceTrustChanged() }
         }
-        .onChange(in: secrets, of: \.anthropicAPIKey) { _ in Task { await configureConversation() } }
-        .onChange(in: modelRegistry, of: \.selectedModelId) { _ in Task { await configureConversation() } }
+        .onChange(in: secrets, of: \.anthropicAPIKey) { _ in configureConversation() }
+        .onChange(in: modelRegistry, of: \.selectedModelId) { _ in configureConversation() }
         .task { await handleAgentModeAppear() }
     }
 
@@ -380,7 +357,7 @@ extension EditorView {
         isAgentMode = SettingsRegistry.bool(for: SettingsRegistry.agentModeEnabled)
     }
 
-    private func disableAgentMode() {
+    func disableAgentMode() {
         UserDefaults.standard.set(false, forKey: SettingsRegistry.agentModeEnabled.key)
         isAgentMode = false
     }
@@ -408,10 +385,7 @@ extension EditorView {
         let root = fileSystem.workspace?.primary.path
         if root != configuredConversationRoot {
             configuredConversationRoot = root
-            await configureConversation()
-        }
-        if let path = initialProjectPath, fileSystem.rootPath == nil {
-            fileSystem.openFolder(at: path)
+            configureConversation()
         }
         registerSystemIntegrationHandler()
     }

@@ -19,44 +19,29 @@ struct BurinCodeApp: App {
     private let launchOptions = FirstRunLaunchOptions.current
 
     var body: some Scene {
-        // `String?.self` (vs `String.self`) makes the binding optional, which
-        // lets SwiftUI auto-open a default window at launch without needing
-        // an explicit openWindow(value:) call. Non-optional value-typed
-        // WindowGroups don't materialize a window on cold-start since
-        // macOS 14 — they wait for state restoration or an explicit open.
-        // After `pkill -KILL` (no graceful save), restoration silently no-ops
-        // and the app sits in its run loop with no window or Dock icon.
-        WindowGroup(for: String?.self) { $projectPath in
-            EditorView(initialProjectPath: projectPath ?? nil, launchOptions: launchOptions)
-                // (`projectPath ?? nil` is intentional — the binding is
-                // `String??`, the outer optional comes from the binding
-                // itself, the inner from the value type. Coalesce flattens.)
+        WindowGroup(id: ProjectWindows.sceneID) {
+            EditorView(launchOptions: launchOptions)
                 .frame(
                     minWidth: MainWindowFramePolicy.minimumContentSize.width,
                     minHeight: MainWindowFramePolicy.minimumContentSize.height
                 )
                 .toggleStyle(.burinCheckbox)
-                .background(LocalAgentAttachWindowBootstrap())
-                .background(HandoffWindowBootstrap())
-                .onOpenURL { url in
-                    handleIncomingURL(url)
-                }
+                .background(WindowOpener())
+                .onOpenURL { Self.open($0) }
+                // Without this, macOS makes a window of its own for each link and folder.
+                .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
         }
         .defaultSize(width: 1280, height: 800)
-
-        Window(L10n.LocalAgentAttach.windowTitle, id: LocalAgentAttachWindow.id) {
-            LocalAgentAttachView()
-                .toggleStyle(.burinCheckbox)
-                .onOpenURL { url in
-                    handleIncomingURL(url)
-                }
-        }
-        .defaultSize(width: 920, height: 620)
-
         .commands {
             // File menu
-            CommandGroup(after: .newItem) {
+            CommandGroup(replacing: .newItem) {
                 FileMenuItems()
+            }
+
+            CommandGroup(replacing: .saveItem) {
+                Button(L10n.Common.close) { NSApp.keyWindow?.performClose(nil) }
+                Button(L10n.TabBarExt.closeAll) { ProjectWindows.shared.closeAll() }
+                    .keyboardShortcut("w", modifiers: [.command, .option])
             }
 
             // Edit menu additions
@@ -111,67 +96,50 @@ struct BurinCodeApp: App {
         }
     }
 
-    /// Dispatches `burin://` URLs to the right surface. Known
-    /// shapes today: open project (`burin://open?path=...`),
-    /// workspace handoff (`burin://handoff/?envelope=...`), MCP OAuth
-    /// callback (`burin://mcp/oauth?...`), and local agent session
-    /// locator (`burin://session/<id>?...` or `burin://attach/...`),
-    /// plus assistive commands (`burin://assistive/...`).
-    private func handleIncomingURL(_ url: URL) {
-        // SwiftUI delivers a document opened through LaunchServices (Finder,
-        // the Dock, `open -a`) to `onOpenURL`, so the app delegate's
-        // `application(_:openFiles:)` never sees it (bc#9439).
-        if url.isFileURL {
-            if let action = BurinFileOpenResolver.action(for: url) {
+    /// Of several files or folders from Finder, the Dock or `open -a`, SwiftUI
+    /// gives `onOpenURL` the first and the app delegate the rest. Afterwards it
+    /// brings a window of its choice forward, so this waits for that.
+    static func open(_ url: URL) {
+        DispatchQueue.main.async { handleIncomingURL(url) }
+    }
+
+    static func handleIncomingURL(_ url: URL) {
+        if url.isFileURL, let action = BurinFileOpenResolver.action(for: url) {
+            return SystemIntegrationActionDispatcher.dispatch(action)
+        }
+        guard url.scheme == "burin", let link = BurinLink(rawValue: url.host ?? "") else { return }
+        switch link {
+        case .assistive, .accessibility, .command:
+            AssistiveCommandRouter.route(url)
+        case .handoff:
+            do {
+                if let envelope = try HandoffEnvelope.decode(fromDeepLink: url) {
+                    HandoffLaunchStore.shared.launch(envelope)
+                }
+            } catch {
+                NotificationManager.shared.addNotification(
+                    .error("Could not open handoff link", detail: error.localizedDescription)
+                )
+            }
+        case .file, .openFile:
+            FileLink.open(url)
+        case .open, .task, .run, .agent, .conversation:
+            if let action = SystemIntegrationURLRouter.action(for: url) {
                 SystemIntegrationActionDispatcher.dispatch(action)
             }
-            return
-        }
-        guard url.scheme == "burin" else { return }
-        if AssistiveCommandRouter.route(url) {
-            return
-        }
-        do {
-            if let envelope = try HandoffEnvelope.decode(fromDeepLink: url) {
-                HandoffLaunchStore.shared.launch(envelope)
-                return
-            }
-        } catch {
-            NotificationManager.shared.addNotification(
-                .error("Could not open handoff link", detail: error.localizedDescription)
-            )
-            return
-        }
-        if let action = SystemIntegrationURLRouter.action(for: url) {
-            SystemIntegrationActionDispatcher.dispatch(action)
-            return
-        }
-        if let locator = LocalAgentSessionLocator(url: url) {
-            // F4 security guard: a burin:// session locator can carry a
-            // remote `server=` and/or an attacker-supplied `token=`. Silent
-            // adoption would let any browser link aim the attach window at
-            // an attacker-controlled host and steal subsequent prompts/code.
-            // Require explicit user confirmation when the URL points off
-            // loopback OR carries a token at all.
-            if LocalAgentSessionLocatorTrustGate.requiresConfirmation(locator) {
-                LocalAgentSessionLocatorTrustGate.confirm(locator: locator) { approved in
-                    if approved {
-                        LocalAgentAttachWindow.open(with: locator)
-                    }
+        case .session, .attach:
+            // Nothing of the link is shown.
+            NotificationManager.shared.addNotification(.error(String(localized: "This link is for the local agent server, which Burin no longer has.")))
+        case .mcp:
+            Task {
+                switch await HarnMCPOAuthCallbackRegistry.shared.complete(redirectURL: url) {
+                case .completed:
+                    break
+                case .failed(_, let message):
+                    NotificationManager.shared.addNotification(.error("MCP authorization failed", detail: message))
+                case .notHandled:
+                    _ = await MCPConnectionService.shared.handleOAuthCallback(url: url)
                 }
-            } else {
-                LocalAgentAttachWindow.open(with: locator)
-            }
-            return
-        }
-        Task {
-            switch await HarnMCPOAuthCallbackRegistry.shared.complete(redirectURL: url) {
-            case .completed:
-                break
-            case .failed(_, let message):
-                NotificationManager.shared.addNotification(.error("MCP authorization failed", detail: message))
-            case .notHandled:
-                _ = await MCPConnectionService.shared.handleOAuthCallback(url: url)
             }
         }
     }
@@ -198,12 +166,14 @@ func commandItem(_ title: String, notification name: Notification.Name) -> Comma
     CommandMenuItem(title: title, name: name, defaultKey: nil)
 }
 
-/// Burin's part of the File menu, below New Window.
+/// The File menu down to Import. The system's New Window would take Command-N.
 struct FileMenuItems: View {
     @ObservedObject private var recentProjects = RecentProjectsManager.shared
     @ObservedObject private var windows = ProjectWindows.shared
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
+        Button(L10n.Menu.newWindow) { openWindow(id: ProjectWindows.sceneID) }
         menuItem(notification: .openFolder, shortcut: "o")
         commandItem(L10n.Worktrees.addWorkspaceRoot, notification: .addRootToWorkspace)
         commandItem(L10n.Worktrees.reanchorWorkspace, notification: .reanchorWorkspace)
@@ -266,7 +236,7 @@ struct ViewMenuItems: View {
 
     var body: some View {
         menuItem(notification: .toggleFileSidebar, shortcut: "s", modifiers: [.command, .control])
-        menuItem(notification: .toggleTerminal, shortcut: "`")
+        menuItem(notification: .toggleTerminal, shortcut: "`", modifiers: .control)
         menuItem(notification: .newTerminalTab, shortcut: "t", modifiers: [.command, .shift])
         menuItem(notification: .toggleSidebar, shortcut: "b")
         menuItem(notification: .toggleBlame, shortcut: "b", modifiers: [.command, .option])
@@ -278,8 +248,9 @@ struct ViewMenuItems: View {
 
         Divider()
 
-        menuItem(notification: .toggleDebugBar, shortcut: "d", modifiers: [.command, .option])
+        commandItem(L10n.Menu.showDebugBar, notification: .toggleDebugBar)
         menuItem(notification: .toggleSessionPane, shortcut: "s", modifiers: [.command, .option])
+        menuItem(notification: .toggleDebugSidebar, shortcut: "r", modifiers: [.command, .option])
         menuItem(notification: .showHarnLogs, shortcut: "l", modifiers: [.command, .option])
         menuItem(notification: .togglePerformanceOverlay, shortcut: "p", modifiers: [.command, .option])
 
@@ -356,7 +327,6 @@ struct AIMenuItems: View {
 
         Divider()
 
-        LocalAgentAttachMenuButton()
         if FeatureFlags.shared.isVisible(.ipadCompanion) {
             CompanionMenuButton()
         }
@@ -473,59 +443,14 @@ struct DebugMenuItems: View {
     }
 }
 
-/// Bridge for opening the singleton native attach window. Holds the
-/// SwiftUI `OpenWindowAction` registered by `LocalAgentAttachWindowBootstrap`
-/// so non-View call sites (the burin:// URL handler, AppDelegate hooks)
-/// can trigger the window without an Environment binding. Pending
-/// session locators are queued on `pendingLocator`; the attach view's
-/// `onAppear`/`onChange` drains them, so we don't have to race the
-/// post against window presentation.
-@MainActor
-final class LocalAgentAttachWindow: ObservableObject {
-    static let id = "burin.localAgentAttach"
-    static let shared = LocalAgentAttachWindow()
-
-    var openAction: OpenWindowAction?
-    @Published var pendingLocator: LocalAgentSessionLocator?
-
-    /// Opens the attach window. If a locator is supplied, the view
-    /// adopts it (base URL, token, focused session) on its next appear.
-    static func open(with locator: LocalAgentSessionLocator? = nil) {
-        Task { @MainActor in
-            if let locator {
-                shared.pendingLocator = locator
-            }
-            shared.openAction?(id: LocalAgentAttachWindow.id)
-        }
-    }
-}
-
-/// Captures the `OpenWindowAction` Environment value so off-View call
-/// sites can trigger the singleton attach window. Sits in the main
-/// WindowGroup's view tree as a zero-size invisible view.
-struct LocalAgentAttachWindowBootstrap: View {
+/// Gives code outside a view SwiftUI's way to open a window.
+struct WindowOpener: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         Color.clear
             .frame(width: 0, height: 0)
-            .onAppear {
-                LocalAgentAttachWindow.shared.openAction = openWindow
-            }
-    }
-}
-
-/// SwiftUI menu button that opens the attach window via the
-/// environment-injected `OpenWindowAction`. Keeps the App body free of
-/// the bridge singleton lookup.
-struct LocalAgentAttachMenuButton: View {
-    @Environment(\.openWindow) private var openWindow
-
-    var body: some View {
-        Button(L10n.LocalAgentAttach.menuLabel) {
-            openWindow(id: LocalAgentAttachWindow.id)
-        }
-        .keyboardShortcut("a", modifiers: [.command, .option])
+            .onAppear { ProjectWindows.shared.openNew = { openWindow(id: ProjectWindows.sceneID) } }
     }
 }
 
@@ -645,11 +570,6 @@ extension Notification.Name {
     static let addRootToWorkspace = Notification.Name("burin.addRootToWorkspace")
     static let reanchorWorkspace = Notification.Name("burin.reanchorWorkspace")
     static let openRepoWithHandoff = Notification.Name("burin.openRepoWithHandoff")
-    static let getEditorSelection = Notification.Name("burin.getEditorSelection")
-    static let editorSelectionResult = Notification.Name("burin.editorSelectionResult")
-    static let getEditorSelectionForInlineEdit = Notification.Name("burin.getEditorSelectionForInlineEdit")
-    static let editorSelectionForInlineEdit = Notification.Name("burin.editorSelectionForInlineEdit")
-    static let applyInlineEdit = Notification.Name("burin.applyInlineEdit")
 
     // MARK: - Menu names for editor and debugger commands
     // `MenuCommand` sends these to the focused editor or the debugger. Nothing
@@ -668,11 +588,6 @@ extension Notification.Name {
     static let debugStepIn = Notification.Name("burin.debugStepIn")
     static let debugStepOut = Notification.Name("burin.debugStepOut")
     static let debugStop = Notification.Name("burin.debugStop")
-
-    // MARK: - Code Application
-    static let applyCodeReplaceSelection = Notification.Name("burin.applyCodeReplaceSelection")
-    static let applyCodeInsertAtCursor = Notification.Name("burin.applyCodeInsertAtCursor")
-    static let applyCodeCreateNewFile = Notification.Name("burin.applyCodeCreateNewFile")
 
     // MARK: - Git & Version Control
     static let gitCommit = Notification.Name("burin.gitCommit")
@@ -734,6 +649,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
     func applicationWillFinishLaunching(_ notification: Notification) {
         ProcessSignalSupport.ignoreSIGPIPE()
 
+        // Every program the app starts inherits this: chats, language servers,
+        // debuggers and git.
+        setenv("PATH", ExecutableResolver.completedPath(), 1)
+
         // Apply the persisted conversation-language preference before
         // SwiftUI initializes any view — Foundation reads AppleLanguages
         // exactly once when bundles resolve their first localized string,
@@ -780,6 +699,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
             }
         }
 
+        NotificationManager.shared.reportLinkedFolders()
+
         // Register bundled fonts (e.g. JetBrains Mono Nerd Font)
         FontManager.shared.registerBundledFonts()
         let canUseNotifications = !EditorAutomationSettings.isEnabled && SystemNotificationSupport.canUseUserNotifications()
@@ -789,7 +710,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
             logger.info("Skipping UserNotifications setup because Burin is not running from an app bundle")
         }
 
-        // Start periodic auto-save
         AutoSaveService.shared.start()
 
         NSApplication.shared.servicesProvider = servicesProvider
@@ -809,11 +729,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
             }
         }
 
-        // Wire the on-disk session registry cache before rehydrating, so
-        // any subsequent writes are persisted. Then rehydrate the in-memory
-        // registry from the cache so the menu-bar live count reflects
-        // sessions that were already running when the IDE was last quit —
-        // before the live `harn serve api` re-attach completes.
+        // Connect the saved list first, so later changes are kept too.
         let persistentRegistry = PersistentSessionRegistry()
         let cachedSnapshot = persistentRegistry.load()
         HarnSessionRegistry.shared.persistentCache = persistentRegistry
@@ -846,13 +762,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         return true
     }
 
-    func application(_ sender: NSApplication, openFile filename: String) -> Bool {
-        dispatchFileOpenURLs([URL(fileURLWithPath: filename)])
-    }
-
-    func application(_ sender: NSApplication, openFiles filenames: [String]) {
-        let handled = dispatchFileOpenURLs(filenames.map { URL(fileURLWithPath: $0) })
-        sender.reply(toOpenOrPrint: handled ? .success : .failure)
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls { BurinCodeApp.open(url) }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -885,48 +796,18 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
 
         LiveSessionStatusItem.shared.teardown()
 
-        // In external_serve mode the supervised `harn serve api` is its
-        // own process group and stays running across IDE quits, so an
-        // active 20+ minute agent loop keeps making progress. We only
-        // detach the in-IDE view of those sessions — the external server's
-        // `/v1/sessions` listing remains the source of truth and the next
-        // IDE launch re-attaches via `ExternalHarnRuntime.attachIfHealthy`.
-        //
-        // In in_process mode there is no external runtime to inherit the
-        // work, so the legacy `terminateAll()` semantics apply.
-        //
-        // Called synchronously: the registry is `@MainActor` and we're
-        // already on the main thread inside `applicationWillTerminate`,
-        // so dispatching to a Task here would race the actual process
-        // exit and the disk flush in `PersistentSessionRegistry` might
-        // never complete. The shared cache uses `saveSync` underneath via
-        // a serial queue, but the queue submission itself must happen
-        // before we return from this delegate method.
-        switch LocalAgentServerSettings.runtimeMode {
-        case .externalServe:
-            HarnSessionRegistry.shared.detachAllExternal()
-        case .inProcess:
-            HarnSessionRegistry.shared.terminateAll()
-        }
+        // Every chat in the list runs in this app and ends with it. Called here
+        // and now, so the last save below still holds it.
+        HarnSessionRegistry.shared.terminateAll()
         // Block briefly to make sure the background queue used by
         // PersistentSessionRegistry has fsync'd the final snapshot before
         // we return from this delegate method and the process exits.
         HarnSessionRegistry.shared.persistentCache?.flush()
+        // What was learned about a project may still be on its way to disk.
+        MetadataStorage.shared.waitForOpenSaves(upTo: 1)
         // A Harn child keeps running a busy turn after its stdin closes, so
         // stop every child this IDE launched instead of orphaning it.
         ChildProcessLaunch.terminateLiveChildren()
-    }
-
-    @discardableResult
-    private func dispatchFileOpenURLs(_ urls: [URL]) -> Bool {
-        let actions = urls.compactMap { BurinFileOpenResolver.action(for: $0) }
-        guard !actions.isEmpty else { return false }
-        Task { @MainActor in
-            for action in actions {
-                SystemIntegrationActionDispatcher.dispatch(action)
-            }
-        }
-        return true
     }
 
     /// macOS asks this only for notifications arriving while Burin is the

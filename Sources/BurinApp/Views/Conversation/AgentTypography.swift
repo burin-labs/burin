@@ -8,22 +8,20 @@
 
 import SwiftUI
 
+/// The chat's text, which can be zoomed apart from the rest of the interface.
 enum AgentTypography {
-    private static var zoomDelta: CGFloat {
-        BurinUIFontScale.adjustment(for: .agentTranscript)
-    }
-
-    static func size(_ base: CGFloat, minimum: CGFloat? = nil) -> CGFloat {
-        max(minimum ?? max(9, base - 1), base + zoomDelta)
+    /// `minimum` has no effect: the zoom has one smallest step for all text.
+    static func size(_ base: CGFloat, minimum _: CGFloat? = nil) -> CGFloat {
+        BurinZoom.shared.size(base, .agentTranscript)
     }
 
     static func font(
         _ base: CGFloat,
         weight: Font.Weight = .regular,
         design: Font.Design = .default,
-        minimum: CGFloat? = nil
+        minimum _: CGFloat? = nil
     ) -> Font {
-        .system(size: size(base, minimum: minimum), weight: weight, design: design)
+        .system(size: size(base), weight: weight, design: design)
     }
 }
 

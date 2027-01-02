@@ -426,19 +426,31 @@ pub(super) fn draw_pending_steering(
     }
     let mut lines = Vec::new();
     let hidden = model.pending_steering.len().saturating_sub(2);
+    let (tag, scope) = if model
+        .pending_steering
+        .iter()
+        .all(crate::core::PendingSteeringMessage::waits_for_next_turn)
+    {
+        (
+            burin_tui_util::localization::translate(" queued "),
+            burin_tui_util::localization::translate("for the next turn"),
+        )
+    } else {
+        (
+            burin_tui_util::localization::translate(" steering "),
+            burin_tui_util::localization::translate("for the active turn"),
+        )
+    };
     let mut header = vec![
         Span::styled(
-            burin_tui_util::localization::translate(" steering "),
+            tag,
             Style::default()
                 .fg(config.palette.on_emphasis)
                 .bg(config.palette.info)
                 .add_modifier(Modifier::BOLD),
         ),
         Span::raw(" "),
-        Span::styled(
-            burin_tui_util::localization::translate("for the active turn"),
-            dim_style_with(config.palette.subtle),
-        ),
+        Span::styled(scope, dim_style_with(config.palette.subtle)),
     ];
     if hidden > 0 {
         header.push(Span::styled(
@@ -454,6 +466,10 @@ pub(super) fn draw_pending_steering(
     // made a single steer look like two (dogfood finding 9).
     for message in model.pending_steering.iter().rev().take(2).rev() {
         let (status_style, detail) = match &message.status {
+            PendingSteeringStatus::Queued if message.waits_for_next_turn() => (
+                Style::default().fg(config.palette.warning),
+                burin_tui_util::localization::translate("waiting for the next turn").to_string(),
+            ),
             PendingSteeringStatus::Queued => (
                 Style::default().fg(config.palette.warning),
                 "waiting to reach the running turn".to_string(),

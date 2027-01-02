@@ -38,6 +38,32 @@ final class PreviewTabTests: XCTestCase {
         XCTAssertEqual(document.content, "edited")
     }
 
+    func testAPreviewInTheOtherHalfStays() throws {
+        try openWindow()
+        try click("b.txt")
+        NotificationCenter.default.post(name: .splitEditorRight, object: nil)
+        window.wait { window.textViews.count == 2 }
+        try click("c.txt")
+        XCTAssertEqual(tabs(), ["a.txt", "b.txt", "c.txt"])
+        XCTAssertEqual(window.textViews.map(\.string), ["b", "c"])
+        // The new one is the preview now. A click for the left half leaves it alone too.
+        let left = try XCTUnwrap(window.textViews.first)
+        XCTAssertEqual(left.window?.makeFirstResponder(left), true)
+        window.settle(0.3)
+        try click("d.txt")
+        XCTAssertEqual(window.textViews.map(\.string), ["d", "c"])
+        XCTAssertEqual(tabs(), ["a.txt", "b.txt", "c.txt", "d.txt"])
+
+        // A half that is closed keeps no preview open.
+        let close = AccessibilityProbe.elements(L10n.SplitEditor.closePane, in: window.hosting)
+            .min { $0.accessibilityFrame().minX < $1.accessibilityFrame().minX }
+        XCTAssertEqual(close?.accessibilityPerformPress(), true)
+        XCTAssertTrue(window.wait { window.textViews.map(\.string) == ["c"] }, "\(window.textViews.map(\.string))")
+        try click("e.txt")
+        try click("f.txt")
+        XCTAssertEqual(tabs(), ["a.txt", "b.txt", "c.txt", "f.txt"])
+    }
+
     func testADraggedPreviewStays() throws {
         try openWindow()
         try click("b.txt")
@@ -59,8 +85,9 @@ final class PreviewTabTests: XCTestCase {
     }
 
     private func openWindow(saved: [String] = ["a.txt"], preview: String? = nil) throws {
-        AccessibilityProbe.enable()
-        window = try MountedEditorWindow(files: ["a.txt": "a", "b.txt": "b", "c.txt": "c"]) { directory in
+        AccessibilityProbe.enable(for: self)
+        let files = Dictionary(uniqueKeysWithValues: "abcdef".map { ("\($0).txt", "\($0)") })
+        window = try MountedEditorWindow(files: files) { directory in
             var state = WorkspaceState.empty
             state.openTabPaths = saved.map { directory.appendingPathComponent($0).path }
             state.selectedFilePath = state.openTabPaths.first

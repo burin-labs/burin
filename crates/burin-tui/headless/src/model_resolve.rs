@@ -68,19 +68,3 @@ pub fn preflight_provider_key(project_root: &str, provider: &str) -> Result<(), 
         burin_tui_util::model_catalog::preflight_provider_key(project_root, provider, durable)
     })
 }
-
-/// Pre-flight against a catalog the caller already loaded.
-pub fn preflight_provider_key_with_catalog(
-    project_root: &str,
-    catalog: &burin_tui_util::model_catalog::ProviderCatalog,
-    provider: &str,
-) -> Result<(), ResolveError> {
-    with_durable_source(|durable| {
-        burin_tui_util::model_catalog::preflight_provider_key_with_catalog(
-            project_root,
-            catalog,
-            provider,
-            durable,
-        )
-    })
-}

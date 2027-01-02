@@ -84,6 +84,7 @@ indirect enum SplitNode: Identifiable {
 }
 
 /// Manages the overall split editor state
+@MainActor
 class EditorSplitState: ObservableObject {
     /// The root of the split tree
     @Published var root: SplitNode
@@ -92,7 +93,15 @@ class EditorSplitState: ObservableObject {
     @Published var paneFiles: [PaneID: String] = [:]
 
     /// The currently focused pane
-    @Published var focusedPane: PaneID
+    @Published var focusedPane: PaneID {
+        didSet { if focusedPane != oldValue { didFocus?() } }
+    }
+    var didFocus: (() -> Void)?
+    /// After a pane was added or closed. The others' editors may be made anew.
+    var didRearrange: (() -> Void)?
+
+    /// Which pane each new one was split from
+    private var origins: [PaneID: PaneID] = [:]
 
     init() {
         let initial = PaneID()
@@ -111,6 +120,7 @@ class EditorSplitState: ObservableObject {
         let newPane = PaneID()
         // Copy the current file to the new pane
         paneFiles[newPane] = paneFiles[focusedPane]
+        origins[newPane] = focusedPane
 
         let newNode = SplitNode.split(
             id: UUID(),
@@ -120,6 +130,13 @@ class EditorSplitState: ObservableObject {
         )
         root = root.replacing(pane: focusedPane, with: newNode)
         focusedPane = newPane
+        didRearrange?()
+    }
+
+    /// Ignores a pane that is in use already or was closed meanwhile.
+    func focus(_ pane: PaneID) {
+        guard focusedPane != pane, root.allPanes.contains(pane) else { return }
+        focusedPane = pane
     }
 
     /// Close a pane. If it's the last pane, does nothing.
@@ -129,17 +146,30 @@ class EditorSplitState: ObservableObject {
         if let newRoot = root.removing(pane: pane) {
             root = newRoot
             paneFiles.removeValue(forKey: pane)
+            origins[pane] = nil
 
             // If the focused pane was closed, focus the first remaining pane
             if focusedPane == pane {
                 focusedPane = root.allPanes.first ?? focusedPane
             }
+            didRearrange?()
         }
     }
 
     /// Select a file in the focused pane
     func selectFile(_ path: String) {
         paneFiles[focusedPane] = path
+    }
+
+    var fileInFocusedPane: String? { file(for: focusedPane) }
+
+    /// In every pane that shows it. Nil empties them.
+    func replace(_ path: String, with newPath: String?) {
+        for (pane, file) in paneFiles where file == path { paneFiles[pane] = newPath }
+    }
+
+    func editorPane(_ pane: PaneID) -> EditorPane {
+        EditorPane(id: pane, splitFrom: origins[pane])
     }
 
     /// Get the file for a specific pane

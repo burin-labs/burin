@@ -1,5 +1,6 @@
 import XCTest
 import SwiftUI
+import AcceptanceSupport
 import BurinCore
 @testable import BurinApp
 
@@ -170,7 +171,7 @@ final class PlanModeTests: XCTestCase {
         let manager = ConversationManager()
 
         let pendingAnswer = Task { @MainActor in
-            await manager.requestPlannerQuestion("Which store should enforce the limit?", type: "planner:abc")
+            await manager.requestPlannerQuestion(AgentQuestionRequest(question: "Which store should enforce the limit?", type: "planner:abc"))
         }
         await Task.yield()
 
@@ -187,12 +188,111 @@ final class PlanModeTests: XCTestCase {
         XCTAssertEqual(manager.entries.last?.toolResult, "Redis")
     }
 
+    func testASkippedOrStoppedQuestionHasNoAnswer() async throws {
+        for stop in [false, true] {
+            let manager = ConversationManager()
+            let pendingAnswer = Task { @MainActor in
+                await manager.requestPlannerQuestion(AgentQuestionRequest(question: "Delete the folder?", type: "approval"))
+            }
+            await Task.yield()
+            let question = try XCTUnwrap(manager.pendingPlannerQuestion)
+
+            if stop {
+                manager.cancelCurrentOperation()
+            } else {
+                manager.submitPlannerAnswer(entryID: question.id, answer: nil)
+                XCTAssertEqual(manager.entries.last?.toolResult, "Skipped")
+            }
+
+            let answer = await pendingAnswer.value
+            XCTAssertNil(answer, "stop: \(stop)")
+            XCTAssertNil(manager.pendingPlannerQuestion)
+        }
+    }
+
+    /// An open question is the person's turn: nothing counts or says that Burin
+    /// thinks. After Stop the card says so and can no longer be answered.
+    func testAnOpenQuestionShowsNoProgressAndAStoppedOneSaysNoAnswer() async throws {
+        AccessibilityProbe.enable(for: self)
+        let pane = try MountedAssistantPane(messageCount: 2)
+        defer { pane.close() }
+        let manager = pane.manager
+        func ask() -> Task<String?, Never> {
+            Task { @MainActor in
+                await manager.requestPlannerQuestion(AgentQuestionRequest(question: "Use it?", options: ["Allow", "Not now"]))
+            }
+        }
+        func words() -> String {
+            pane.settle()
+            return AccessibilityProbe.texts(in: pane.host, inside: pane.window.frame).joined(separator: "\n")
+        }
+        manager.isProcessing = true
+        await TestWait.until("the progress row", limit: 10, lastSeen: words()) { words().contains("Thinking…") }
+
+        let answered = ask()
+        await TestWait.until("the question without progress", limit: 10, lastSeen: words()) {
+            let words = words()
+            return words.contains("Not now") && !words.contains("Thinking…")
+        }
+        XCTAssertFalse(words().contains(L10n.Chat.noAnswer))
+
+        let question = try XCTUnwrap(manager.pendingPlannerQuestion)
+        manager.submitPlannerAnswer(entryID: question.id, answer: "Allow")
+        _ = await answered.value
+        await TestWait.until("the progress row again", limit: 10, lastSeen: words()) { words().contains("Thinking…") }
+
+        let stopped = ask()
+        await TestWait.until("the second question", limit: 10, lastSeen: words()) { words().contains("Not now") }
+        manager.cancelCurrentOperation()
+        _ = await stopped.value
+        await TestWait.until("no answer and no buttons", limit: 10, lastSeen: words()) {
+            let words = words()
+            return words.contains(L10n.Chat.noAnswer) && !words.contains("Not now")
+        }
+    }
+
+    /// A question that says which options mean yes takes those options only:
+    /// its card offers no other way to answer, and other text does not count.
+    func testAQuestionThatNamesItsYesTakesOnlyItsOptions() async throws {
+        let manager = ConversationManager()
+        for yes in [["Allow"], []] {
+            let reply = Task { @MainActor in
+                await manager.requestPlannerQuestion(AgentQuestionRequest(
+                    question: "Use it?", options: ["Allow", "Not now"], yesOptions: yes
+                ))
+            }
+            await TestWait.until("the question") { manager.pendingPlannerQuestion != nil }
+            let entry = try XCTUnwrap(manager.entries.last)
+            let card = NSHostingView(rootView: PlannerQuestionBubbleView(entry: entry, isPending: true, onSubmit: { _ in }, onSkip: {}))
+            card.frame = CGRect(x: 0, y: 0, width: 360, height: 260)
+            let window = NSWindow(contentRect: card.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = card
+            defer { window.close() }
+            AccessibilityProbe.enable()
+            card.layoutSubtreeIfNeeded()
+            XCTAssertFalse(AccessibilityProbe.elements("Not now", in: card).isEmpty)
+            XCTAssertEqual(AccessibilityProbe.elements("Skip", in: card).isEmpty, !yes.isEmpty)
+
+            if !yes.isEmpty {
+                manager.submitPlannerAnswer(entryID: entry.id, answer: nil)
+                XCTAssertNotNil(manager.pendingPlannerQuestion)
+            }
+
+            manager.submitPlannerAnswer(entryID: entry.id, answer: "yes please")
+            XCTAssertEqual(manager.pendingPlannerQuestion == nil, yes.isEmpty)
+            manager.submitPlannerAnswer(entryID: entry.id, answer: "Not now")
+            let answer = await reply.value
+            XCTAssertEqual(answer, yes.isEmpty ? "yes please" : "Not now")
+        }
+    }
+
     func testPlannerQuestionAnswerPlanApproveFlow() async throws {
         let manager = ConversationManager()
         manager.chatMode = .plan
 
         let pendingAnswer = Task { @MainActor in
-            await manager.requestPlannerQuestion("Which backing store?", type: "planner:rate-limit")
+            await manager.requestPlannerQuestion(AgentQuestionRequest(question: "Which backing store?", type: "planner:rate-limit"))
         }
         await Task.yield()
         let questionID = try XCTUnwrap(manager.pendingPlannerQuestion?.id)

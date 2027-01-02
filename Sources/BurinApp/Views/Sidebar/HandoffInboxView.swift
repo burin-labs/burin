@@ -37,7 +37,7 @@ struct HandoffInboxView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(BurinSpacing.lg)
             } else {
-                LazyVStack(spacing: BurinSpacing.md) {
+                VStack(spacing: BurinSpacing.md) {
                     ForEach(requests) { request in
                         HandoffRequestRowView(request: request, onAction: onAction)
                     }
@@ -369,6 +369,7 @@ private struct HandoffDetailView: View {
 /// /Applications, anywhere in the user's home that isn't that state dir, ...)
 /// is refused to prevent agent-generated receipts from launching
 /// arbitrary apps or files.
+@MainActor
 enum HandoffInboxFileScope {
     static func isAllowed(path: String) -> Bool {
         let normalized = (path as NSString).standardizingPath
@@ -386,7 +387,7 @@ enum HandoffInboxFileScope {
         var roots: [String] = []
         // Project workspace scope — same source the F5 assistive router
         // uses, so the two paths stay in sync.
-        if let project = AssistiveCommandRouterProjectRoot.shared.path, !project.isEmpty {
+        if let project = AssistiveCommandRouter.projectRootProvider(), !project.isEmpty {
             roots.append((project as NSString).standardizingPath)
         }
         // User-scope state dir.

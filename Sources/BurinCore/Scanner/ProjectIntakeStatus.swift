@@ -22,13 +22,14 @@ public struct ContextDigestInventory: Codable, Equatable, Sendable {
         projectRoot: String,
         metadataStore: DirectoryMetadataStore?
     ) -> ContextDigestInventory {
-        let digestsDir = (projectRoot as NSString).appendingPathComponent(".burin/context-digests")
-        let names = ((try? FileManager.default.contentsOfDirectory(atPath: digestsDir)) ?? [])
-            .filter { $0.hasSuffix(".md") }
-            .sorted()
         guard let manifest = ContextDigestManifest.load(projectRoot: projectRoot) else {
-            return ContextDigestInventory(names: names, freshNames: [], staleNames: names)
+            return ContextDigestInventory(names: [], freshNames: [], staleNames: [])
         }
+        // A note of the person's own in that folder is not a digest.
+        let digestsDir = (projectRoot as NSString).appendingPathComponent(ContextDigestManifest.folder)
+        let names = ((try? FileManager.default.contentsOfDirectory(atPath: digestsDir)) ?? [])
+            .filter(Set(manifest.ownFiles).contains)
+            .sorted()
 
         guard let metadataStore, !metadataStore.entries.isEmpty else {
             let artifactFiles = manifest.artifacts.map(\.file)

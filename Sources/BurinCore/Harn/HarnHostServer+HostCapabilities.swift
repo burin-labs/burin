@@ -189,16 +189,6 @@ extension HarnHostServer {
         if let executorProvider = config.executorProvider, !executorProvider.isEmpty {
             payload["executor_provider"] = .string(executorProvider)
         }
-        if let smartModelId = config.smartModelId, !smartModelId.isEmpty {
-            payload["smart_model"] = .string(smartModelId)
-            payload["smart_reasoning_policy"] = .string("auto")
-            if let smartToolFormat = ProviderRegistry.shared.resolve(modelID: smartModelId)?.toolFormat {
-                payload["smart_tool_format"] = .string(smartToolFormat)
-            }
-        }
-        if let smartProvider = config.smartProvider, !smartProvider.isEmpty {
-            payload["smart_provider"] = .string(smartProvider)
-        }
         if let verifyCommand = config.verifyCommand, !verifyCommand.isEmpty {
             payload["verify_command"] = .string(verifyCommand)
         }
@@ -650,7 +640,7 @@ extension HarnHostServer {
             "metadata_get": { params in self.handleProjectMetadataGet(params: params) },
             "metadata_inspect": { params in self.handleProjectMetadataInspect(params: params) },
             "metadata_set": { params in self.handleProjectMetadataSet(params: params) },
-            "metadata_save": { _ in self.handleProjectMetadataSave() },
+            "metadata_save": { _ in try self.handleProjectMetadataSave() },
             "metadata_stale": { _ in self.handleProjectMetadataStale() },
             "metadata_refresh_hashes": { _ in self.handleProjectMetadataRefreshHashes() },
             "compute_content_hash": { params in
@@ -660,9 +650,7 @@ extension HarnHostServer {
             },
             "generate_skills": { _ in await self.handleGenerateSkills() },
             "generate_templates": { _ in await self.handleGenerateTemplates() },
-            "file_index": { _ in self.handleProjectFileIndex() },
             "symbol_index": { _ in self.handleProjectSymbolIndex() },
-            "symbol_rank": { params in self.handleProjectSymbolRank(params: params) },
             "symbol_similarity": { params in self.handleSymbolSimilarity(params: params) },
             "intake_status": { _ in await self.handleProjectIntakeStatus() },
             "peer_presence": { params in self.handleProjectPeerPresence(params: params) },
@@ -674,18 +662,6 @@ extension HarnHostServer {
         [
             "active_roots": { _ in .array(self.environment.allProjectRoots.map { .string($0) }) },
             "load_skill": { params in try await self.handleSessionLoadSkill(params: params) },
-            "preread_get": { _ in self.handleGetPrereadFiles() },
-            "preread_put": { params in
-                self.handleCacheFile([
-                    params.objectValue?["path"] ?? .string(""),
-                    params.objectValue?["value"] ?? .string("")
-                ])
-            },
-            "preread_read_many": { params in
-                self.handleParallelRead([
-                    params.objectValue?["paths"] ?? .array([])
-                ])
-            },
             "changed_paths": { _ in self.handleSessionChangedPaths() },
             // Live, unlike the policy a turn fixed at its start: lets the
             // reviewer answer calls held on a trust the person has since given.
@@ -710,10 +686,7 @@ extension HarnHostServer {
     private func interactionHostHandlers() -> [String: HostInvokeHandler] {
         [
             "ask": { params in
-                if let answer = await self.delegate.agentDidAskQuestion(AgentQuestionRequest(arguments: params.objectValue ?? [:])) {
-                    return .string(answer)
-                }
-                return .null
+                .string(await self.delegate.answer(to: AgentQuestionRequest(arguments: params.objectValue ?? [:])))
             }
         ]
     }

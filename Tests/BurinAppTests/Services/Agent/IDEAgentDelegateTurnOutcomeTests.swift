@@ -36,40 +36,6 @@ final class IDEAgentDelegateTurnOutcomeTests: XCTestCase {
         XCTAssertEqual(tree.activePath().count, 1, "the next turn starts without the caveat")
     }
 
-    /// A reply can end normally with the goal unmet. The line under it says
-    /// so, once, and an ordinary question gets no line.
-    func testTheGoalResultFollowsTheReplyItBelongsTo() async throws {
-        let counts = HarnACPValue.object(["met_count": .int(1), "required_count": .int(3)])
-        let rows: [(kind: String, reason: String, requirements: HarnACPValue, text: String?, quiet: Bool)] = [
-            ("achieved", "goal_assessed", .null, "Goal met.", true),
-            ("partially_achieved", "requirements_unmet", counts, "Goal partly met: 1 of 3 requirements.", false),
-            ("not_achieved", "requirements_unmet", counts, "Goal not met: 1 of 3 requirements.", false),
-            ("not_achieved", "completion_not_accepted", .null, "Goal not met.", false),
-            ("unknown", "pending_effects", counts, "Burin could not tell whether the goal was met.", false),
-            ("unknown", "unassessed", .null, nil, true),
-            ("unknown", "no_declared_requirements", .null, nil, true)
-        ]
-        for row in rows {
-            let tree = ConversationTree()
-            let delegate = IDEAgentDelegate(tree: tree)
-            delegate.noteGoalResult(.object([
-                "kind": .string(row.kind), "reason": .string(row.reason), "requirements": row.requirements
-            ]))
-            delegate.agentDidComplete(summary: nil)
-            delegate.agentDidComplete(summary: nil)
-            await drainMainQueue()
-            let entries = tree.activePath().map(\.entry)
-            XCTAssertEqual(entries.map(\.text), row.text.map { [$0] } ?? [], row.kind)
-            for entry in entries {
-                XCTAssertTrue(entry.isClosingNotice)
-                XCTAssertEqual(entry.notice?.level == .info, row.quiet)
-                XCTAssertTrue(LLMPanelView.panelShows(
-                    entry, isProcessing: false, hasPipelineTrace: true, debugMode: false
-                ))
-            }
-        }
-    }
-
     func testReleasedDelegateCannotPublishIntoAReplacementTurn() async throws {
         let defaults = try XCTUnwrap(TestUserDefaults.suite("ReleasedDelegate-\(UUID())"))
         let manager = ConversationManager(defaults: defaults)
@@ -110,7 +76,7 @@ final class IDEAgentDelegateTurnOutcomeTests: XCTestCase {
 
     func testASpendingStopKeepsItsWayToTheLimitInTheChat() async throws {
         let tree = ConversationTree()
-        IDEAgentDelegate(tree: tree).agentDidFail(HarnTurnFailure(message: "Stopped at a session limit.", remedy: .spendingLimit))
+        IDEAgentDelegate(tree: tree).agentDidFail(HarnTurnFailure(message: "Stopped at a limit.", remedy: .spendingLimit))
         await drainMainQueue()
         let entry = try XCTUnwrap(tree.activePath().last?.entry)
         XCTAssertEqual(entry.notice?.remedy, .spendingLimit)

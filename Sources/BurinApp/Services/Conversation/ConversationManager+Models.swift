@@ -54,15 +54,6 @@ enum ChatEntryInjectState: String, Equatable, Codable {
     case revoked
 }
 
-struct ActiveLocalAgentSessionHandle {
-    let registryID = UUID()
-    let sessionID: String
-    let baseURL: URL
-    let apiKey: String?
-    let client: LocalAgentServerClient
-    var activeTaskID: String?
-}
-
 struct CanvasAgentContext {
     var canvasId: String
     var canvasName: String
@@ -188,6 +179,8 @@ struct ChatEntry: Identifiable {
     /// not the person, composed the prompt ("Fix with AI · calc.py:3"). `text`
     /// stays the full prompt the model receives.
     var displayText: String?
+    /// Harn refused the turn before it took this message, so no store holds it.
+    var isUnsent = false
     /// Pending-state machine for `injectMessageId`. See
     /// `ChatEntryInjectState` for the transition contract.
     var injectState: ChatEntryInjectState?
@@ -292,36 +285,6 @@ struct ChatEntry: Identifiable {
         notice != nil && text == Self.uncheckedFinishText
     }
 
-    /// Whether the goal was met, in the terminal app's words. `nil` when there
-    /// was nothing to assess, as in an ordinary question.
-    static func goalResultNotice(_ outcome: HarnACPValue?) -> ChatEntry? {
-        let met = outcome?["requirements"]?["met_count"]?.intValue ?? 0
-        let required = outcome?["requirements"]?["required_count"]?.intValue ?? 0
-        let text: String
-        switch outcome?["kind"]?.stringValue {
-        case "achieved":
-            text = L10n.Chat.goalMet
-        case "partially_achieved":
-            text = required > 0 ? L10n.Chat.goalPartlyMetCount(met, of: required) : L10n.Chat.goalPartlyMet
-        case "not_achieved":
-            text = required > 0 ? L10n.Chat.goalNotMetCount(met, of: required) : L10n.Chat.goalNotMet
-        case "unknown":
-            let reason = outcome?["reason"]?.stringValue ?? ""
-            guard !["", "unassessed", "no_declared_requirements"].contains(reason) else { return nil }
-            text = L10n.Chat.goalUnclear
-        default:
-            return nil
-        }
-        var entry = turnOutcomeNotice(text, level: text == L10n.Chat.goalMet ? .info : .warn)
-        entry.notice?.code = TranscriptNoticeCode.burinGoalOutcome
-        return entry
-    }
-
-    /// A line about the outcome that belongs to the reply above it.
-    var isClosingNotice: Bool {
-        isUncheckedFinishNotice || notice?.code == TranscriptNoticeCode.burinGoalOutcome
-    }
-
     /// Text the model wrote for the reader, as opposed to Burin's notices.
     var isAssistantReply: Bool {
         kind == .assistantText && stream == .conversation && notice == nil
@@ -347,8 +310,6 @@ struct ChatEntry: Identifiable {
 enum ChatMode: String, CaseIterable {
     /// Full agent with tool use — reads files, makes edits, runs commands
     case agent = "Agent"
-    /// Research mode — grounded read-only investigation
-    case research = "Research"
     /// Planning mode — analyzes and creates plans without executing changes
     case plan = "Plan"
     /// Architect mode — read-only design surface (read + emit_plan + save_user_pref)
@@ -358,12 +319,9 @@ enum ChatMode: String, CaseIterable {
     /// Ask questions — no tools, just conversation about code
     case ask = "Ask"
 
-    static let visibleCases: [ChatMode] = [.agent, .plan, .architect, .ask]
-
     var displayName: String {
         switch self {
         case .agent: return String(localized: "Agent")
-        case .research: return String(localized: "Research")
         case .plan: return String(localized: "Plan")
         case .architect: return String(localized: "Architect")
         case .ask: return String(localized: "Ask")
@@ -373,7 +331,6 @@ enum ChatMode: String, CaseIterable {
     var icon: String {
         switch self {
         case .agent: return "hammer"
-        case .research: return "magnifyingglass"
         case .plan: return "map"
         case .architect: return "ruler"
         case .ask: return "questionmark.bubble"
@@ -383,7 +340,6 @@ enum ChatMode: String, CaseIterable {
     var description: String {
         switch self {
         case .agent: return String(localized: "Full agent with tool use")
-        case .research: return String(localized: "Grounded read-only investigation")
         case .plan: return String(localized: "Plan without executing")
         case .architect: return String(localized: "Design and explain — read-only, no edits or shell")
         case .ask: return String(localized: "Ask or research with read-only inspection")
@@ -399,7 +355,6 @@ enum ChatMode: String, CaseIterable {
     func themeAccent(_ accents: BurinThemeModeAccents) -> Color {
         switch self {
         case .agent: return accents.agent.swiftUIColor
-        case .research: return accents.research.swiftUIColor
         case .plan: return accents.plan.swiftUIColor
         case .architect: return accents.architect.swiftUIColor
         case .ask: return accents.ask.swiftUIColor
