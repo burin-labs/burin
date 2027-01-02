@@ -14,8 +14,6 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
-  # The Swift package links one Rust library and its tests drive one Rust binary.
-  # Each has its own job, because together they took 31 minutes on one runner.
   swift-rust:
     name: Rust ${{ matrix.target }} (macOS)
     if: github.repository == 'burin-labs/burin'
@@ -29,7 +27,7 @@ jobs:
             output: .build/host-core/debug/libburin_host_core_ffi.dylib
           - target: tui-binary
             folder: crates/burin-tui/target/debug
-            output: crates/burin-tui/target/debug/burin
+            output: crates/burin-tui/target/debug/burin crates/burin-tui/target/debug/metadata-writer
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -51,6 +49,12 @@ jobs:
           restore-keys: ${{ matrix.target }}-${{ runner.os }}-
       - name: Build ${{ matrix.target }}
         run: make ${{ matrix.target }}
+      - name: Build the Rust half of the shared metadata check
+        if: matrix.target == 'tui-binary'
+        working-directory: crates/burin-tui
+        run: |
+          cargo test --locked --no-run -p burin-tui-host --lib --message-format=json > "$RUNNER_TEMP/build.json"
+          cp "$(jq -r 'select(.executable and .target.name == "burin_tui_host") | .executable' "$RUNNER_TEMP/build.json")" target/debug/metadata-writer
       - name: Check that the committed Swift bindings are current
         if: matrix.target == 'host-core'
         run: |
@@ -79,7 +83,7 @@ jobs:
     # The host core links the system SQLite, and its Rust binding calls
     # sqlite3_set_clientdata, which macOS 15's libsqlite3 lacks at run time.
     runs-on: macos-latest
-    timeout-minutes: 150
+    timeout-minutes: 200
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -119,7 +123,7 @@ jobs:
           path: *swift-package-paths
           key: ${{ steps.packages.outputs.cache-primary-key }}
       - name: Build the package
-        run: make -o host-core swift-build ARGS=--build-tests
+        run: make -o host-core -o tui-binary swift-build ARGS=--build-tests
       - name: Run the list's own tests and the repeats
         env:
           BURIN_SKIP_KEYCHAIN: "1"
@@ -130,7 +134,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: list-runs
+          name: end-list-runs
           path: ${{ runner.temp }}/runs
           retention-days: 1
       - name: Run the Swift tests
@@ -182,3 +186,11 @@ jobs:
               exit !(count["passed"] > 0 && !dead && !count["failed"])
             }' "$RUNNER_TEMP/swift-tests.log"
 
+      - name: Let the Mac app and the terminal program write one metadata file at the same time
+        env:
+          BURIN_SKIP_KEYCHAIN: "1"
+          BURIN_METADATA_RUST_WRITER: ${{ github.workspace }}/crates/burin-tui/target/debug/metadata-writer
+        run: bash ./scripts/test-cross-process-metadata.sh
+
+  # The required check of the public repository's branch protection. It fails unless
+  # every job above succeeded, so a skipped or cancelled job never reads as green.
