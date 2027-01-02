@@ -133,8 +133,10 @@ class HoverTooltipWindow: NSPanel {
         _ text: NSAttributedString, largest: NSSize, showsValue: Bool, beside anchor: NSRect, in parentWindow: NSWindow
     ) {
         self.showsValue = showsValue
+        // Before the scroll view has the text view: macOS 26 changes its `minSize` there.
+        let (view, size) = HoverTooltipWindow.textView(text, largest: largest)
         super.init(
-            contentRect: NSRect(origin: anchor.origin, size: largest),
+            contentRect: NSRect(origin: NSPoint(x: anchor.minX, y: anchor.maxY), size: size),
             styleMask: [.nonactivatingPanel],
             backing: .buffered,
             defer: true
@@ -149,8 +151,7 @@ class HoverTooltipWindow: NSPanel {
         acceptsMouseMovedEvents = true
         becomesKeyOnlyIfNeeded = true
 
-        let view = Self.textView(text, largest: largest)
-        let scrollView = NSScrollView()
+        let scrollView = NSScrollView(frame: NSRect(origin: .zero, size: size))
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
         scrollView.scrollerStyle = .overlay
@@ -164,12 +165,12 @@ class HoverTooltipWindow: NSPanel {
         scrollView.layer?.backgroundColor = HoverTooltipPalette.background.cgColor
         contentView = scrollView
 
-        var frame = NSRect(origin: NSPoint(x: anchor.minX, y: anchor.maxY), size: view.minSize)
         if let visible = parentWindow.screen?.visibleFrame {
-            if frame.maxY > visible.maxY { frame.origin.y = anchor.minY - frame.height }
-            frame.origin.x = max(min(frame.minX, visible.maxX - frame.width), visible.minX)
+            var origin = frame.origin
+            if frame.maxY > visible.maxY { origin.y = anchor.minY - frame.height }
+            origin.x = max(min(origin.x, visible.maxX - frame.width), visible.minX)
+            setFrameOrigin(origin)
         }
-        setFrame(frame, display: true)
 
         parentWindow.addChildWindow(self, ordered: .above)
         orderFront(nil)
@@ -203,11 +204,11 @@ class HoverTooltipWindow: NSPanel {
         current = HoverTooltipWindow(value, largest: largest, showsValue: true, beside: word, in: parentWindow)
     }
 
-    private static func textView(_ text: NSAttributedString, largest: NSSize) -> NSTextView {
+    private static func textView(_ text: NSAttributedString, largest: NSSize) -> (view: NSTextView, seen: NSSize) {
         let inset = NSSize(width: 10, height: 8)
         let room = NSRect(x: 0, y: 0, width: largest.width - inset.width * 2, height: largest.height)
         let view = NSTextView(usingTextLayoutManager: false)
-        guard let layout = view.layoutManager, let container = view.textContainer else { return view }
+        guard let layout = view.layoutManager, let container = view.textContainer else { return (view, largest) }
         view.textStorage?.setAttributedString(text)
         container.widthTracksTextView = false
         container.lineFragmentPadding = 0
@@ -233,7 +234,7 @@ class HoverTooltipWindow: NSPanel {
         view.isHorizontallyResizable = false
         view.setFrameSize(size)
         view.sizeToFit()
-        return view
+        return (view, size)
     }
 
     /// What a command found out, at the caret of the editor in use.
