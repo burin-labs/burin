@@ -182,7 +182,8 @@ final class OneShotAnswerTests: XCTestCase {
         try SubprocessIntegrationTestSupport.requireOptIn()
         _ = try SubprocessIntegrationTestSupport.requireHarnBinary()
         let (endpoint, receipt) = try startProvider()
-        let providers = root.appendingPathComponent("providers.toml")
+        // The confined program reads nothing outside the project, and in here the file is not a change to review.
+        let providers = project.appendingPathComponent(".git/providers.toml")
         try "[providers.groq]\nbase_url = \"\(endpoint)/v1\"\nauth_style = \"none\"\n"
             .write(to: providers, atomically: true, encoding: .utf8)
         set("HARN_HOST_PROVIDERS_CONFIG", to: providers.path)
