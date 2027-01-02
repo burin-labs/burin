@@ -28,6 +28,8 @@
 "See what agents were allowed to do in this project." = "このプロジェクトでエージェントに許可された操作を確認します。";
 "Show in sidebar" = "サイドバーに表示";
 "Show which files a rewind restores and ask first, or rewind straight away. A rewind that would keep a file or cannot undo something still asks." = "巻き戻しで復元されるファイルを表示して先に確認するか、すぐに巻き戻します。ファイルが残る場合や元に戻せない操作がある場合は、引き続き確認します。";
+"Use your GitHub login for gh commands" = "gh コマンドで GitHub のログインを使う";
+"Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats." = "Issue の一覧表示など、読み取り専用の gh コマンドが非公開リポジトリを参照できるようになります。信頼済みフォルダのみが対象です。オンにすると次のメッセージから有効になり、オフにすると開いているチャットでもすぐに無効になります。";
 "When you rewind to a message" = "メッセージまで巻き戻すとき";
 "\"Hello, \\(name)!\"" = "\"こんにちは、\\(name)！\"";
 "#%lld" = "#%1$lld";
@@ -36,7 +38,6 @@
 "$/run" = "$/run";
 "%@" = "%1$@";
 "%@\n\n%@\n\n%@" = "%1$@\n\n%2$@\n\n%3$@";
-"%@\n\nThis was raw model output, not a confirmed tool execution." = "%1$@\n\nこれは生のモデル出力であり、確認済みのツール実行ではありません。";
 "%@\n%@" = "%1$@\n%2$@";
 "%@ %@" = "%1$@ %2$@";
 "%@ %@: %@" = "%1$@ %2$@: %3$@";
@@ -80,7 +81,6 @@
 "%@ publishes that it trains on API traffic." = "%1$@ は API トラフィックで学習すると公開しています。";
 "%@ saved" = "%1$@ を保存しました";
 "%@ setup: %@" = "%1$@ のセットアップ: %2$@";
-"%@ streaming" = "%1$@ ストリーミング";
 "%@ token context" = "%1$@ トークンコンテキスト";
 "%@ tokens" = "%1$@ トークン";
 "%@ total" = "%1$@ 合計";
@@ -516,7 +516,6 @@
 "Automatically insert closing ), ], }, \", ', ` when typing opening characters." = "開き文字を入力すると、閉じる ), ], }, \", ', ` を自動で挿入します。";
 "Automatically open each file and line the agent touches" = "エージェントが触れた各ファイルと行を自動で開く";
 "Automatically run the configured formatter when you save a file (Cmd+S)." = "ファイルを保存すると（Cmd+S）、設定済みのフォーマッターを自動で実行します。";
-"Automatically use cheaper models for simple tasks like explanations and summaries." = "説明や要約などの簡単なタスクでは、より安価なモデルを自動的に使用します。";
 "Autonomy ceiling" = "自律性の上限";
 "Autonomy tier" = "自律性ティア";
 "Available guidance" = "利用可能なガイダンス";
@@ -899,6 +898,8 @@
 "Could not save privacy choices. Check that your Burin settings file is writable." = "プライバシー設定を保存できませんでした。Burin の設定ファイルが書き込み可能か確認してください。";
 "Could not save your note: no session is running." = "メモを保存できませんでした: 実行中のセッションがありません。";
 "Could not save your note: this agent does not support audit notes." = "メモを保存できませんでした: このエージェントは監査メモをサポートしていません。";
+"Burin can't save its data for this project" = "Burin はこのプロジェクトのデータを保存できません";
+"%@ is a link. Replace it with a real folder." = "%1$@ はリンクです。実際のフォルダーに置き換えてください。";
 "Could not write theme file: %@" = "テーマファイルを書き込めませんでした: %1$@";
 "Couldn't load the marketplace" = "マーケットプレイスを読み込めませんでした";
 "Craft what you love." = "好きなものを、思いどおりに作ろう。";
@@ -1547,7 +1548,7 @@
 "Instructions" = "指示";
 "Intent" = "意図";
 "Interaction" = "対話";
-"Interval" = "間隔";
+"Longest wait" = "最長待ち時間";
 "Invalid" = "無効";
 "Invalid GitHub API URL" = "無効なGitHub API URL";
 "Invalid HITL MCP response payload." = "無効なHITL MCPレスポンスペイロードです。";
@@ -1751,7 +1752,6 @@
 "Model call %lld" = "モデル呼び出し %1$lld";
 "Model call %lld, %@%@%@" = "モデル呼び出し %1$lld、%2$@%3$@%4$@";
 "Model calls avoided" = "回避したモデル呼び出し";
-"Model draft" = "モデルの下書き";
 "Model history projected" = "モデル履歴の予測";
 "Model is pinned by the persona policy." = "モデルはペルソナポリシーによって固定されています。";
 "Model items per pass: %lld" = "パスごとのモデル項目数: %1$lld";
@@ -1813,6 +1813,7 @@
 "New Folder..." = "新規フォルダ...";
 "New Project..." = "新規プロジェクト...";
 "New Terminal Tab" = "新規ターミナルタブ";
+"New Window" = "新規ウィンドウ";
 "New approval requests will appear here." = "新しい承認リクエストはここに表示されます。";
 "New chat" = "新しいチャット";
 "Outline" = "アウトライン";
@@ -2031,7 +2032,7 @@
 "Ollama performance" = "Ollama のパフォーマンス";
 "Omitted" = "省略";
 "On" = "オン";
-"On a timer" = "タイマーで";
+"While typing" = "入力中";
 "On another computer" = "別のコンピュータ上";
 "On this Mac" = "このMac上";
 "On this Mac only" = "この Mac のみ";
@@ -2272,7 +2273,6 @@
 "Plan step count" = "計画ステップ数";
 "Plan without executing" = "実行せずに計画する";
 "Plan-only" = "計画のみ";
-"Planned action" = "計画されたアクション";
 "Play a subtle system sound when an agent run completes, fails, or is cancelled." = "エージェントの実行が完了、失敗、またはキャンセルされたときに、控えめなシステムサウンドを再生します。";
 "Play sound" = "サウンドを再生";
 "Port" = "ポート";
@@ -2901,7 +2901,6 @@
 "Show or hide replace controls" = "置換コントロールを表示または非表示";
 "Show or hide replace options" = "置換オプションを表示または非表示";
 "Show or hide the assistant" = "アシスタントを表示または非表示";
-"Show or hide the debug bar" = "デバッグバーを表示または非表示";
 "Show or hide the diff" = "差分を表示または非表示";
 "Show or hide the document symbol outline" = "ドキュメントのシンボルアウトラインを表示または非表示";
 "Show or hide the performance overlay" = "パフォーマンスオーバーレイを表示または非表示";
@@ -2966,7 +2965,6 @@
 "Slice review" = "スライスレビュー";
 "Slices" = "スライス";
 "Slowest step" = "最も遅いステップ";
-"Smart model routing" = "スマートなモデルルーティング";
 "Snapshot" = "スナップショット";
 "Snapshot taken %@" = "スナップショット取得済み %1$@";
 "Snapshot taken — never" = "スナップショット取得時刻 — なし";
@@ -3887,7 +3885,7 @@
 "You stopped the recording." = "記録を停止しました。";
 "Check command, such as make test" = "チェックコマンド（例: make test）";
 "The run passes when this command exits 0 in the agent's copy of the project." = "エージェントのプロジェクトのコピーでこのコマンドが 0 で終了すると合格です。";
-"Record a run above. Runs saved in this project's .harn-runs folder also appear here." = "上で実行を記録してください。このプロジェクトの .harn-runs フォルダーに保存された実行もここに表示されます。";
+"Record a run above. Older runs in this project's .harn-runs folder are no longer listed." = "上で実行を記録してください。このプロジェクトの .harn-runs フォルダーにある以前の実行は表示されなくなりました。";
 "This project isn't trusted, so the agent can read it but can't change its files." = "このプロジェクトは信頼されていないため、エージェントは読み取れますがファイルを変更できません。";
 "Looking up how this project is checked…" = "このプロジェクトのチェック方法を調べています…";
 "Your command. Leave it empty to record with no check." = "あなたのコマンドです。空にするとチェックなしで記録します。";
@@ -3980,6 +3978,8 @@
 "%@ is read-only" = "%1$@は読み取り専用です";
 "Overwrite it anyway? It stays read-only afterwards." = "それでも上書きしますか？保存後も読み取り専用のままです。";
 "Overwrite" = "上書き";
+"Loading chats…" = "チャットを読み込み中…";
+"Your saved chats could not be loaded. They are still on this Mac, and you can start a new one." = "保存済みのチャットを読み込めませんでした。チャットはこのMacに残っており、新しいチャットを始められます。";
 "This chat’s messages could not be loaded. They are still saved on this Mac." = "このチャットのメッセージを読み込めませんでした。メッセージはこのMacに保存されています。";
 "“%@” could not be deleted. It is still saved on this Mac." = "「%@」を削除できませんでした。このMacに保存されたままです。";
 "“%@” could not be renamed." = "「%@」の名前を変更できませんでした。";
@@ -3997,9 +3997,3 @@
 "Stop Reply" = "返信を停止";
 "%@ is open with unsaved changes" = "%1$@ は未保存の変更がある状態で開いています";
 "Choose another name or folder, or cancel and save that file first." = "別の名前またはフォルダを選ぶか、キャンセルして先にそのファイルを保存してください。";
-"Burin could not tell whether the goal was met." = "目標を達成できたかどうか、Burin は判断できませんでした。";
-"Goal met." = "目標を達成しました。";
-"Goal not met." = "目標は未達成です。";
-"Goal not met: %lld of %lld requirements." = "目標は未達成です: 要件 %2$lld 件中 %1$lld 件。";
-"Goal partly met." = "目標を一部達成しました。";
-"Goal partly met: %lld of %lld requirements." = "目標を一部達成しました: 要件 %2$lld 件中 %1$lld 件。";

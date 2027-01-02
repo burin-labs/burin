@@ -34,13 +34,15 @@ pipeline test_process_environment_policy_rejects_unsupported_merge() {
 
 pipeline test_a_trusted_folder_gets_its_git_settings_back() {
   const params = {env: {CUSTOM: "value"}, env_remove: ["OTHER"]}
-  const plain = host_process_environment_policy(without_git_read_only_limits(params, "0"))
+  const plain = host_process_environment_policy(params + without_git_read_only_limits(params, "0"))
   for name in ["GIT_CONFIG_COUNT", "GIT_ALLOW_PROTOCOL", "BURIN_GIT_READ_ONLY", "OTHER"] {
     assert(plain.env_remove.contains(name), "`${name}` must not reach the command")
   }
   assert(plain.env["CUSTOM"] == "value", "the caller's own variables stay")
   assert(plain.env["GIT_CONFIG_COUNT"] == nil, "nothing was set before the limits")
-  const inherited = host_process_environment_policy(without_git_read_only_limits(params, "2"))
+  const inherited = host_process_environment_policy(
+    params + without_git_read_only_limits(params, "2"),
+  )
   assert(
     inherited.env["GIT_CONFIG_COUNT"] == "2",
     "settings the person exported come back, and only those",

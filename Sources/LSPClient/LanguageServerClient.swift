@@ -108,7 +108,7 @@ public actor LanguageServerClient {
 
     // MARK: - Lifecycle
 
-    public func start(projectRoot: String) async throws {
+    public func start(projectRoot: String, addedFolders: [String] = []) async throws {
         self.projectRoot = projectRoot
 
         let stdinPipe = Pipe()
@@ -171,12 +171,12 @@ public actor LanguageServerClient {
                     rootURI: rootURI,
                     initializationOptions: options,
                     capabilities: try Self.clientCapabilities(),
-                    workspaceFolders: [
+                    workspaceFolders: ([projectRoot] + addedFolders).map {
                         WorkspaceFolder(
-                            uri: rootURI,
-                            name: (projectRoot as NSString).lastPathComponent
+                            uri: DocumentURI(filePath: $0, isDirectory: true),
+                            name: ($0 as NSString).lastPathComponent
                         )
-                    ]
+                    }
                 )
             )
             serverCapabilities = LSPServerCapabilities(result.capabilities)
@@ -320,24 +320,6 @@ public actor LanguageServerClient {
         }
     }
 
-    public func didChangeWorkspaceFolders(
-        added: [(uri: String, name: String)],
-        removed: [(uri: String, name: String)]
-    ) throws {
-        guard isInitialized, let connection else { return }
-        let addedFolders = try added.map {
-            WorkspaceFolder(uri: try DocumentURI(string: $0.uri), name: $0.name)
-        }
-        let removedFolders = try removed.map {
-            WorkspaceFolder(uri: try DocumentURI(string: $0.uri), name: $0.name)
-        }
-        connection.send(
-            DidChangeWorkspaceFoldersNotification(
-                event: WorkspaceFoldersChangeEvent(added: addedFolders, removed: removedFolders)
-            )
-        )
-    }
-
     public var isRunning: Bool {
         process?.isRunning == true && isInitialized
     }
@@ -400,6 +382,18 @@ public actor LanguageServerClient {
                 ]
             )
         )
+    }
+
+    /// Brings the open documents up to date with their files, so that an answer
+    /// does not name places in an earlier text.
+    public func sendChangesOnDisk(except unsaved: Set<String>) async {
+        for (uri, sent) in openDocuments where !unsaved.contains(uri) {
+            if let text = try? String(contentsOfFile: LSPFileURI.filePath(from: uri), encoding: .utf8) {
+                try? await updateDocument(uri: uri, content: text, version: sent.version)
+            } else {
+                try? await closeDocument(uri: uri)
+            }
+        }
     }
 
     public func closeDocument(uri: String) async throws {

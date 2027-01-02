@@ -119,14 +119,15 @@ struct HarnProbeService {
             throw HarnProbeServiceError.couldNotWriteScript(error.localizedDescription)
         }
 
-        let scriptURL = tmpDirectory.appendingPathComponent("harn-probe-\(UUID().uuidString).harn")
+        let script = ".burin/tmp/harn-probe-\(UUID().uuidString).harn"
+        let scriptURL = URL(fileURLWithPath: projectRoot, isDirectory: true).appendingPathComponent(script)
         do {
-            try buildTypecheckScript(fragment: trimmed, harnBinary: binaryPath)
-                .write(to: scriptURL, atomically: true, encoding: .utf8)
+            let text = try buildTypecheckScript(fragment: trimmed, harnBinary: binaryPath)
+            try ProjectHousekeeping.write(Data(text.utf8), to: script, in: projectRoot)
         } catch {
             throw HarnProbeServiceError.couldNotWriteScript(error.localizedDescription)
         }
-        defer { try? FileManager.default.removeItem(at: scriptURL) }
+        defer { try? ProjectHousekeeping.removeFile(script, in: projectRoot) }
 
         var environment = ProcessInfo.processInfo.environment
         for (key, value) in runtimeEnvironment {

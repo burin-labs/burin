@@ -184,6 +184,9 @@ public final class HarnHostServer: Sendable {
         }
     }
 
+    /// `crates/burin-tui/protocol/src/method.rs` owns this name.
+    static let gitHubLoginQuestionMethod = "burin/githubLoginQuestion"
+
     // MARK: - Request Dispatch
 
     // swiftlint:disable:next cyclomatic_complexity
@@ -213,6 +216,9 @@ public final class HarnHostServer: Sendable {
             return handleFSWriteFile(params: request.params)
         case "fs/list_directory":
             return handleFSListDirectory(params: request.params)
+        case Self.gitHubLoginQuestionMethod:
+            let question = AgentQuestionRequest(arguments: request.params?.objectValue ?? [:])
+            return await delegate.agentDidAskQuestion(question).map(ACPValue.string) ?? .null
         case "session/list":
             return .object(["sessions": .array([])])
         case "skill/match":

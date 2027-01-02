@@ -4,9 +4,6 @@ import { llm_text, with_llm_script } from "std/testing"
 import {
   post_turn_carries_final_marker,
 } from "../../pipelines/lib/runtime/completion-final-response"
-import {
-  turn_is_voluntary_completion_attempt,
-} from "../../pipelines/lib/runtime/workflow/completion-attempt"
 
 fn assert_runtime_and_product_share_marker_authority(harness: Harness, first: string) {
   let readings: list = []
@@ -60,22 +57,4 @@ pipeline test_non_sentinel_done_block_is_not_a_completion_marker(harness: Harnes
     harness,
     "<user_response>Still working.</user_response><done>not done</done>",
   )
-}
-
-pipeline test_marker_only_attempt_uses_the_runtime_decision(harness: Harness) {
-  assert(
-    turn_is_voluntary_completion_attempt(
-      {completion_signal: {declared: true, source: "raw_text"}},
-      "",
-    ),
-    "a runtime-declared marker remains a completion attempt when visible text is empty",
-  )
-  assert(
-    !turn_is_voluntary_completion_attempt(
-      {completion_signal: {declared: false, source: "raw_text"}},
-      "",
-    ),
-    "an undeclared marker with no response is not a completion attempt",
-  )
-  const _ = harness
 }

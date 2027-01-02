@@ -30,6 +30,7 @@
 import { CompletionRequirementReport } from "std/agent/completion_requirements"
 import { AgentResult } from "std/agent/contracts"
 import { agent_emit_event } from "std/agent/state"
+import { redact } from "std/oauth/redaction"
 import { session_goal_verify_command_is_host_seeded } from "../agent/session_goal"
 import {
   RequiredCheckEvidence,
@@ -121,6 +122,8 @@ pub type CompletionReceipt = {
   // terminal cause, and kept in its own field so neither can shadow the other.
   gate_reason: string,
   gate_passed: bool,
+  // The last check whose red verdict still stands, as the chat shows it, or empty.
+  failed_check: string,
   terminal: unknown,
   harness_termination: bool,
   product_session: CompletionReceiptSession,
@@ -407,6 +410,7 @@ pub fn build_completion_receipt(
     // rather than inside it.
     gate_reason: verdict.reason,
     gate_passed: verdict.passed,
+    failed_check: redact(state.failed_check),
     terminal: terminal,
     // Overwritten at the reporting seam once the run's terminal exists.
     harness_termination: false,
@@ -678,6 +682,10 @@ pub fn completion_receipt_terminal_cause(
   }
   if contains(completion_check_unmeasured_stop_reasons(), reason) {
     return nil
+  }
+  // Harn's reason names the limit, such as `llm_tokens`. The kind covers them all.
+  if kind == "policy_budget" {
+    return "budget_exhausted_stop"
   }
   if kind == "policy_stop" {
     return "hard_stop"

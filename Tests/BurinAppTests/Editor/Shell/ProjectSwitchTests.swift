@@ -7,7 +7,7 @@ import XCTest
 /// cost either of them the tabs it had.
 @MainActor
 final class ProjectSwitchTests: XCTestCase {
-    /// Holds the opening of a project until the test lets it go on.
+    /// Holds a search in a project until the test lets it go on.
     private final class Gate: @unchecked Sendable {
         private let lock = NSLock()
         private var waiting: Set<String> = []
@@ -25,7 +25,6 @@ final class ProjectSwitchTests: XCTestCase {
     private let gate = Gate()
     private var window: MountedEditorWindow!
     private var folder: URL!
-    private var savedDetector: RunConfigurationManager.ConfigurationDetector?
     private var otherWindow: MountedEditorWindow?
 
     /// Two projects with saved tabs, and a window with neither open.
@@ -43,10 +42,14 @@ final class ProjectSwitchTests: XCTestCase {
             state.selectedFilePath = path(project, "b.txt")
             WorkspaceStateManager.shared.saveImmediately(state: state, for: Workspace(primaryPath: path(project)))
         }
-        savedDetector = RunConfigurationManager.shared.detectConfigurations
-        RunConfigurationManager.shared.detectConfigurations = { [gate] in gate.pass($0); return [] }
-        window = try MountedEditorWindow(opensProject: false, fileSystem: fileSystem)
+        window = try MountedEditorWindow(opensProject: false, services: gatedServices(), fileSystem: fileSystem)
         window.settle(0.5)
+    }
+
+    private func gatedServices() -> EditorServices {
+        let services = EditorServices()
+        services.detectRunConfigurations = { [gate] in gate.pass($0); return [] }
+        return services
     }
 
     override func tearDown() async throws {
@@ -55,7 +58,6 @@ final class ProjectSwitchTests: XCTestCase {
             gate.letGo(path(project))
             WorkspaceStateManager.shared.clear(for: Workspace(primaryPath: path(project)))
         }
-        if let savedDetector { RunConfigurationManager.shared.detectConfigurations = savedDetector }
         otherWindow?.close()
         otherWindow = nil
         window?.close()
@@ -74,19 +76,33 @@ final class ProjectSwitchTests: XCTestCase {
         finishBoth()
     }
 
-    func testTheProjectLeftDoesNotEndTheOpeningOfTheNext() throws {
+    func testAProjectIsOpenWhileTheSearchForItsCommandsGoesOn() throws {
         try openWindow()
         open("first")
-        open("second")
-        gate.letGo(path("first"))
+        TestWait.until("the first project's tabs") { isOpen("first", "a.txt") && isOpen("first", "b.txt") }
+        window.settle(0.5)
+        XCTAssertFalse(saysItIsOpening())
+        XCTAssertTrue(gate.holds(path("first")))
+    }
+
+    /// Neither has saved tabs, so Burin looks for a file to show in both.
+    func testTheProjectLeftDoesNotEndTheOpeningOfTheNext() throws {
+        let search = Gate()
+        try openWindow(fileSystem: FileSystemModel(preferredLandingScanner: { root in
+            search.pass(root)
+            return nil
+        }))
+        defer { ["first", "second"].forEach { search.letGo(path($0)) } }
+        for project in ["first", "second"] {
+            WorkspaceStateManager.shared.clear(for: Workspace(primaryPath: path(project)))
+            window.fileSystem.openFolder(at: path(project))
+            TestWait.until("the search for a first file in \(project)") { search.holds(path(project)) }
+        }
+        search.letGo(path("first"))
         window.settle(0.5)
         XCTAssertTrue(saysItIsOpening(), "the first project ended the opening of the second")
-        choose("second", "c.txt")
-        letASaveFinish()
-        XCTAssertEqual(savedTabs(inFileOf: "second"), savedTabs("second"), "saved before its tabs were back")
-
-        finishBoth()
-        XCTAssertEqual(window.services.selection.path, path("second", "c.txt"))
+        search.letGo(path("second"))
+        TestWait.until("the second project to open") { !saysItIsOpening() }
     }
 
     func testGoingStraightBackKeepsATabOpenedJustBefore() throws {
@@ -116,9 +132,6 @@ final class ProjectSwitchTests: XCTestCase {
         open("second")
         search.letGo(path("first"))
         window.settle(0.5)
-        XCTAssertNil(window.services.selection.path)
-
-        gate.letGo(path("second"))
         TestWait.until("the second project's tabs") { isOpen("second", "b.txt") }
         letASaveFinish()
         XCTAssertEqual(window.services.selection.path, path("second", "b.txt"))
@@ -130,7 +143,7 @@ final class ProjectSwitchTests: XCTestCase {
         gate.letGo(path("first"))
         window.fileSystem.openFolder(at: path("first"))
         TestWait.until("the first project's tabs") { isOpen("first", "b.txt") }
-        try addCommand(to: "first")
+        addCommand(to: "first", in: window)
         run(in: window)
         XCTAssertEqual(started(in: window), [command("first")])
 
@@ -144,34 +157,84 @@ final class ProjectSwitchTests: XCTestCase {
 
     func testRunNeverStartsACommandOfAnotherWindowsProject() throws {
         try openWindow()
+        let other = try openBoth(otherOn: "second")
+        addCommand(to: "first", in: window)
+        addCommand(to: "second", in: other)
+
+        run(in: window)
+        XCTAssertEqual(started(in: window), [command("first")])
+        XCTAssertEqual(started(in: other), [])
+        run(in: other)
+        XCTAssertEqual(started(in: window), [command("first")])
+        XCTAssertEqual(started(in: other), [command("second")])
+    }
+
+    /// As the menu and the keyboard send it, without naming a window.
+    func testRunStartsOnlyInTheWindowInFront() throws {
+        let other = try openBoth(otherOn: "second")
+        addCommand(to: "first", in: window)
+        addCommand(to: "second", in: other)
+
+        window.bringToFront()
+        NotificationCenter.default.post(name: .runSelectedConfiguration, object: nil)
+        XCTAssertEqual(started(in: window), [command("first")])
+        XCTAssertEqual(started(in: other), [])
+    }
+
+    func testTwoWindowsOpeningOneProjectTogetherKeepEachOthersEntries() throws {
+        try openWindow()
+        let other = try MountedEditorWindow(opensProject: false, services: gatedServices())
+        otherWindow = other
+        other.settle(0.5)
+        for window in [window!, other] { window.fileSystem.openFolder(at: path("first")) }
+        TestWait.until("the project opening") { gate.holds(path("first")) }
+        addCommand(to: "first", in: window)
+        addCommand(to: "first", in: other)
+        gate.letGo(path("first"))
+        TestWait.until("both windows' tabs") {
+            isOpen("first", "b.txt") && other.services.documents[path("first", "b.txt")] != nil
+        }
+
+        XCTAssertTrue(window.services.runConfigurations(in: path("first")) === other.services.runConfigurations(in: path("first")))
+        XCTAssertEqual(RunConfigurationManager(projectRoot: path("first")).configurations.count, 2, "one saved over the other")
+    }
+
+    /// Two lists would each save over the other's entries.
+    func testAWindowThatChangesItsProjectLeavesTheSharedListToTheOther() throws {
+        let other = try openBoth(otherOn: "first")
+        let list = window.services.runConfigurations(in: path("first"))
+        XCTAssertTrue(list === other.services.runConfigurations(in: path("first")))
+
+        window.fileSystem.openFolder(at: path("second"))
+        TestWait.until("the second project's tabs") { isOpen("second", "b.txt") }
+        XCTAssertTrue(list === other.services.runConfigurations(in: path("first")), "the other window lost it")
+        XCTAssertFalse(list === window.services.runConfigurations(in: path("second")))
+    }
+
+    private func openBoth(otherOn project: String) throws -> MountedEditorWindow {
+        try openWindow()
         gate.letGo(path("first"))
         gate.letGo(path("second"))
         window.fileSystem.openFolder(at: path("first"))
         TestWait.until("the first project's tabs") { isOpen("first", "b.txt") }
-        try addCommand(to: "first")
-
-        let other = try MountedEditorWindow(opensProject: false)
+        let other = try MountedEditorWindow(opensProject: false, services: gatedServices())
         otherWindow = other
         other.settle(0.5)
-        other.fileSystem.openFolder(at: path("second"))
-        TestWait.until("the second project's tabs") { other.services.documents[path("second", "b.txt")] != nil }
-        try addCommand(to: "second")
-
-        run(in: window)
-        XCTAssertFalse(started(in: window).contains(command("second")))
-        run(in: other)
-        XCTAssertEqual(Set(started(in: other)), [command("second")])
+        other.fileSystem.openFolder(at: path(project))
+        TestWait.until("the other window's tabs") { other.services.documents[path(project, "b.txt")] != nil }
+        return other
     }
 
     /// Harmless, and it leaves a trace in the test's own folder.
     private func command(_ project: String) -> String { "touch '\(folder.path)/\(project)-ran'" }
 
-    private func addCommand(to project: String) throws {
+    private func addCommand(to project: String, in window: MountedEditorWindow) {
         let configuration = RunConfiguration(name: project, command: command(project))
-        let key = "burin_selectedRunConfig", saved = UserDefaults.standard.string(forKey: key)
+        let key = "burin_runChoices", saved = UserDefaults.standard.dictionary(forKey: key)
         addTeardownBlock { UserDefaults.standard.set(saved, forKey: key) }
-        RunConfigurationManager.shared.addConfiguration(configuration)
-        RunConfigurationManager.shared.selectConfiguration(id: configuration.id)
+        let list = window.services.runConfigurations(in: path(project))
+        list.addConfiguration(configuration)
+        list.selectConfiguration(id: configuration.id)
     }
 
     private func run(in window: MountedEditorWindow) {

@@ -138,41 +138,17 @@ enum HarnIPCInvocationStaging {
         guard ensureProjectDirectoryExists(projectDirectory) else {
             return nil
         }
-        let burinDirectory = projectDirectory.appendingPathComponent(".burin", isDirectory: true)
-        let ipcDirectory = burinDirectory.appendingPathComponent("ipc", isDirectory: true)
-        var createdDirectories: [URL] = []
-        guard ensureDirectoryExists(burinDirectory, createdDirectories: &createdDirectories),
-              ensureDirectoryExists(ipcDirectory, createdDirectories: &createdDirectories) else {
-            removeDirectoriesIfEmpty(createdDirectories.reversed().map(\.path))
+        // Removed again after the call, if they were not there before.
+        let missing = [".burin/ipc", ".burin"].map { projectDirectory.appendingPathComponent($0).path }
+            .filter { !FileManager.default.fileExists(atPath: $0) }
+        guard let folder = try? ProjectHousekeeping.makeFolder(".burin/ipc", in: projectDirectory.path, isBrief: true) else {
             return nil
         }
         return BaseDirectory(
-            url: ipcDirectory,
+            url: URL(fileURLWithPath: folder, isDirectory: true),
             requiresSandboxBypass: false,
-            parentDirectoriesToRemoveIfEmpty: createdDirectories.reversed().map(\.path)
+            parentDirectoriesToRemoveIfEmpty: missing
         )
-    }
-
-    private static func ensureDirectoryExists(
-        _ url: URL,
-        createdDirectories: inout [URL]
-    ) -> Bool {
-        let fileManager = FileManager.default
-        var isDirectory = ObjCBool(false)
-        if fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory) {
-            return isDirectory.boolValue
-        }
-        do {
-            try fileManager.createDirectory(at: url, withIntermediateDirectories: false)
-            createdDirectories.append(url)
-            return true
-        } catch {
-            var existsAfterCreateRace = ObjCBool(false)
-            if fileManager.fileExists(atPath: url.path, isDirectory: &existsAfterCreateRace) {
-                return existsAfterCreateRace.boolValue
-            }
-            return false
-        }
     }
 
     private static func ensureProjectDirectoryExists(_ url: URL) -> Bool {

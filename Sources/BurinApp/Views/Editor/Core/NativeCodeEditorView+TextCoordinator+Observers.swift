@@ -21,6 +21,8 @@ extension NativeCodeEditorView.Coordinator {
         changeInLength delta: Int
     ) {
         guard editedMask.contains(.editedCharacters) else { return }
+        // Who knows where the other carets belong now sets them again.
+        textView?.selectionsWithCarets = nil
         lineIndex.applyEdit(editedRange: editedRange, changeInLength: delta, in: textStorage.mutableString)
         documentView?.textDidChange(in: editedRange, changeInLength: delta)
     }

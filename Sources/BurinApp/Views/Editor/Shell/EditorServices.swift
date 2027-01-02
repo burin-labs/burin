@@ -57,6 +57,27 @@ final class EditorServices: ObservableObject {
         let count = commandViews[name, default: 0] + change
         commandViews[name] = count > 0 ? count : nil
         ProjectWindows.shared.updateCommands()
+        if name == .focusAIChatInput { insertWaitingTexts() }
+    }
+
+    /// Texts for the message box, which may not be on screen yet.
+    private var textsForMessageBox: [String] = []
+
+    /// Adds to what is in the message box. Only the person sends it.
+    func fillMessageBox(_ text: String) {
+        textsForMessageBox.append(text)
+        insertWaitingTexts()
+    }
+
+    private func insertWaitingTexts() {
+        DispatchQueue.main.async { [self] in
+            guard commandViews[.focusAIChatInput] != nil, !textsForMessageBox.isEmpty else { return }
+            let text = textsForMessageBox.joined(separator: "\n")
+            textsForMessageBox = []
+            NotificationCenter.default.post(
+                name: .focusAIChatInput, object: conversation, userInfo: [AssistiveCommandUserInfoKey.insertText: text]
+            )
+        }
     }
 
     let documents = OpenDocuments()
@@ -64,6 +85,23 @@ final class EditorServices: ObservableObject {
     let caret = EditorCaret()
     let paneSizes = WorkbenchPaneSizes(LayoutPreference.load())
     let windowButtonSpace = WindowButtonSpace()
+
+    private var heldRunConfigurations: RunConfigurationManager?
+    /// A test can hold the search, and with it the opening of a project.
+    var detectRunConfigurations: RunConfigurationManager.ConfigurationDetector = { RunConfigurationDetector().detect(in: $0) }
+
+    /// The run configurations of a project, which all windows on it share. Two
+    /// lists would save over each other. A window opens its project only after
+    /// it appears, so it is among the open ones by then. Asking for another
+    /// project's list lets go of this window's hold on the last, no other's.
+    func runConfigurations(in projectRoot: String) -> RunConfigurationManager {
+        let path = (projectRoot as NSString).standardizingPath
+        let held = [heldRunConfigurations] + ProjectWindows.shared.open.map(\.heldRunConfigurations)
+        let manager = held.lazy.compactMap { $0 }.first { $0.projectPath == path }
+            ?? RunConfigurationManager(projectRoot: path, detectConfigurations: detectRunConfigurations)
+        heldRunConfigurations = manager
+        return manager
+    }
 
     private var isWindowClosed = false
     /// The user was asked about this window's unsaved files.
@@ -120,6 +158,7 @@ extension EditorView {
     var harnNotebook: HarnNotebook { services.harnNotebook }
     var harnNotebookRunner: HarnNotebookRunner { services.harnNotebookRunner }
     var caret: EditorCaret { services.caret }
+    var runConfigurations: RunConfigurationManager? { fileSystem.rootPath.map { services.runConfigurations(in: $0) } }
     var openDocuments: OpenDocuments { services.documents }
     var selectedFilePath: String? {
         get { services.selection.path }

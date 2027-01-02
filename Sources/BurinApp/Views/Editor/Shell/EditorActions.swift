@@ -701,7 +701,7 @@ extension EditorView {
             && !isHomeTabActive
     }
 
-    func configureConversation() async {
+    func configureConversation() {
         guard let workspace = fileSystem.workspace else { return }
         let root = workspace.primary.path
         lspManager.configure(projectRoot: root)
@@ -719,15 +719,15 @@ extension EditorView {
         if !conversation.entries.isEmpty {
             conversation.compressHistoryIfNeeded()
         }
-        // Last, because it walks the project tree: everything above is cheap
-        // and should land before the launcher finishes detecting (bc#6610).
-        await RunConfigurationManager.shared.loadForProject(root)
+        // Saved commands are there at once. Nothing waits for the search for
+        // others: it walks the project and asks Harn, which may not answer.
+        let runConfigurations = services.runConfigurations(in: root)
+        Task { await runConfigurations.findConfigurations() }
     }
 
     func launchPreferredRunConfiguration() {
         guard canLaunchProjectCommand() else { return }
-        let manager = RunConfigurationManager.shared
-        guard let config = manager.configurationToRun(in: fileSystem.rootPath, activeFilePath: selectedFilePath) else {
+        guard let config = runConfigurations?.configurationToRun(activeFilePath: selectedFilePath) else {
             // Where one is made.
             if fileSystem.rootPath == nil { NSSound.beep() } else { showRunConfigurationEditor = true }
             return
@@ -749,7 +749,7 @@ extension EditorView {
         showTerminal = true
         bottomPanelTab = .terminal
         terminalTabManager.launch(request)
-        RunConfigurationManager.shared.selectConfiguration(id: config.id)
+        runConfigurations?.selectConfiguration(id: config.id)
     }
 
     func canLaunchProjectCommand() -> Bool {

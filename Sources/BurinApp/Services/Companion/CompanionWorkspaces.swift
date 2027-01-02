@@ -83,6 +83,7 @@ final class CompanionWorkspaces {
             try HarnCanonicalSessionStore(projectRoot: URL(fileURLWithPath: root)).listSessions()
         }.value
         guard stored.contains(where: { $0.id == id }) else { return nil }
+        ProjectServices.existing(at: root)?.chatHistory.cleanUp?.openedSessions.insert(id)
         let client = try await Self.canonicalClient(projectRoot: root)
         let timeline = try await client.fetchCanonicalSessionTimeline(sessionID: id)
         let history = try? await client.fetchCanonicalHistoryBoundaries(sessionID: id)
@@ -106,6 +107,7 @@ final class CompanionWorkspaces {
               ) else {
             throw LocalAgentServerError.transport("The saved-session runtime is unavailable.")
         }
+        await ProjectServices.existing(at: projectRoot)?.chatHistory.cleanUp?.makeWay()
         return try await ProjectSessionServer.shared.client(for: .init(
             projectRoot: serverRoot(projectRoot), pipelinePath: pipeline, harnBinaryPath: binary, privacyProfile: profile
         ))

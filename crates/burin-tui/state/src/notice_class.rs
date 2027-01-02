@@ -22,8 +22,8 @@ use crate::transcript_density_generated::{DEMOTED_CODES, PROMOTABLE_PREFIX, PROM
 use crate::TranscriptDensity;
 
 pub use crate::transcript_density_generated::{
-    BURIN_APPROVAL_CODE, BURIN_FIRST_RUN_CODE, BURIN_GOAL_OUTCOME_CODE, BURIN_REFERENCE_CODE,
-    BURIN_REVIEW_DETAIL_CODE, BURIN_STEER_ACCEPTED_CODE, BURIN_TURN_CANCELLED_CODE,
+    BURIN_APPROVAL_CODE, BURIN_FIRST_RUN_CODE, BURIN_REFERENCE_CODE, BURIN_REVIEW_DETAIL_CODE,
+    BURIN_STEER_ACCEPTED_CODE, BURIN_TURN_CANCELLED_CODE,
 };
 
 /// How much a notice matters to the person reading the transcript.

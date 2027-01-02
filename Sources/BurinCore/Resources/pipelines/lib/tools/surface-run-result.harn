@@ -152,35 +152,28 @@ type RunCommandEntry = {
 /** The `run` parameters that name the command to execute and where. */
 fn run_command_parameters() -> dict {
   return {
-    command: {
-      type: "string",
-      description: "Exact shell command; mutually exclusive with `intent`.",
-      required: false,
-    },
+    command: {type: "string", description: "Exact shell command.", required: false},
     argv: {
       type: "array",
       items: {type: "string"},
-      description:
-        "Structured argv executed without shell parsing; prefer for args with whitespace/quotes. Mutually exclusive with command/commands/intent.",
+      description: "Arguments run without a shell; prefer for whitespace/quotes.",
       required: false,
     },
     commands: {
       type: "array",
       items: schema_to_json_schema(schema_of(RunCommandEntry)),
       description:
-        "Independent command fanout: [{command|argv, label?, cwd?, timeout_ms?}], max 6. Mutually exclusive with command/argv/intent/background.",
+        "Up to 6 independent commands run in parallel. Cannot be combined with `background`.",
       required: false,
     },
     intent: {
       type: "string",
-      description:
-        "Workflow name, such as `test`, `build`, `lint`, or a learned `codegen`; resolves the project's command in `cwd`.",
+      description: "`test`, `build`, `lint`, or a learned name such as `codegen`.",
       required: false,
     },
     filter: {
       type: "string",
-      description:
-        "Test name/path pattern for `intent: \"test\"`, mapped to the runner's flag (`-k`, `-run`, `--filter`, `-t`, …).",
+      description: "Test name/path pattern for `intent: \"test\"`.",
       required: false,
     },
     target: {type: "string", description: "Build target for `intent: \"build\"`.", required: false},
@@ -191,20 +184,11 @@ fn run_command_parameters() -> dict {
     },
     cwd: {
       type: "string",
-      description:
-        "Workspace-relative working directory; also used for `intent` ecosystem detection. Defaults to the workspace root.",
+      description: "Workspace-relative directory; defaults to the workspace root.",
       required: false,
     },
-    timeout_ms: {
-      type: "number",
-      description: "Optional timeout in milliseconds. Defaults to 60000.",
-      required: false,
-    },
-    reason: {
-      type: "string",
-      description: "Optional short reason for command-policy audit context.",
-      required: false,
-    },
+    timeout_ms: {type: "number", description: "Default 60000.", required: false},
+    reason: {type: "string", description: "Why, in a few words.", required: false},
   }
 }
 
@@ -220,18 +204,18 @@ fn run_control_parameters() -> dict {
       additionalProperties: {type: "string"},
       required: false,
       description:
-        "Map command environment names to available session input names, such as {SERVICE_KEY: SERVICE_KEY}. Values resolve privately. Use one foreground command; website-restricted secrets cannot be used by commands.",
+        "Map environment names to session input names, such as {SERVICE_KEY: SERVICE_KEY}. Use one foreground command; website-restricted secrets cannot be used by commands.",
     },
     background: {
       type: "boolean",
       description:
-        "Start in background and return a handle; observe with poll_command/wait_command, cancel with kill_command.",
+        "Return a handle at once; use poll_command, wait_command, or kill_command with it.",
       required: false,
     },
     prior_finding: {
       type: "string",
       description:
-        "Review mode only: the fingerprint of a prior finding listed in the prompt. Dispatches that finding's recorded command byte for byte, so nothing has to be copied. Mutually exclusive with command/argv/commands/intent.",
+        "Review mode only: fingerprint of a prior finding in the prompt; runs its recorded command. Pass no other command with it.",
       required: false,
     },
   }

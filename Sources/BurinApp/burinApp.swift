@@ -26,7 +26,7 @@ struct BurinCodeApp: App {
         // macOS 14 — they wait for state restoration or an explicit open.
         // After `pkill -KILL` (no graceful save), restoration silently no-ops
         // and the app sits in its run loop with no window or Dock icon.
-        WindowGroup(for: String?.self) { $projectPath in
+        WindowGroup(id: ProjectWindows.sceneID, for: String?.self) { $projectPath in
             EditorView(initialProjectPath: projectPath ?? nil, launchOptions: launchOptions)
                 // (`projectPath ?? nil` is intentional — the binding is
                 // `String??`, the outer optional comes from the binding
@@ -55,7 +55,7 @@ struct BurinCodeApp: App {
 
         .commands {
             // File menu
-            CommandGroup(after: .newItem) {
+            CommandGroup(replacing: .newItem) {
                 FileMenuItems()
             }
 
@@ -198,12 +198,14 @@ func commandItem(_ title: String, notification name: Notification.Name) -> Comma
     CommandMenuItem(title: title, name: name, defaultKey: nil)
 }
 
-/// Burin's part of the File menu, below New Window.
+/// The File menu down to Import. The system's New Window would take Command-N.
 struct FileMenuItems: View {
     @ObservedObject private var recentProjects = RecentProjectsManager.shared
     @ObservedObject private var windows = ProjectWindows.shared
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
+        Button(L10n.Menu.newWindow) { openWindow(id: ProjectWindows.sceneID) }
         menuItem(notification: .openFolder, shortcut: "o")
         commandItem(L10n.Worktrees.addWorkspaceRoot, notification: .addRootToWorkspace)
         commandItem(L10n.Worktrees.reanchorWorkspace, notification: .reanchorWorkspace)
@@ -266,7 +268,7 @@ struct ViewMenuItems: View {
 
     var body: some View {
         menuItem(notification: .toggleFileSidebar, shortcut: "s", modifiers: [.command, .control])
-        menuItem(notification: .toggleTerminal, shortcut: "`")
+        menuItem(notification: .toggleTerminal, shortcut: "`", modifiers: .control)
         menuItem(notification: .newTerminalTab, shortcut: "t", modifiers: [.command, .shift])
         menuItem(notification: .toggleSidebar, shortcut: "b")
         menuItem(notification: .toggleBlame, shortcut: "b", modifiers: [.command, .option])
@@ -278,7 +280,7 @@ struct ViewMenuItems: View {
 
         Divider()
 
-        menuItem(notification: .toggleDebugBar, shortcut: "d", modifiers: [.command, .option])
+        commandItem(L10n.Menu.showDebugBar, notification: .toggleDebugBar)
         menuItem(notification: .toggleSessionPane, shortcut: "s", modifiers: [.command, .option])
         menuItem(notification: .showHarnLogs, shortcut: "l", modifiers: [.command, .option])
         menuItem(notification: .togglePerformanceOverlay, shortcut: "p", modifiers: [.command, .option])
@@ -784,6 +786,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
             }
         }
 
+        NotificationManager.shared.reportLinkedFolders()
+
         // Register bundled fonts (e.g. JetBrains Mono Nerd Font)
         FontManager.shared.registerBundledFonts()
         let canUseNotifications = !EditorAutomationSettings.isEnabled && SystemNotificationSupport.canUseUserNotifications()
@@ -793,7 +797,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
             logger.info("Skipping UserNotifications setup because Burin is not running from an app bundle")
         }
 
-        // Start periodic auto-save
         AutoSaveService.shared.start()
 
         NSApplication.shared.servicesProvider = servicesProvider
@@ -916,6 +919,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         // PersistentSessionRegistry has fsync'd the final snapshot before
         // we return from this delegate method and the process exits.
         HarnSessionRegistry.shared.persistentCache?.flush()
+        // What was learned about a project may still be on its way to disk.
+        MetadataStorage.shared.waitForOpenSaves(upTo: 1)
         // A Harn child keeps running a busy turn after its stdin closes, so
         // stop every child this IDE launched instead of orphaning it.
         ChildProcessLaunch.terminateLiveChildren()

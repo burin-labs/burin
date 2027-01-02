@@ -123,5 +123,8 @@
   "Time limit reached": "時間上限に達しました",
   "{provider} rejected your API key. Replace it using {keyLocation}, or {modelAction}, then resend the message.": "{provider}がAPIキーを拒否しました。{keyLocation}でキーを置き換えるか、{modelAction}を行ってから、メッセージを再送信してください。",
   "{provider} rejected your API key. Replace it or change models.": "{provider}がAPIキーを拒否しました。キーを置き換えるか、モデルを変更してください。",
-  "The model provider": "モデルプロバイダー"
+  "The model provider": "モデルプロバイダー",
+  "Stopped at the step limit.": "ステップ数の上限で停止しました。",
+  "The run ended, but its checks did not pass.": "実行は終了しましたが、チェックに合格していません。",
+  " `{command}` still fails.": " `{command}` はまだ失敗しています。"
 }

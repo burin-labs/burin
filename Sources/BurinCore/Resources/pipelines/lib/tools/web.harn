@@ -20,10 +20,7 @@ import { host_credentials_get } from "../host/credentials"
 import { host_pipeline_input, host_task } from "../host/runtime"
 import { WEB_SUMMARIZER_CALL_ROLE, with_call_role } from "../runtime/call-roles"
 import { apply_model_role_defaults, sanitize_model_route_options } from "../runtime/model-selection"
-import {
-  catalog_provider_classification,
-  escalation_read_catalog,
-} from "../runtime/smart-escalation"
+import { catalog_provider_classification, read_provider_catalog } from "../runtime/provider-catalog"
 import {
   ToolHandlerDispatchResult,
   tool_handler_completed,
@@ -130,7 +127,7 @@ pub fn web_summarizer_options(harness: Harness) -> dict {
   let opts: dict = {temperature: 0.0, max_tokens: 2400, timeout_ms: 60000}
   const override_model = (harness.env.get("BURIN_SUMMARIZER_MODEL") ?? "").trim()
   const override_provider = (harness.env.get("BURIN_SUMMARIZER_PROVIDER") ?? "").trim()
-  const catalog = escalation_read_catalog(pick(harness, ["fs", "env"]))
+  const catalog = read_provider_catalog(pick(harness, ["fs", "env"]))
   const route = web_summarizer_route(
     harness.llm,
     catalog,

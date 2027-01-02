@@ -72,7 +72,7 @@ struct TestbenchReplaySidebarView: View {
                 .foregroundColor(.secondary)
             Text("No recorded runs")
                 .font(.burin(BurinFontSize.body, weight: .semibold))
-            Text("Record a run above. Runs saved in this project's .harn-runs folder also appear here.")
+            Text("Record a run above. Older runs in this project's .harn-runs folder are no longer listed.")
                 .font(.burin(BurinFontSize.body))
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)

@@ -100,6 +100,12 @@ public final class DashboardStore: @unchecked Sendable {
         return url
     }
 
+    public func saveWidgetManifest(_ data: Data, widgetID: String) throws {
+        _ = try widgetManifestURL(widgetID: widgetID)
+        let path = "\(Self.directorySubpath)/widgets/\(widgetID)/manifest.json"
+        try ProjectHousekeeping.write(data, to: path, in: projectRoot.path)
+    }
+
     public func load() -> DashboardStoreLoadResult {
         queue.sync { loadUnlocked() }
     }
@@ -149,14 +155,6 @@ public final class DashboardStore: @unchecked Sendable {
     @discardableResult
     public func apply(_ event: DashboardEvent) throws -> DashboardDocument {
         try queue.sync { try applyUnlocked(event) }
-    }
-
-    public func clear() throws {
-        try queue.sync {
-            if fileManager.fileExists(atPath: homeDirectoryURL.path) {
-                try fileManager.removeItem(at: homeDirectoryURL)
-            }
-        }
     }
 
     private var homeDirectoryURL: URL {
@@ -353,21 +351,9 @@ public final class DashboardStore: @unchecked Sendable {
     }
 
     private func appendEventUnlocked(_ event: DashboardEvent) throws {
-        try ensureHomeDirectory()
         do {
-            let data = try eventEncoder.encode(event)
-            if !fileManager.fileExists(atPath: eventLogURL.path) {
-                _ = fileManager.createFile(atPath: eventLogURL.path, contents: nil)
-            }
-            guard let handle = FileHandle(forWritingAtPath: eventLogURL.path) else {
-                throw DashboardStoreError.persistFailed("Could not open event log for writing.")
-            }
-            defer { handle.closeFile() }
-            handle.seekToEndOfFile()
-            handle.write(data)
-            handle.write(Data([0x0A]))
-        } catch let error as DashboardStoreError {
-            throw error
+            let line = try eventEncoder.encode(event) + Data([0x0A])
+            try ProjectHousekeeping.append(line, to: "\(Self.directorySubpath)/\(eventLogURL.lastPathComponent)", in: projectRoot.path)
         } catch {
             throw DashboardStoreError.persistFailed(String(describing: error))
         }
@@ -377,7 +363,7 @@ public final class DashboardStore: @unchecked Sendable {
         try ensureHomeDirectory()
         do {
             let data = try snapshotEncoder.encode(document)
-            try data.write(to: dashboardURL, options: .atomic)
+            try ProjectHousekeeping.write(data, to: "\(Self.directorySubpath)/\(dashboardURL.lastPathComponent)", in: projectRoot.path)
         } catch {
             throw DashboardStoreError.persistFailed(String(describing: error))
         }
@@ -385,7 +371,7 @@ public final class DashboardStore: @unchecked Sendable {
 
     private func ensureHomeDirectory() throws {
         do {
-            try fileManager.createDirectory(at: homeDirectoryURL, withIntermediateDirectories: true)
+            try ProjectHousekeeping.makeFolder(Self.directorySubpath, in: projectRoot.path)
         } catch {
             throw DashboardStoreError.persistFailed(String(describing: error))
         }

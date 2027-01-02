@@ -155,7 +155,8 @@ fn scripted_turn(
               .to_list(),
             asked: len(activity),
             questions: len(
-              harness.testing.calls().filter({ made -> made?.capability == "interaction" }).to_list(),
+              harness.testing.calls().filter({ made -> made?.capability == "interaction" })
+                .to_list(),
             ),
           }
         },
@@ -255,7 +256,8 @@ pipeline test_yes_to_the_agents_offer_is_not_asked_about_again(harness: Harness)
         scope: "agent.main",
         consume: "sticky",
         match: "*",
-        text: "<user_response>total adds one too many.\n\nShall I fix it?</user_response><done>##DONE##</done>",
+        text:
+          "<user_response>total adds one too many.\n\nShall I fix it?</user_response><done>##DONE##</done>",
       }
       const turn = { task, rows ->
         scripted_turn(harness, root, session_id, task, rows, "", "Only answer")

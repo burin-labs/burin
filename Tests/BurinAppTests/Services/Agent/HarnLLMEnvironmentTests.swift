@@ -57,7 +57,6 @@ final class HarnLLMEnvironmentTests: XCTestCase {
         let resolution = await HarnLLMEnvironment.resolve(
             providerName: selected.name,
             modelName: "fixture-model",
-            includeEscalationCandidates: true,
             modelSource: .fixture,
             credentialProjector: projector
         )
@@ -119,6 +118,36 @@ final class HarnLLMEnvironmentTests: XCTestCase {
         XCTAssertEqual(resolution.route.runtimeProvider, env["HARN_LLM_PROVIDER"])
     }
 
+    func testOnlyAModelOnThisMacIsLeftToHarnsTimeLimit() async throws {
+        let keys = ["OLLAMA_HOST", "HARN_LLM_TIMEOUT"]
+        let prior = keys.map { key in getenv(key).map { String(cString: $0) } }
+        defer {
+            for (key, value) in zip(keys, prior) {
+                if let value { setenv(key, value, 1) } else { unsetenv(key) }
+            }
+        }
+        unsetenv("HARN_LLM_TIMEOUT")
+        let hosted = try XCTUnwrap(ProviderRegistry.shared.providers().first(where: \.requiresAPIKey))
+        func limit(_ provider: String, server: String) async -> String? {
+            setenv("OLLAMA_HOST", server, 1)
+            return await HarnLLMEnvironment.build(
+                providerName: provider,
+                credentialProjector: RecordingProviderCredentialProjector(),
+                requestLimitSeconds: 180
+            )["HARN_LLM_TIMEOUT"]
+        }
+
+        let here = await limit("ollama", server: "http://127.0.0.1:11439")
+        let otherComputer = await limit("ollama", server: "http://models.example.com:11434")
+        let online = await limit(hosted.name, server: "http://127.0.0.1:11439")
+        setenv("HARN_LLM_TIMEOUT", "900", 1)
+        let named = await limit("ollama", server: "http://127.0.0.1:11439")
+        XCTAssertNil(here)
+        XCTAssertEqual(named, "900", "a limit set when starting Burin must reach the session")
+        XCTAssertEqual(otherComputer, "180")
+        XCTAssertEqual(online, "180")
+    }
+
     func testOneShotBuildIncludesOnlySelectedProviderCredential() async throws {
         let providers = ProviderRegistry.shared.providers().filter {
             $0.requiresAPIKey && !$0.authEnvKeys.isEmpty
@@ -152,50 +181,6 @@ final class HarnLLMEnvironmentTests: XCTestCase {
         XCTAssertNil(
             env[unrelatedKey],
             "a one-shot session must not receive another configured provider's credential"
-        )
-    }
-
-    func testAgentBuildIncludesConfiguredEscalationCandidateCredential() async throws {
-        let providers = ProviderRegistry.shared.providers().filter {
-            $0.requiresAPIKey && !$0.authEnvKeys.isEmpty
-        }
-        let selected = try XCTUnwrap(providers.first)
-        let candidate = try XCTUnwrap(providers.dropFirst().first {
-            $0.authEnvKeys.first != selected.authEnvKeys.first
-        })
-        let selectedKey = try XCTUnwrap(selected.authEnvKeys.first)
-        let candidateKey = try XCTUnwrap(candidate.authEnvKeys.first)
-        let selectedValue = "selected-\(UUID().uuidString)"
-        let candidateValue = "candidate-\(UUID().uuidString)"
-        setenv(selectedKey, selectedValue, 1)
-        setenv(candidateKey, candidateValue, 1)
-        defer {
-            unsetenv(selectedKey)
-            unsetenv(candidateKey)
-        }
-        let projector = RecordingProviderCredentialProjector()
-
-        let env = await HarnLLMEnvironment.build(
-            providerName: selected.name,
-            includeEscalationCandidates: true,
-            credentialProjector: projector
-        )
-
-        XCTAssertTrue(try XCTUnwrap(env[selectedKey]).hasPrefix("harn-secret://"))
-        XCTAssertTrue(
-            try XCTUnwrap(env[candidateKey]).hasPrefix("harn-secret://"),
-            "the full agent must declare usable candidates before Harn ranks its escalation target"
-        )
-        XCTAssertFalse(env.values.contains(selectedValue))
-        XCTAssertFalse(env.values.contains(candidateValue))
-        XCTAssertEqual(projector.credentials[selectedKey], selectedValue)
-        XCTAssertEqual(projector.credentials[candidateKey], candidateValue)
-        let credentialKeys = Set(providers.flatMap(\.authEnvKeys))
-        XCTAssertTrue(
-            env.allSatisfy { key, value in
-                !credentialKeys.contains(key) || value.hasPrefix("harn-secret://")
-            },
-            "every provider credential admitted to the Harn session must be an opaque reference"
         )
     }
 

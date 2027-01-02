@@ -29,7 +29,7 @@ extension EditorView {
         let targetName = URL(fileURLWithPath: envelope.targetPrimaryPath, isDirectory: true).lastPathComponent
         let chat = conversation.chatHistory.createConversation(title: "Handoff: \(targetName)")
         conversation.seedHandoff(envelope)
-        conversation.savedConversationID = chat
+        conversation.savedChatID = chat
         openEditorLocation(from: envelope, in: workspace)
         showLLMPanel = true
     }

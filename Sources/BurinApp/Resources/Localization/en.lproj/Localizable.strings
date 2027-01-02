@@ -28,6 +28,8 @@
 "See what agents were allowed to do in this project." = "See what agents were allowed to do in this project.";
 "Show in sidebar" = "Show in sidebar";
 "Show which files a rewind restores and ask first, or rewind straight away. A rewind that would keep a file or cannot undo something still asks." = "Show which files a rewind restores and ask first, or rewind straight away. A rewind that would keep a file or cannot undo something still asks.";
+"Use your GitHub login for gh commands" = "Use your GitHub login for gh commands";
+"Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats." = "Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats.";
 "When you rewind to a message" = "When you rewind to a message";
 "\"Hello, \\(name)!\"" = "\"Hello, \\(name)!\"";
 "#%lld" = "#%1$lld";
@@ -36,7 +38,6 @@
 "$/run" = "$/run";
 "%@" = "%1$@";
 "%@\n\n%@\n\n%@" = "%1$@\n\n%2$@\n\n%3$@";
-"%@\n\nThis was raw model output, not a confirmed tool execution." = "%1$@\n\nThis was raw model output, not a confirmed tool execution.";
 "%@\n%@" = "%1$@\n%2$@";
 "%@ %@" = "%1$@ %2$@";
 "%@ %@: %@" = "%1$@ %2$@: %3$@";
@@ -80,7 +81,6 @@
 "%@ publishes that it trains on API traffic." = "%1$@ publishes that it trains on API traffic.";
 "%@ saved" = "%1$@ saved";
 "%@ setup: %@" = "%1$@ setup: %2$@";
-"%@ streaming" = "%1$@ streaming";
 "%@ token context" = "%1$@ token context";
 "%@ tokens" = "%1$@ tokens";
 "%@ total" = "%1$@ total";
@@ -516,7 +516,6 @@
 "Automatically insert closing ), ], }, \", ', ` when typing opening characters." = "Automatically insert closing ), ], }, \", ', ` when typing opening characters.";
 "Automatically open each file and line the agent touches" = "Automatically open each file and line the agent touches";
 "Automatically run the configured formatter when you save a file (Cmd+S)." = "Automatically run the configured formatter when you save a file (Cmd+S).";
-"Automatically use cheaper models for simple tasks like explanations and summaries." = "Automatically use cheaper models for simple tasks like explanations and summaries.";
 "Autonomy ceiling" = "Autonomy ceiling";
 "Autonomy tier" = "Autonomy tier";
 "Available guidance" = "Available guidance";
@@ -899,6 +898,8 @@
 "Could not save privacy choices. Check that your Burin settings file is writable." = "Could not save privacy choices. Check that your Burin settings file is writable.";
 "Could not save your note: no session is running." = "Could not save your note: no session is running.";
 "Could not save your note: this agent does not support audit notes." = "Could not save your note: this agent does not support audit notes.";
+"Burin can't save its data for this project" = "Burin can't save its data for this project";
+"%@ is a link. Replace it with a real folder." = "%1$@ is a link. Replace it with a real folder.";
 "Could not write theme file: %@" = "Could not write theme file: %1$@";
 "Couldn't load the marketplace" = "Couldn't load the marketplace";
 "Craft what you love." = "Craft what you love.";
@@ -1547,7 +1548,7 @@
 "Instructions" = "Instructions";
 "Intent" = "Intent";
 "Interaction" = "Interaction";
-"Interval" = "Interval";
+"Longest wait" = "Longest wait";
 "Invalid" = "Invalid";
 "Invalid GitHub API URL" = "Invalid GitHub API URL";
 "Invalid HITL MCP response payload." = "Invalid HITL MCP response payload.";
@@ -1751,7 +1752,6 @@
 "Model call %lld" = "Model call %1$lld";
 "Model call %lld, %@%@%@" = "Model call %1$lld, %2$@%3$@%4$@";
 "Model calls avoided" = "Model calls avoided";
-"Model draft" = "Model draft";
 "Model history projected" = "Model history projected";
 "Model is pinned by the persona policy." = "Model is pinned by the persona policy.";
 "Model items per pass: %lld" = "Model items per pass: %1$lld";
@@ -1813,6 +1813,7 @@
 "New Folder..." = "New Folder...";
 "New Project..." = "New Project...";
 "New Terminal Tab" = "New Terminal Tab";
+"New Window" = "New Window";
 "New approval requests will appear here." = "New approval requests will appear here.";
 "New chat" = "New chat";
 "Outline" = "Outline";
@@ -2031,7 +2032,7 @@
 "Ollama performance" = "Ollama performance";
 "Omitted" = "Omitted";
 "On" = "On";
-"On a timer" = "On a timer";
+"While typing" = "While typing";
 "On another computer" = "On another computer";
 "On this Mac" = "On this Mac";
 "On this Mac only" = "On this Mac only";
@@ -2272,7 +2273,6 @@
 "Plan step count" = "Plan step count";
 "Plan without executing" = "Plan without executing";
 "Plan-only" = "Plan-only";
-"Planned action" = "Planned action";
 "Play a subtle system sound when an agent run completes, fails, or is cancelled." = "Play a subtle system sound when an agent run completes, fails, or is cancelled.";
 "Play sound" = "Play sound";
 "Port" = "Port";
@@ -2901,7 +2901,6 @@
 "Show or hide replace controls" = "Show or hide replace controls";
 "Show or hide replace options" = "Show or hide replace options";
 "Show or hide the assistant" = "Show or hide the assistant";
-"Show or hide the debug bar" = "Show or hide the debug bar";
 "Show or hide the diff" = "Show or hide the diff";
 "Show or hide the document symbol outline" = "Show or hide the document symbol outline";
 "Show or hide the performance overlay" = "Show or hide the performance overlay";
@@ -2966,7 +2965,6 @@
 "Slice review" = "Slice review";
 "Slices" = "Slices";
 "Slowest step" = "Slowest step";
-"Smart model routing" = "Smart model routing";
 "Snapshot" = "Snapshot";
 "Snapshot taken %@" = "Snapshot taken %1$@";
 "Snapshot taken — never" = "Snapshot taken — never";
@@ -3887,7 +3885,7 @@
 "You stopped the recording." = "You stopped the recording.";
 "Check command, such as make test" = "Check command, such as make test";
 "The run passes when this command exits 0 in the agent's copy of the project." = "The run passes when this command exits 0 in the agent's copy of the project.";
-"Record a run above. Runs saved in this project's .harn-runs folder also appear here." = "Record a run above. Runs saved in this project's .harn-runs folder also appear here.";
+"Record a run above. Older runs in this project's .harn-runs folder are no longer listed." = "Record a run above. Older runs in this project's .harn-runs folder are no longer listed.";
 "This project isn't trusted, so the agent can read it but can't change its files." = "This project isn't trusted, so the agent can read it but can't change its files.";
 "Looking up how this project is checked…" = "Looking up how this project is checked…";
 "Your command. Leave it empty to record with no check." = "Your command. Leave it empty to record with no check.";
@@ -3980,6 +3978,8 @@
 "%@ is read-only" = "%1$@ is read-only";
 "Overwrite it anyway? It stays read-only afterwards." = "Overwrite it anyway? It stays read-only afterwards.";
 "Overwrite" = "Overwrite";
+"Loading chats…" = "Loading chats…";
+"Your saved chats could not be loaded. They are still on this Mac, and you can start a new one." = "Your saved chats could not be loaded. They are still on this Mac, and you can start a new one.";
 "This chat’s messages could not be loaded. They are still saved on this Mac." = "This chat’s messages could not be loaded. They are still saved on this Mac.";
 "“%@” could not be deleted. It is still saved on this Mac." = "“%@” could not be deleted. It is still saved on this Mac.";
 "“%@” could not be renamed." = "“%@” could not be renamed.";
@@ -3997,9 +3997,3 @@
 "Stop Reply" = "Stop Reply";
 "%@ is open with unsaved changes" = "%1$@ is open with unsaved changes";
 "Choose another name or folder, or cancel and save that file first." = "Choose another name or folder, or cancel and save that file first.";
-"Burin could not tell whether the goal was met." = "Burin could not tell whether the goal was met.";
-"Goal met." = "Goal met.";
-"Goal not met." = "Goal not met.";
-"Goal not met: %lld of %lld requirements." = "Goal not met: %1$lld of %2$lld requirements.";
-"Goal partly met." = "Goal partly met.";
-"Goal partly met: %lld of %lld requirements." = "Goal partly met: %1$lld of %2$lld requirements.";

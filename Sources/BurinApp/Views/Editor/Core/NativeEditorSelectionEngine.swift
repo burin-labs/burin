@@ -260,12 +260,12 @@ enum NativeEditorSelectionEngine {
     }
 
     static func replacementPlan(
-        in text: String,
+        textLength: Int,
         selections: [NSRange],
-        replacements: [String]
+        replacements: [String],
+        caretsBeforeEnd: [Int] = []
     ) -> NativeEditorReplacementPlan? {
-        let nsText = text as NSString
-        let ranges = normalizedRanges(selections, textLength: nsText.length)
+        let ranges = normalizedRanges(selections, textLength: textLength)
         guard !ranges.isEmpty, !replacements.isEmpty else { return nil }
 
         let replacementStrings: [String]
@@ -277,9 +277,9 @@ enum NativeEditorSelectionEngine {
 
         var delta = 0
         var resultingSelections: [NSRange] = []
-        for (range, replacement) in zip(ranges, replacementStrings) {
+        for (index, (range, replacement)) in zip(ranges, replacementStrings).enumerated() {
             let replacementLength = (replacement as NSString).length
-            let location = range.location + delta + replacementLength
+            let location = range.location + delta + replacementLength - (caretsBeforeEnd.indices.contains(index) ? caretsBeforeEnd[index] : 0)
             resultingSelections.append(NSRange(location: location, length: 0))
             delta += replacementLength - range.length
         }
@@ -289,7 +289,7 @@ enum NativeEditorSelectionEngine {
         }
         return NativeEditorReplacementPlan(
             operations: operations,
-            resultingSelections: normalizedRanges(resultingSelections, textLength: nsText.length + delta)
+            resultingSelections: normalizedRanges(resultingSelections, textLength: textLength + delta)
         )
     }
 
@@ -298,7 +298,7 @@ enum NativeEditorSelectionEngine {
         selections: [NSRange],
         replacements: [String]
     ) -> (text: String, selections: [NSRange]) {
-        guard let plan = replacementPlan(in: text, selections: selections, replacements: replacements) else {
+        guard let plan = replacementPlan(textLength: text.utf16.count, selections: selections, replacements: replacements) else {
             return (text, selections)
         }
         let mutable = NSMutableString(string: text)
@@ -316,16 +316,16 @@ enum NativeEditorSelectionEngine {
         let nsText = text as NSString
         let current = normalizedRanges(selections, textLength: nsText.length)
         if current.contains(where: { $0.length > 0 }) {
-            return current.filter { $0.length > 0 }
+            return current
         }
 
-        let ranges = current.compactMap { range -> NSRange? in
+        let ranges = current.map { range -> NSRange in
             switch direction {
             case .backward:
-                guard range.location > 0 else { return nil }
+                guard range.location > 0 else { return range }
                 return nsText.rangeOfComposedCharacterSequence(at: range.location - 1)
             case .forward:
-                guard range.location < nsText.length else { return nil }
+                guard range.location < nsText.length else { return range }
                 return nsText.rangeOfComposedCharacterSequence(at: range.location)
             }
         }
@@ -453,7 +453,7 @@ extension NSTextView {
     }
 
     var burinSelectedRanges: [NSRange] {
-        let ranges = selectedRanges.map(\.rangeValue)
+        let ranges = (self as? NativeEditorTextView)?.selectionsWithCarets ?? selectedRanges.map(\.rangeValue)
         return ranges.isEmpty ? [selectedRange()] : ranges
     }
 
@@ -462,7 +462,8 @@ extension NSTextView {
             ranges,
             textLength: (string as NSString).length
         )
-        let values = (normalized.isEmpty ? [NSRange(location: 0, length: 0)] : normalized).map(NSValue.init(range:))
-        setSelectedRanges(values, affinity: .downstream, stillSelecting: false)
+        let selections = normalized.isEmpty ? [NSRange(location: 0, length: 0)] : normalized
+        if let editor = self as? NativeEditorTextView { return editor.select(selections) }
+        setSelectedRanges(selections.map(NSValue.init(range:)), affinity: .downstream, stillSelecting: false)
     }
 }

@@ -64,6 +64,33 @@ final class FrontWindowCommandTests: XCTestCase {
         XCTAssertEqual(one.services.documents.all[one.path("one.txt")]?.content, "not saved", "unsaved text was lost")
     }
 
+    /// The folder used to stay that of the project opened last, also when its
+    /// window was behind another or closed.
+    func testALinkOpensOnlyFilesOfTheProjectInFront() throws {
+        /// The app notes its project a moment after the window's chat does.
+        func open(_ name: String) throws -> MountedEditorWindow {
+            let window = try openProject(name)
+            XCTAssertTrue(window.wait(60) { ProjectStateManager.shared.projectRoot == window.directory.path }, "\(name) never opened")
+            return window
+        }
+        func mayOpen(_ window: MountedEditorWindow, _ name: String) -> Bool {
+            AssistiveCommandRouter.resolveProjectScopedPath(window.path(name)) != nil
+        }
+        let one = try open("one")
+        let two = try open("two")
+
+        one.bringToFront()
+        XCTAssertTrue(mayOpen(one, "one.txt"))
+        XCTAssertFalse(mayOpen(two, "two.txt"), "a link reached the project behind")
+
+        two.bringToFront()
+        XCTAssertTrue(mayOpen(two, "two.txt"))
+        two.closeKeepingViews()
+        XCTAssertFalse(mayOpen(two, "two.txt"), "a link reached a project whose window is closed")
+        one.closeKeepingViews()
+        XCTAssertFalse(mayOpen(one, "one.txt"), "a link reached a project with no window open")
+    }
+
     /// Explain and Edit with Assistant ask the editors for their selection.
     func testOnlyTheEditorInFrontAnswersForItsSelection() throws {
         for name in ["one", "two"] {
@@ -144,6 +171,24 @@ final class FrontWindowCommandTests: XCTestCase {
         XCTAssertTrue(texts[1].contains("new "), "the file in front was not changed")
     }
 
+    /// Attach Agent has a window of its own. It used to attach to the project
+    /// opened last, wherever that was. No server answers here.
+    func testAnAgentSessionIsAttachedToTheProjectInFront() throws {
+        let one = try openProject("one")
+        let two = try openProject("two")
+        let request = try XCTUnwrap(LocalAgentConversationAttachRequest(
+            sessionID: "session", baseURL: try XCTUnwrap(URL(string: "http://127.0.0.1:1"))
+        ))
+        func notices(_ window: MountedEditorWindow) -> Int {
+            window.services.conversation.entries.count { $0.text.contains("local agent session") }
+        }
+        one.bringToFront()
+        NotificationCenter.default.post(name: .attachLocalAgentSessionToConversation, object: nil, userInfo: request.userInfo)
+        TestWait.until("an answer in a chat") { notices(one) + notices(two) > 0 }
+        XCTAssertGreaterThan(notices(one), 0, "the project in front was not asked")
+        XCTAssertEqual(notices(two), 0, "the project opened last was attached")
+    }
+
     /// A split editor has one that was used last, and that one takes the code.
     func testCodeFromAReplyGoesIntoOneHalfOfASplitEditor() throws {
         let window = try openProject("one")
@@ -164,6 +209,21 @@ final class FrontWindowCommandTests: XCTestCase {
         window.services.documents.all.values.forEach { $0.discardEdits() }
         XCTAssertTrue(texts.first?.contains("new ") == true, "the editor in use was not changed")
         XCTAssertEqual(texts.last, "other", "the other half was changed too")
+    }
+
+    /// While the palette or a menu has the keyboard, it always used to be the left one.
+    func testAnAnswerAppearsInTheHalfOfASplitEditorThatWasUsedLast() throws {
+        let window = try openProject("one")
+        window.open("one.txt")
+        NotificationCenter.default.post(name: .splitEditorRight, object: nil)
+        TestWait.until("both halves") { window.textViews.count == 2 }
+        let host = try XCTUnwrap(window.hosting.window)
+        for (name, half) in zip(["right", "left"], window.textViews.reversed()) {
+            XCTAssertTrue(host.makeFirstResponder(half))
+            TestWait.until("the \(name) half in use") { half.editorCoordinator?.isFocusedPane == true }
+            host.makeFirstResponder(nil)
+            XCTAssertTrue(HoverTooltipWindow.editor(in: host) === half, "not the \(name) half")
+        }
     }
 
     // MARK: -

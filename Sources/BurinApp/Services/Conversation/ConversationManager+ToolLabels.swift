@@ -75,7 +75,7 @@ extension ConversationManager {
         plannerQuestionContinuation = nil
         leaveChat()
         representedSessionID = nil
-        savedConversationID = nil
+        savedChatID = nil
         conversationLogID = nil
         companionStoreRoot = nil
 
@@ -88,7 +88,6 @@ extension ConversationManager {
         pendingPromptImageContent = []
         taskState.clear()
         currentRunRecordPath = nil
-        currentACPSessionId = nil
         currentHarnRegistrySessionId = nil
         pendingSideChatFork = nil
         pendingSideChatParentRegistryId = nil

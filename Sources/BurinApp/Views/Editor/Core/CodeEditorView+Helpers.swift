@@ -73,7 +73,7 @@ extension CodeEditorView {
             onFocus: onFocus,
             gutterData: gutterData,
             selection: selection,
-            highlighter: highlighter,
+            syntax: document.syntax,
             lineIndex: lineIndex
         )
     }

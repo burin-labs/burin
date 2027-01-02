@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::config_file;
+use crate::localization::Locale;
 
 const CONFIG_FILE: &str = "config.json";
 const CONFIG_KEY: &str = "githubCliLogin";
@@ -20,6 +21,25 @@ pub enum GithubCliLoginDecision {
 struct GithubCliLoginConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     decision: Option<GithubCliLoginDecision>,
+}
+
+/// The one question both apps ask, word for word.
+pub struct GithubCliLoginQuestion {
+    pub title: &'static str,
+    pub detail: &'static str,
+    pub allow: &'static str,
+    pub not_now: &'static str,
+}
+
+pub fn question(locale: Locale) -> GithubCliLoginQuestion {
+    GithubCliLoginQuestion {
+        title: locale.translate("Let the agent use your GitHub login?"),
+        detail: locale.translate(
+            "Read-only gh commands, like listing issues, would use your gh login and can see your private repositories. Burin keeps it in memory and gives it to gh alone. Commands that change anything never get it.",
+        ),
+        allow: locale.translate("Allow"),
+        not_now: locale.translate("Not now"),
+    }
 }
 
 /// The saved answer, or `None` when the question has not been answered.

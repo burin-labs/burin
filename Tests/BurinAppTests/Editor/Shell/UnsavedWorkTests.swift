@@ -1,5 +1,6 @@
 import AcceptanceSupport
 import BurinCore
+import LSPClient
 import SwiftUI
 import XCTest
 @testable import BurinApp
@@ -511,6 +512,55 @@ final class UnsavedWorkTests: XCTestCase {
         hover.mouseExited(with: try event(.mouseExited))
     }
 
+    /// A value left behind would keep every type away. The windows are outside
+    /// every screen, because the value is shown.
+    func testAPausedValueGoesWithItsTabAndItsWindow() throws {
+        let debugger = DebugManager.shared
+        let before = (debugger.isPaused, debugger.variables)
+        defer {
+            (debugger.isPaused, debugger.variables) = before
+            HoverTooltipWindow.dismiss()
+        }
+        let other = try open("two")
+        let window = try open("one")
+        for each in [other, window] { each.window.setFrameOrigin(NSPoint(x: -20_000, y: -20_000)) }
+        debugger.isPaused = true
+        debugger.variables = ["Locals": [DAPVariable(name: "saved", value: "5", type: nil, variablesReference: 0)]]
+        func showValue() throws {
+            func editors(_ view: NSView) -> [NativeEditorTextView] {
+                (view as? NativeEditorTextView).map { [$0] } ?? view.subviews.flatMap(editors)
+            }
+            let editor = try XCTUnwrap(editors(try XCTUnwrap(window.window.contentView)).first)
+            let hover = try XCTUnwrap(editor.editorCoordinator?.hoverEvalController)
+            let letter = try XCTUnwrap(editor.layoutManager).boundingRect(
+                forGlyphRange: NSRange(location: 1, length: 1), in: try XCTUnwrap(editor.textContainer))
+            let origin = editor.textContainerOrigin
+            hover.pointerMoved(to: NSPoint(x: letter.midX + origin.x, y: letter.midY + origin.y))
+            wait { HoverTooltipWindow.current?.showsValue == true }
+            XCTAssertEqual(HoverTooltipWindow.current?.showsValue, true)
+        }
+        func assertGone(_ when: String) {
+            XCTAssertNil(HoverTooltipWindow.current, when)
+            for each in [window, other] {
+                HoverTooltipWindow.show(markdown: "```harn\nlet a: int\n```", at: each.window.frame.origin, in: each.window)
+                XCTAssertEqual(HoverTooltipWindow.current?.showsValue, false, when)
+                XCTAssertTrue(HoverTooltipWindow.current?.parent === each.window, when)
+            }
+            HoverTooltipWindow.dismiss()
+        }
+
+        try openFile("one/notes.txt", in: window)
+        settle(0.5)
+        try showValue()
+        try openFile("one/more.txt", in: window)
+        settle(0.5)
+        assertGone("after another tab was opened")
+
+        try showValue()
+        window.window.close()
+        assertGone("after the window closed")
+    }
+
     func testTheCloseButtonAsksAboutUnsavedWork() throws {
         let window = try open("one")
         try edit(window, "one/notes.txt")
@@ -635,7 +685,8 @@ extension UnsavedWorkTests {
             ("Open Folder", { NotificationCenter.default.post(name: .openFolder, object: nil) }),
             ("a folder from Finder or a link", outside(.openProject(path: two))),
             ("a file from Finder or a link", outside(.openFile(path: two + "/notes.txt", projectPath: two))),
-            ("a task from a link", outside(.runAgentTask(prompt: "Go", projectPath: two, access: .readOnly))),
+            ("a task from Shortcuts", outside(.runAgentTask(prompt: "Go", projectPath: two, access: .readOnly))),
+            ("a task from a link", outside(.fillMessageBox(text: "Go", projectPath: two))),
             ("New Project", { window.files.openFolder(at: two) })
         ]
     }
@@ -757,6 +808,10 @@ extension UnsavedWorkTests {
     /// The app says when it is done. The limit only ends a hang. It counts the
     /// turns the app got, not time: a busy machine can pause it for minutes.
     private func wait(turns: Int = 3000, until isDone: () -> Bool) {
-        for _ in 0..<turns where !isDone() { settle(0.1) }
+        for _ in 0..<turns {
+            // Never asked again after that: asking may itself open a project.
+            if isDone() { return }
+            settle(0.1)
+        }
     }
 }

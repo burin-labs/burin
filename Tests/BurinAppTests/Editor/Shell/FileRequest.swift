@@ -32,7 +32,7 @@ final class FileRequest {
             let conversation = windows[index].conversation
             return "window \(index + 1) holds it until its project is open (still opening: "
                 + "\(conversation.openingWorkspace != nil), project: \(conversation.projectRoot), "
-                + "chats loaded: \(conversation.chatHistory.isLoaded))"
+                + "chats: \(conversation.chatHistory.listState))"
         }
         let notices = NotificationManager.shared.notifications.filter { !oldNotices.contains($0.id) }
         if let notice = notices.last(where: { $0.message.hasPrefix("Could not open") }) {

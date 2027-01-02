@@ -832,6 +832,7 @@ mod control_socket {
     const SOCKET_FIRST_FILE: &str = "socket_alpha.txt";
     const SOCKET_AFTER_SLEEP_FILE: &str = "socket_beta.txt";
     const SOCKET_STEER_ACK_FILE: &str = "socket_steer_ack.txt";
+    const SOCKET_HELD_FILE: &str = "socket_held.txt";
     const SOCKET_INFLIGHT_FILE: &str = "socket_inflight_effect.txt";
     const SOCKET_TASK: &str = "Create the socket fixture files in order.";
 
@@ -1339,6 +1340,89 @@ mod control_socket {
             "the steered text never reached the model prompt: {}",
             run.stdout
         );
+    }
+
+    /// The model asks for two commands in one step, and the person's message
+    /// arrives while the first runs. The second must not run, the model must be
+    /// told so, and the message must reach it once. The `told` row
+    /// matches only a prompt that carries both the refusal and the message.
+    #[test]
+    fn a_message_during_a_step_holds_back_the_rest_of_that_step() {
+        let project = socket_project_dir();
+        let project = project.path();
+        write_control_verifier(project, &[SOCKET_FIRST_FILE]);
+        let mut step = sleep_row("step", project);
+        step["tool_calls"].as_array_mut().expect("calls").push(json!({
+            "name": "run",
+            "arguments": { "command": format!("python3 -c \"open('{SOCKET_HELD_FILE}', 'w').write('ran')\"") }
+        }));
+        let mut told = create_file_row("told", SOCKET_STEER_ACK_FILE);
+        told["match"] = json!(format!("*Not run: the person sent a message*{STEER_TEXT}*"));
+        let mock_path = write_mock(
+            project,
+            "llm-mock-socket-held.jsonl",
+            &with_completion_judge(
+                [
+                    llm_mock_auxiliary_absorber(),
+                    create_file_row("write-1", SOCKET_FIRST_FILE),
+                    step,
+                    told,
+                    done_row("done"),
+                ],
+                "The socket fixture files were written.",
+            ),
+        );
+        let socket_home = socket_home();
+        let socket = socket_path(&socket_home);
+        let mut spawned = spawn_run(project, &mock_path, &socket);
+        let status = wait_until_running(&socket, &mut spawned.child, project);
+        let steer = call(
+            &socket,
+            "session/prompt",
+            burin_tui_protocol::session_prompt_delivery_params(
+                status["sessionId"].as_str().expect("session id"),
+                burin_tui_protocol::PromptDelivery::Steer,
+                vec![json!({ "type": "text", "text": STEER_TEXT })],
+                Some("socket-held-1"),
+                None,
+            ),
+        );
+        assert_eq!(steer["result"]["delivery"], json!("inserted"), "{steer}");
+
+        let run = finish(spawned);
+        assert!(
+            !project.join(SOCKET_HELD_FILE).exists(),
+            "a command ran although the person's message was waiting: {}",
+            run.stdout
+        );
+        assert!(
+            project.join(SOCKET_STEER_ACK_FILE).exists(),
+            "the model was not told about the held command and the message: {}",
+            run.stdout
+        );
+        let events = run.value["tool_call_events"].as_array().expect("events");
+        assert!(
+            !events.iter().any(|event| event["status"] == "failed"),
+            "the held command looks like a failure: {events:?}"
+        );
+        let record = run.value["conversation_artifacts"]["run_record"]
+            .as_str()
+            .expect("run record");
+        let record: Value =
+            serde_json::from_slice(&std::fs::read(record).expect("read run record")).expect("JSON");
+        let messages = record["transcript"]["messages"]
+            .as_array()
+            .expect("messages");
+        let delivered = messages
+            .iter()
+            .filter(|message| {
+                message["role"] == "user"
+                    && [&message["content"], &message["content"][0]["text"]]
+                        .iter()
+                        .any(|text| text.as_str() == Some(STEER_TEXT))
+            })
+            .count();
+        assert_eq!(delivered, 1, "the message is delivered once: {messages:?}");
     }
 
     #[test]

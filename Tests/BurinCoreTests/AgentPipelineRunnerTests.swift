@@ -130,9 +130,7 @@ final class AgentPipelineRunnerTests: XCTestCase {
         let runner = AgentPipelineRunner(
             config: AgentPipelineConfig(
                 selectedModelId: "cb-gpt-oss-120b",
-                selectedProvider: "cerebras",
-                smartModelId: "opus47",
-                smartProvider: "anthropic"
+                selectedProvider: "cerebras"
             ),
             environment: environment,
             delegate: delegate
@@ -163,9 +161,7 @@ final class AgentPipelineRunnerTests: XCTestCase {
         )
 
         XCTAssertEqual(value.asDict?["selected_reasoning_policy"], .string("auto"))
-        XCTAssertEqual(value.asDict?["smart_reasoning_policy"], .string("auto"))
         XCTAssertNil(value.asDict?["selected_thinking"])
-        XCTAssertNil(value.asDict?["smart_thinking"])
     }
 
     /// The assistant-prefill lever is now gated by Harn's per-model

@@ -231,10 +231,10 @@ pub fn execution_frame(task: string, base_ctx: dict, input: dict = {}, raw_class
     audit.boundaryFunctions.some((fn) => fn.returnType === "unknown"),
     "buildAudit keeps opaque returns in the boundary census",
   )
-  const executionFrame = audit.priorityTargets.find((target) => target.name === "ExecutionFrame")
+  const modelCall = audit.priorityTargets.find((target) => target.name === "LLMCallMetadata")
   assert(
-    (executionFrame?.matches.length ?? 0) > 0,
-    "priority target matching finds ExecutionFrame call sites",
+    (modelCall?.matches.length ?? 0) > 0,
+    "priority target matching finds the model selection functions",
   )
   const markdown = renderMarkdown(audit)
   assert(markdown.includes("# Harn Struct Hotspot Audit"), "renderMarkdown emits the report title")

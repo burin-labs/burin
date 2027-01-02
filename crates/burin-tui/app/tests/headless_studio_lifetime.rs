@@ -115,6 +115,8 @@ fn a_studio_run_stops_its_outlived_command_before_its_check_without_stopping_a_p
         .host_config(artifacts.path())
         .to_string_lossy()
         .into_owned();
+    let [home_directory, burin_home, config_directory] =
+        common::burin_home_outside(home.path(), project.path(), true);
     let mut observed = None;
     let (stdout, code) = common::run_headless_with_env_and_control(
         project.path(),
@@ -129,7 +131,9 @@ fn a_studio_run_stops_its_outlived_command_before_its_check_without_stopping_a_p
         ],
         None,
         &[
-            ("HOME", home.path().to_string_lossy().into_owned()),
+            home_directory,
+            burin_home,
+            config_directory,
             ("GROQ_BASE_URL", format!("{}/groq/v1", provider.root())),
             ("HARN_HOST_PROVIDERS_CONFIG", host_config.clone()),
             ("HARN_PROVIDERS_CONFIG", host_config),

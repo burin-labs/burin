@@ -18,11 +18,14 @@ private final class TrustingNativePermissionDelegate: AgentDelegate {
 }
 
 private final class AnsweringNativeQuestionDelegate: AgentDelegate {
-    private let count = MutexBox(initialState: 0)
-    var questions: Int { count.withLock { $0 } }
+    private let asked = MutexBox(initialState: [AgentQuestionRequest]())
+    private let answer: String?
+    var questions: Int { asked.withLock { $0.count } }
+    var lastQuestion: AgentQuestionRequest? { asked.withLock { $0.last } }
+    init(answer: String? = "fixture answer") { self.answer = answer }
     func agentDidAskQuestion(_ question: AgentQuestionRequest) async -> String? {
-        count.withLock { $0 += 1 }
-        return "fixture answer"
+        asked.withLock { $0.append(question) }
+        return answer
     }
 }
 
@@ -62,6 +65,47 @@ final class PermissionPolicyNativeCallbackTests: XCTestCase {
             }
         }
         XCTAssertEqual(delegate.questions, 6, "unknown names must not ask a question")
+    }
+
+    /// Burin's program asks about the GitHub login while a chat opens. The app
+    /// shows its words and hands back the answer, or null when there is none.
+    func testTheGitHubLoginQuestionReachesThePersonAndTheirAnswerGoesBack() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("burin-login-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        for answer in ["Allow", nil] {
+            let delegate = AnsweringNativeQuestionDelegate(answer: answer)
+            let context = AgentContext(projectRoot: root.path, task: "login question")
+            context.hostCallbacks = HostCallbackRegistry()
+            let server = HarnHostServer(
+                context: context, environment: MinimalAgentEnvironment(projectRoot: root.path), delegate: delegate,
+                pipelineBridge: HarnPipelineBridge(agentDelegate: delegate, startTime: Date())
+            )
+            let reply = try await server.handleRequest(ACPRequest(
+                id: 1, method: "burin/githubLoginQuestion", params: .object([
+                    "question": .string("Use it?"), "type": .string("approval"),
+                    "options": .array([.string("Allow"), .string("Not now")])
+                ])
+            ))
+            XCTAssertEqual(reply, answer.map(ACPValue.string) ?? .null)
+            XCTAssertEqual(delegate.lastQuestion, AgentQuestionRequest(
+                question: "Use it?", type: "approval", options: ["Allow", "Not now"]
+            ))
+        }
+    }
+
+    /// The question arrives before the chat has a session, so the usual rule
+    /// that a request names its session cannot apply to it.
+    func testTheGitHubLoginQuestionIsAdmittedOnlyWhileTheChatOpens() throws {
+        let bridge = HarnAgentTurn(
+            binaryPath: "/usr/bin/true", config: HarnVMConfig(), keepsRuntimeAlive: true
+        ).bridge
+        try bridge.turnAdmission.begin()
+        let turnID = bridge.turnAdmission.currentID
+        let question = ACPRequest(id: 1, method: "burin/githubLoginQuestion", params: nil)
+        XCTAssertTrue(bridge.acceptsRequest(question, turnID: turnID))
+        bridge.sessionId = "open"
+        XCTAssertFalse(bridge.acceptsRequest(question, turnID: turnID))
     }
 
     func testHookRequestConsumesTheSameDeclaredEffects() async throws {

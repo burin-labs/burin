@@ -60,7 +60,7 @@ extension TwoProjectsTests {
         await settle()
         // The turn has begun and has no session yet.
         first.manager.ensureSavedConversation()
-        let own = try XCTUnwrap(first.manager.savedConversationID)
+        let own = try XCTUnwrap(first.manager.savedChatID)
         first.manager.runtimeState.activeExecutionState = .localStarting
         first.manager.isProcessing = true
         second.panel.newChat()
@@ -74,6 +74,68 @@ extension TwoProjectsTests {
             projectRoot: first.folder.path, args: ["show"], sessionID: input.id
         )
         XCTAssertFalse(answer?.contains("For the other window") ?? true, answer ?? "no answer")
+    }
+
+    /// A window can show a chat while the other one has selected another.
+    func testATabActsOnTheChatItsOwnWindowShows() async throws {
+        let first = try await open("alpha")
+        let second = try await open("alpha")
+        let other = try await chat("The other chat", in: second)
+        await settle()
+        let own = try await chat("The first chat", in: first)
+        first.manager.runtimeState.activeExecutionState = .localStarting
+        first.manager.isProcessing = true
+        second.panel.switchToChat(other)
+        await settle()
+        XCTAssertEqual(first.history.activeConversationId, other)
+        XCTAssertEqual(first.questions, ["The first chat"])
+        let titles = try [own, other].map { try XCTUnwrap(first.history.conversation(id: $0)?.title) }
+        XCTAssertEqual(try tabsDrawnActive(of: titles, in: first), [titles[0]])
+        XCTAssertEqual(try tabsDrawnActive(of: titles, in: second), [titles[1]])
+
+        first.panel.switchToChat(own)
+        XCTAssertTrue(first.manager.isProcessing, "a click on the tab shown stops no reply")
+        XCTAssertEqual(first.questions, ["The first chat"])
+        XCTAssertEqual(first.history.activeConversationId, own)
+
+        second.panel.switchToChat(other)
+        first.panel.switchToChat(other)
+        XCTAssertEqual(first.manager.savedChatID, other, "the tab the other window selected still opens")
+        await settle()
+        XCTAssertEqual(try tabsDrawnActive(of: titles, in: first), [titles[1]])
+    }
+
+    /// The tabs with a fill behind their title, in a picture of the pane.
+    private func tabsDrawnActive(of titles: [String], in pane: Pane) throws -> [String] {
+        AccessibilityProbe.enable()
+        let view = try XCTUnwrap(pane.window.contentView)
+        let image = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: image)
+        let scale = CGFloat(image.pixelsWide) / view.bounds.width
+        func color(_ x: CGFloat, _ y: CGFloat) throws -> NSColor {
+            try XCTUnwrap(image.colorAt(x: Int(x * scale), y: Int(y * scale))?.usingColorSpace(.deviceRGB))
+        }
+        return try titles.filter { title in
+            let frames = AccessibilityProbe.elements(title, asValue: true, in: view).map { element in
+                let frame = view.convert(pane.window.convertFromScreen(element.accessibilityFrame()), from: nil)
+                return view.isFlipped ? frame : frame.offsetBy(dx: 0, dy: view.bounds.height - frame.maxY - frame.minY)
+            }
+            let tab = try XCTUnwrap(frames.first { $0.width > 0 && $0.maxY < 50 }, "no tab for \(title) in \(frames)")
+            // Left of the title, inside the tab and then above it.
+            return try color(tab.minX - 4, tab.midY) != color(tab.minX - 4, 1)
+        }
+    }
+
+    /// The first turn of a side chat looks for its goal where it was saved.
+    func testASideChatsFirstTurnFindsItsGoal() async throws {
+        let side = try await open("alpha").manager
+        side.usesChatHistorySessionGoal = false
+        side.clearConversation()
+        let saved = side.sessionGoalIdentifier()
+        side.currentHarnRegistrySessionId = UUID()
+        let input = side.sessionGoalTurnInput()
+        XCTAssertEqual(input.id, saved)
+        XCTAssertEqual(input.key, "pending_session_goal_id")
     }
 
     func testALateGoalIsNotShownInAnotherChat() async throws {
@@ -303,6 +365,8 @@ extension TwoProjectsTests {
                      { (pane: Pane) in pane.manager.handleGoalCommand("/goal show") }] {
             let pane = try await open("older-\(panes.count)")
             _ = try await chat("The first chat", in: pane)
+            // Without a goal nobody is asked.
+            try await setGoal(in: pane.manager, to: "Keep this")
             await settle(3)
             let run = pane.manager.sessionGoalRun
             holdsGoal = true
@@ -321,6 +385,35 @@ extension TwoProjectsTests {
             holdsGoal = false
             await settle(3)
             XCTAssertEqual(pane.manager.activeSessionGoal?.objective, "Ship it")
+        }
+    }
+
+    /// Every showing of the pane asks for the goal. The terminal app or another
+    /// window may have set or cleared one since.
+    func testHarnStartsOnlyForAChatWithAGoal() async throws {
+        let pane = try await open("alpha")
+        _ = try await chat("The first chat", in: pane)
+        await settle(1)
+        let session = try XCTUnwrap(pane.manager.representedSessionID)
+        var starts = 0
+        pane.manager.sessionGoalRun = { _, _, _ in
+            starts += 1
+            return #"{"action": "show", "goal": {"objective": "Ship it"}}"#
+        }
+        for (event, spec) in [(0, nil), (1_001, #"{"objective": "Ship it"}"#), (1_002, "null")] {
+            if let spec {
+                _ = try sessions("""
+                    INSERT INTO session_events (session_id, event_id, kind, custom_kind, payload_json, ts_ms, ts, record_hash)
+                    VALUES ('\(session)', \(event), 'custom', 'agent_goal',
+                            '{"transcript_event": {"metadata": {"state": {"spec": \(spec)}}}}', 1, '', '')
+                    """, in: pane)
+            }
+            starts = 0
+            pane.manager.refreshSessionGoalBanner()
+            await settle(1)
+            let hasGoal = event == 1_001
+            XCTAssertEqual(starts, hasGoal ? 1 : 0, "after event \(event)")
+            XCTAssertEqual(pane.manager.activeSessionGoal?.objective, hasGoal ? "Ship it" : nil, "after event \(event)")
         }
     }
 

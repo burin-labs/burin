@@ -30,6 +30,13 @@ final class EditorViewportTests: XCTestCase {
         source = nil
     }
 
+    /// With its own version of this method a text view gets AppKit's old caret,
+    /// which draws the text below it again on every blink.
+    func testTheSystemDrawsTheCaret() {
+        let draw = #selector(NSTextView.drawInsertionPoint(in:color:turnedOn:))
+        XCTAssertEqual(NativeEditorTextView.instanceMethod(for: draw), NSTextView.instanceMethod(for: draw))
+    }
+
     func testResizingKeepsTheReadersPlaceWhenTheCaretIsElsewhere() throws {
         let scrollView = try XCTUnwrap(textView.enclosingScrollView)
         textView.setSelectedRange(NSRange(location: (textView.string as NSString).length, length: 0))

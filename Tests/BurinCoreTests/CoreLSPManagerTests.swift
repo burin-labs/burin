@@ -104,6 +104,37 @@ final class CoreLSPManagerTests: XCTestCase {
     }
 
     #if !os(Windows)
+    func testAServerHearsOfAddedFoldersThePersonTrusts() async throws {
+        let root = URL(fileURLWithPath: tempDir)
+        let folders = ["project", "trusted", "refused", "never-asked"].map { root.appendingPathComponent($0) }
+        for folder in folders { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        // A store of its own, so that no answer reaches a person's real one.
+        let trust = WorkspaceTrustStore(filePath: root.appendingPathComponent("workspace-trust.json").path)
+        guard trust.path.hasPrefix(tempDir + "/") else { return XCTFail("the store is outside the test's folder") }
+        XCTAssertNotNil(trust.setTrustLevel(.trusted, forProjectRoot: folders[1].path))
+        XCTAssertNotNil(trust.setTrustLevel(.untrusted, forProjectRoot: folders[2].path))
+
+        let expected: [(package: String?, heard: [String])] = [(nil, ["project", "trusted"]), (folders[0].path, ["project"])]
+        for (package, heard) in expected {
+            let server = root.appendingPathComponent(package == nil ? "project-lsp" : "package-lsp")
+            try syntheticServerSource.write(to: server, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: server.path)
+            var config = LSPLanguageConfig(
+                languageId: "vendor", serverName: "Vendor", candidates: [.init(server.path)],
+                arguments: [], fileExtensions: ["vendor"]
+            )
+            config.scopeRoot = package
+            let manager = CoreLSPManager(
+                projectRoot: folders[0].path, additionalRoots: folders.dropFirst().map(\.path),
+                registry: LSPServerRegistry(configs: [config]), trustStore: trust
+            )
+            await manager.startServers(forExtensions: ["vendor"])
+            let names = try JSONDecoder().decode([String].self, from: Data(contentsOf: URL(fileURLWithPath: server.path + ".folders")))
+            XCTAssertEqual(names, heard, "a server with a package of its own serves only that")
+            await manager.stopAll()
+        }
+    }
+
     func testSiblingToolchainsKeepSeparateSessionsAndWorkspaceRoots() async throws {
         var store = DirectoryMetadataStore()
         for name in ["first", "second"] {
@@ -148,6 +179,49 @@ final class CoreLSPManagerTests: XCTestCase {
         )
         XCTAssertEqual(unavailable.objectValue?["available"]?.boolValue, false,
                        "a running sibling server cannot suppress this file's static fallback")
+        await manager.stopAll()
+    }
+
+    /// Files change between two questions. The answer to the second one must not
+    /// come from the text the server got for the first one.
+    func testAQuestionIsAnsweredForTheTextOnDisk() async throws {
+        let server = URL(fileURLWithPath: tempDir).appendingPathComponent("vendor-lsp")
+        try syntheticServerSource.write(to: server, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: server.path)
+        let manager = CoreLSPManager(projectRoot: tempDir, registry: LSPServerRegistry(configs: [LSPLanguageConfig(
+            languageId: "vendor", serverName: "Vendor", candidates: [.init(server.path)],
+            arguments: [], fileExtensions: ["vendor"]
+        )]))
+        let asked = URL(fileURLWithPath: tempDir).appendingPathComponent("asked.vendor")
+        let other = URL(fileURLWithPath: tempDir).appendingPathComponent("other.vendor")
+        func ask(_ file: URL) async {
+            let query = await manager.referenceQuery(path: file.path, line: 0, character: 0)
+            XCTAssertTrue(query.success)
+        }
+        /// The changes the server got since a document was last opened.
+        func changes() throws -> [[String]] {
+            guard let data = FileManager.default.contents(atPath: server.path + ".changed") else { return [] }
+            let sent = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [[Any]])
+            return sent.map { $0.map { "\($0)" } }
+        }
+        try "other 1".write(to: other, atomically: true, encoding: .utf8)
+        try "asked 1".write(to: asked, atomically: true, encoding: .utf8)
+        await ask(other)
+        await ask(asked)
+        await ask(asked)
+        XCTAssertEqual(try changes(), [], "nothing changed, so nothing is sent")
+
+        try "asked 2".write(to: asked, atomically: true, encoding: .utf8)
+        await ask(asked)
+        XCTAssertEqual(try changes(), [["2", "asked 2"]])
+
+        try "other 2".write(to: other, atomically: true, encoding: .utf8)
+        await ask(asked)
+        XCTAssertEqual(try changes(), [["2", "asked 2"], ["2", "other 2"]], "the answer can name places in the other file")
+
+        try FileManager.default.removeItem(at: other)
+        await ask(asked)
+        XCTAssertEqual(try String(contentsOfFile: server.path + ".closed", encoding: .utf8), LSPFileURI.uri(forPath: other.path))
         await manager.stopAll()
     }
 

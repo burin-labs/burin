@@ -147,20 +147,30 @@ final class FileTreeBlurbCache: ObservableObject {
     private var backgroundRetryAttempt = 0
     private var backgroundRetryDeferredForVisible = false
     private var backgroundRetryNotBefore: Date?
-    /// The walk ran to its end, well or not. A tree change, new settings or the
-    /// next scheduled recheck makes it due again; scrolling doesn't.
+    /// The walk ran to its end, well or not. New settings or the next scheduled
+    /// recheck make it due again; a save or scrolling doesn't.
     private var walkEnded = false
-    /// This cache got every page of the walk, so it holds every caption.
+    /// This cache got every page of the walk and no file changed since, so it
+    /// holds every caption.
     private var walkComplete = true
     /// A page of this walk has arrived, so later pages continue our own walk.
     private var walkPaged = false
+    /// The first change whose quiet time isn't over, and the latest one.
+    private var firstChange: ContinuousClock.Instant?
+    private var lastChange = ContinuousClock.now
+    private let quietTime: Duration
+    private let longestWait: Duration
     private let startRun: @Sendable (FileTreeCaptionRun, String) async -> String?
 
     init(
+        quietTime: Duration = .seconds(3),
+        longestWait: Duration = .seconds(30),
         startRun: @escaping @Sendable (FileTreeCaptionRun, String) async -> String? = {
             await FileTreeCaptionRun.start($0, projectRoot: $1)
         }
     ) {
+        self.quietTime = quietTime
+        self.longestWait = longestWait
         self.startRun = startRun
     }
 
@@ -187,23 +197,29 @@ final class FileTreeBlurbCache: ObservableObject {
         )
         invalidateChangedPaths(changedPathIndex)
         if forceVisibleRefresh, walkEnded { restartWalk() }
+        let alreadyShown = visibleRecordKeys
         visibleRecordKeys = Set(visible.map { "\($0.kind):\($0.path)" })
-        guard !visible.isEmpty else {
-            scheduleBackgroundCoverage(projectRoot: projectRoot)
-            return true
-        }
         // Project opening precedes SwiftUI's first viewport report. Keep the
         // first model slot free for rows the person can actually see.
-        if backgroundAwaitingViewport { cancelBackgroundCoverage() }
+        if backgroundAwaitingViewport, !visible.isEmpty { cancelBackgroundCoverage() }
         if walkEnded, walkComplete { return true }
-        let refreshRequests = visible.filter { request in
-            if forceVisibleRefresh { return true }
-            if !processedRequests.contains("\(request.kind):\(request.path)") {
-                return true
+        func unread() -> [FileTreeBlurbRequest] {
+            visible.filter { row in
+                let key = "\(row.kind):\(row.path)"
+                return forceVisibleRefresh || (records[key] == nil && !processedRequests.contains(key))
             }
-            return changedPathIndex.affects(request.path)
         }
-        guard await refreshRepositoryCaptions(projectRoot: projectRoot, requests: refreshRequests) else {
+        if let firstChange {
+            // Rows that just came into view don't wait for the changes to pause.
+            let arrived = unread().filter { !alreadyShown.contains("\($0.kind):\($0.path)") }
+            guard await refreshRepositoryCaptions(projectRoot: projectRoot, requests: arrived) else { return false }
+            try? await Task.sleep(until: min(lastChange + quietTime, firstChange + longestWait), clock: .continuous)
+            guard !Task.isCancelled else { return false }
+            self.firstChange = nil
+        }
+        let requests = unread()
+        if walkEnded, requests.isEmpty { return true }
+        guard await refreshRepositoryCaptions(projectRoot: projectRoot, requests: requests) else {
             return false
         }
         let modelGaps = visible.filter { records["\($0.kind):\($0.path)"] == nil }
@@ -224,6 +240,7 @@ final class FileTreeBlurbCache: ObservableObject {
         cancelVisibleModelFill()
         cancelBackgroundCoverage()
         self.projectRoot = nil
+        firstChange = nil
         firstBackgroundPassScheduled = false
         backgroundRetryAttempt = 0
         backgroundRetryDeferredForVisible = false
@@ -240,6 +257,7 @@ final class FileTreeBlurbCache: ObservableObject {
             cancelVisibleModelFill()
             cancelBackgroundCoverage()
             projectRoot = root
+            firstChange = nil
             firstBackgroundPassScheduled = false
             backgroundRetryAttempt = 0
             backgroundRetryDeferredForVisible = false
@@ -286,7 +304,9 @@ final class FileTreeBlurbCache: ObservableObject {
 
     private func invalidateChangedPaths(_ index: FileTreeChangedPathIndex) {
         guard !index.isEmpty else { return }
-        cancelBackgroundCoverage()
+        lastChange = .now
+        firstChange = firstChange ?? lastChange
+        if walkEnded { walkComplete = false } else { cancelBackgroundCoverage() }
         if visibleModelPaths.contains(where: index.affects) {
             cancelVisibleModelFill()
         }
@@ -450,7 +470,7 @@ final class FileTreeBlurbCache: ObservableObject {
     }
 
     private func scheduleBackgroundCoverage(projectRoot: String, retryDelay: Duration? = nil) {
-        guard backgroundTask == nil, !walkEnded else { return }
+        guard backgroundTask == nil, !walkEnded, firstChange == nil else { return }
         guard visibleModelTask == nil else {
             if retryDelay != nil { backgroundRetryDeferredForVisible = true }
             return

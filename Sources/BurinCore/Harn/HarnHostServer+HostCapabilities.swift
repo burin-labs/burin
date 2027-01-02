@@ -189,16 +189,6 @@ extension HarnHostServer {
         if let executorProvider = config.executorProvider, !executorProvider.isEmpty {
             payload["executor_provider"] = .string(executorProvider)
         }
-        if let smartModelId = config.smartModelId, !smartModelId.isEmpty {
-            payload["smart_model"] = .string(smartModelId)
-            payload["smart_reasoning_policy"] = .string("auto")
-            if let smartToolFormat = ProviderRegistry.shared.resolve(modelID: smartModelId)?.toolFormat {
-                payload["smart_tool_format"] = .string(smartToolFormat)
-            }
-        }
-        if let smartProvider = config.smartProvider, !smartProvider.isEmpty {
-            payload["smart_provider"] = .string(smartProvider)
-        }
         if let verifyCommand = config.verifyCommand, !verifyCommand.isEmpty {
             payload["verify_command"] = .string(verifyCommand)
         }
@@ -650,7 +640,7 @@ extension HarnHostServer {
             "metadata_get": { params in self.handleProjectMetadataGet(params: params) },
             "metadata_inspect": { params in self.handleProjectMetadataInspect(params: params) },
             "metadata_set": { params in self.handleProjectMetadataSet(params: params) },
-            "metadata_save": { _ in self.handleProjectMetadataSave() },
+            "metadata_save": { _ in try self.handleProjectMetadataSave() },
             "metadata_stale": { _ in self.handleProjectMetadataStale() },
             "metadata_refresh_hashes": { _ in self.handleProjectMetadataRefreshHashes() },
             "compute_content_hash": { params in
