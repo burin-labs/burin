@@ -415,9 +415,6 @@ extension EditorView {
             configuredConversationRoot = root
             configureConversation()
         }
-        if let path = initialProjectPath, fileSystem.rootPath == nil {
-            fileSystem.openFolder(at: path)
-        }
         registerSystemIntegrationHandler()
     }
 

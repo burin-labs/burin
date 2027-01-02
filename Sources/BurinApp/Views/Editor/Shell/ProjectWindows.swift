@@ -56,7 +56,36 @@ final class ProjectWindows: ObservableObject {
         }
     }
 
+    /// Until the first window is there, which macOS makes.
+    var isStarting = true
+
+    /// Makes a window with the start page. It asks for its request itself.
+    var openNew: () -> Void = { LocalAgentAttachWindow.shared.openAction?(id: ProjectWindows.sceneID) }
+
+    /// The window a request is for: the one with its project, for a file also
+    /// one with a folder around it, or else one without a project. A request
+    /// without a project is for the window in front.
+    func window(for request: SystemIntegrationAction) -> EditorServices? {
+        guard let project = request.projectPath else {
+            return entries.last { $0.window != nil && $0.window === front }?.services
+        }
+        if let owner = open.last(where: { $0.projectPath == project }) { return owner }
+        if case .openFile(let path, _) = request {
+            let file = (path as NSString).standardizingPath
+            let around = open.filter { window in window.projectPath.map { file.hasPrefix($0 + "/") } ?? false }
+            if let nearest = around.max(by: { ($0.projectPath ?? "").count < ($1.projectPath ?? "").count }) { return nearest }
+        }
+        return open.last { $0.projectPath == nil }
+    }
+
+    /// Shows what was asked for. A window still being made is not there yet.
+    func show(_ services: EditorServices) {
+        if let window = services.window { bringToFront(window) }
+        DispatchQueue.main.async { [weak services] in services?.window?.makeKeyAndOrderFront(nil) }
+    }
+
     func add(_ window: NSWindow, _ services: EditorServices) {
+        isStarting = false
         // A window opened behind the one in use does not take its commands.
         let isBehind = NSApp.keyWindow.map { $0 !== window && $0.isProjectWindow } ?? false
         remove(window)

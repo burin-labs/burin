@@ -16,7 +16,7 @@ final class EditorWindowSavingTests: XCTestCase {
         try "rules\n".write(to: folder.appendingPathComponent("AGENTS.md"), atomically: true, encoding: .utf8)
         try FileManager.default.createSymbolicLink(atPath: folder.path + "/CLAUDE.md", withDestinationPath: "AGENTS.md")
         hosting = NSHostingView(rootView: EditorView(
-            initialProjectPath: nil, launchOptions: FirstRunLaunchOptions(arguments: []), services: EditorServices()
+            launchOptions: FirstRunLaunchOptions(arguments: []), services: EditorServices()
         ))
         window = NSWindow(
             contentRect: CGRect(x: 0, y: 0, width: 1280, height: 800),

@@ -273,14 +273,14 @@ final class HarnPromptFailureNoticeTests: XCTestCase {
             failure("total_cost", stop),
             HarnTurnFailure(message: "Stopped at the $1.00 session limit ($0.98 spent). Raise the limit to continue.", remedy: .spendingLimit)
         )
-        XCTAssertEqual(failure("total_budget_usd", nil), HarnTurnFailure(message: "Stopped at a session limit.", remedy: .spendingLimit))
+        XCTAssertEqual(failure("total_budget_usd", nil), HarnTurnFailure(message: "Stopped at a limit.", remedy: .spendingLimit))
         XCTAssertEqual(
             failure("max_iterations", HarnAgentEventBudgetExhausted(maxIterations: 25, budgetKind: "max_iterations")),
             HarnTurnFailure(message: "Stopped after 25 steps. Say continue to give it more.")
         )
         // An earlier stop at another limit lends this one no numbers.
-        XCTAssertEqual(failure("max_iterations", stop), HarnTurnFailure(message: "Stopped at a session limit."))
-        XCTAssertEqual(failure("llm_tokens", stop), HarnTurnFailure(message: "Stopped at the session token limit."))
+        XCTAssertEqual(failure("max_iterations", stop), HarnTurnFailure(message: "Stopped at a limit."))
+        XCTAssertEqual(failure("llm_tokens", stop), HarnTurnFailure(message: "Stopped at the token limit for one message."))
         for reason in ["unpriced_call", "llm_tokens", "deadline", "circuit_breaker", "max_verify_attempts"] {
             XCTAssertNil(failure(reason, stop).remedy, reason)
             XCTAssertFalse(failure(reason, stop).message.contains("steps"), reason)
