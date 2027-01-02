@@ -42,7 +42,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self):
-        request = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
+        body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        request = json.loads(body)
+        receipt.with_suffix(".last").write_bytes(body)
         requests.append(self.path)
         receipt.write_text(json.dumps(requests))
         response = {

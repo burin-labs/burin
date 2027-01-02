@@ -4,7 +4,11 @@
 "Burin stopped this reply because the folder is no longer trusted." = "Burin detuvo esta respuesta porque la carpeta ya no es de confianza.";
 "The model returned no code for %@. Nothing was changed." = "El modelo no devolvió código para %@. No se cambió nada.";
 "Burin could not edit %@. Nothing was changed." = "Burin no pudo editar %@. No se cambió nada.";
-"Burin stopped this edit because the folder is no longer trusted." = "Burin detuvo esta edición porque la carpeta ya no es de confianza.";
+"The model gave no answer. Nothing was reviewed." = "El modelo no dio ninguna respuesta. No se revisó nada.";
+"Burin could not review these changes." = "Burin no pudo revisar estos cambios.";
+"Burin reviews up to %lld characters at a time. Not reviewed, or only in part: %@" = "Burin revisa hasta %1$lld caracteres a la vez. Sin revisar, o solo en parte: %2$@";
+"Burin stopped this review because the folder is no longer trusted." = "Burin detuvo esta revisión porque la carpeta ya no es de confianza.";
+"Burin stopped this edit because the folder is no longer trusted." ="Burin detuvo esta edición porque la carpeta ya no es de confianza.";
 "The code in %@ changed while Burin was working. Nothing was replaced." = "El código de %@ cambió mientras Burin trabajaba. No se reemplazó nada.";
 "Open %@ to accept this edit. Nothing was replaced." = "Abre %@ para aceptar esta edición. No se reemplazó nada.";
 "A server it started in the background may still be running." = "Es posible que un servidor iniciado en segundo plano siga en ejecución.";

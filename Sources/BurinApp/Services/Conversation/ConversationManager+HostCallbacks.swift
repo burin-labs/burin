@@ -164,7 +164,7 @@ extension ConversationManager {
         if let handoff = accepted?.planHandoff {
             payload[handoff.inputField.key] = handoff.inputField.value
         }
-        applyModelSelectionMetadata(to: &payload)
+        Self.applyModelSelectionMetadata(to: &payload)
         if let runtimeProvider = runtimeProvider?.trimmedNonEmpty {
             // The catalog provider describes the chosen model, while the
             // runtime provider owns transport. An authenticated account with

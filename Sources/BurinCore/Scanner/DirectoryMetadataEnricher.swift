@@ -101,7 +101,6 @@ public class DirectoryMetadataEnricher {
         ctx.config = AgentPipelineConfig(selectedModelId: provider.modelId, selectedProvider: provider.harnProviderName)
 
         let env = MinimalAgentEnvironment(projectRoot: projectRoot)
-        env.provider = provider
         let del = MinimalAgentDelegate()
 
         // 1-hour ceiling. Enrichment is `O(directories × LLM_call_time)`,

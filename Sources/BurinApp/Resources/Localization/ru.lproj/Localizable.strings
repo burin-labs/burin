@@ -4,7 +4,11 @@
 "Burin stopped this reply because the folder is no longer trusted." = "Burin остановил этот ответ, потому что папка больше не доверенная.";
 "The model returned no code for %@. Nothing was changed." = "Модель не вернула код для %@. Ничего не изменено.";
 "Burin could not edit %@. Nothing was changed." = "Burin не удалось изменить %@. Ничего не изменено.";
-"Burin stopped this edit because the folder is no longer trusted." = "Burin остановил это изменение, потому что папка больше не доверенная.";
+"The model gave no answer. Nothing was reviewed." = "Модель не дала ответа. Ничего не проверено.";
+"Burin could not review these changes." = "Burin не удалось проверить эти изменения.";
+"Burin reviews up to %lld characters at a time. Not reviewed, or only in part: %@" = "Burin проверяет до %1$lld символов за раз. Не проверено или проверено частично: %2$@";
+"Burin stopped this review because the folder is no longer trusted." = "Burin остановил эту проверку, потому что папка больше не доверенная.";
+"Burin stopped this edit because the folder is no longer trusted." ="Burin остановил это изменение, потому что папка больше не доверенная.";
 "The code in %@ changed while Burin was working. Nothing was replaced." = "Код в %@ изменился, пока Burin работал. Ничего не заменено.";
 "Open %@ to accept this edit. Nothing was replaced." = "Откройте %@, чтобы принять это изменение. Ничего не заменено.";
 "A server it started in the background may still be running." = "Сервер, запущенный в фоновом режиме, возможно, ещё работает.";

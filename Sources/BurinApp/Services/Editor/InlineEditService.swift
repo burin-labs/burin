@@ -39,18 +39,16 @@ final class InlineEditService: ObservableObject {
             .deletingLastPathComponent().path
 
         Task {
-            let runner = LightweightPipelineRunner(
-                projectRoot: projectRoot,
-                extraEnvironment: await HarnLLMEnvironment.build()
-            )
             do {
-                let answer = try await runner.run(
-                    pipeline: "oneshot/inline-edit",
-                    input: .dict([
+                let answer = try await LightweightPipelineRunner.ask(
+                    "oneshot/inline-edit",
+                    about: [
                         "fileName": .string(fileName),
                         "instruction": .string(instruction),
                         "selectedCode": .string(selectedCode)
-                    ])
+                    ],
+                    in: projectRoot,
+                    project: WorkspaceTrustStore.shared.trustedProject(containing: projectRoot)
                 )
                 let cleaned = stripMarkdownFences(answer ?? "")
                 // Accepting an empty answer would delete the code.

@@ -4133,26 +4133,6 @@
     {
       "kind": "resource",
       "minBytes": 1,
-      "path": "pipelines/oneshot/summarize.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/oneshot/summarizer-system.harn.prompt"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/oneshot/template-discovery.harn"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
-      "path": "pipelines/oneshot/template-extraction-system.harn.prompt"
-    },
-    {
-      "kind": "resource",
-      "minBytes": 1,
       "path": "pipelines/oneshot/title-gen-system.harn.prompt"
     },
     {

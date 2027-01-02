@@ -4,7 +4,11 @@
 "Burin stopped this reply because the folder is no longer trusted." = "폴더를 더 이상 신뢰하지 않으므로 Burin이 이 답변을 중지했습니다.";
 "The model returned no code for %@. Nothing was changed." = "모델이 %@에 대한 코드를 반환하지 않았습니다. 변경된 내용은 없습니다.";
 "Burin could not edit %@. Nothing was changed." = "Burin이 %@ 파일을 편집하지 못했습니다. 변경된 내용은 없습니다.";
-"Burin stopped this edit because the folder is no longer trusted." = "폴더를 더 이상 신뢰하지 않으므로 Burin이 이 편집을 중지했습니다.";
+"The model gave no answer. Nothing was reviewed." = "모델이 답변하지 않았습니다. 검토된 내용은 없습니다.";
+"Burin could not review these changes." = "Burin이 이 변경 사항을 검토하지 못했습니다.";
+"Burin reviews up to %lld characters at a time. Not reviewed, or only in part: %@" = "Burin은 한 번에 최대 %1$lld자까지 검토합니다. 검토되지 않았거나 일부만 검토된 파일: %2$@";
+"Burin stopped this review because the folder is no longer trusted." = "폴더를 더 이상 신뢰하지 않으므로 Burin이 이 검토를 중지했습니다.";
+"Burin stopped this edit because the folder is no longer trusted." ="폴더를 더 이상 신뢰하지 않으므로 Burin이 이 편집을 중지했습니다.";
 "The code in %@ changed while Burin was working. Nothing was replaced." = "Burin이 작업하는 동안 %@의 코드가 변경되었습니다. 바뀐 내용은 없습니다.";
 "Open %@ to accept this edit. Nothing was replaced." = "이 편집을 수락하려면 %@ 파일을 여세요. 바뀐 내용은 없습니다.";
 "A server it started in the background may still be running." = "백그라운드에서 시작한 서버가 아직 실행 중일 수 있습니다.";

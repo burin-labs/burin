@@ -1,8 +1,7 @@
-import { section } from "std/context"
 import "../lib/runtime/one-shot"
 
-/** Inline code editing via structured workflow. */
-pipeline inline_edit(harness: Harness) {
+/** Inline code editing. */
+pub pipeline inline_edit(harness: Harness) {
   const _ = prepare_one_shot(harness)
   const ctx = pipeline_input(harness.env)
   guard ctx else {
@@ -11,18 +10,13 @@ pipeline inline_edit(harness: Harness) {
   }
   const result: unknown = run_one_shot(
     harness,
-    "inline-edit",
-    "Edit the code",
     harness.fs.render_prompt("inline-edit-system.harn.prompt", {}),
-    [
-      section(
-        "code",
-        harness.fs.render_prompt(
-          "inline-edit-user.harn.prompt",
-          {fileName: ctx?.fileName, instruction: ctx?.instruction, selectedCode: ctx?.selectedCode},
-        ),
-      ),
-    ],
+    harness.fs.render_prompt(
+      "inline-edit-user.harn.prompt",
+      {fileName: ctx?.fileName, instruction: ctx?.instruction, selectedCode: ctx?.selectedCode},
+    ),
+    // Someone waits at the cursor for this answer.
+    "small",
   )
   pipeline_result(harness, one_shot_text(result))
 }
