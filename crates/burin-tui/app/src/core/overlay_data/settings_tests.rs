@@ -285,6 +285,30 @@ fn cycle_security_mode() {
     }
 }
 
+fn focus_session_name_model(pane: &mut SettingsPane) {
+    pane.focus_section(SettingsSection::Session);
+    while pane.focused_id() != Some(SettingsFieldId::SessionNameModel) {
+        let before = pane.cursor();
+        pane.move_cursor(1);
+        assert_ne!(pane.cursor(), before, "the session name model has no row");
+    }
+}
+
+#[test]
+fn text_edit_replaces_a_model_name() {
+    let mut pane = pane();
+    focus_session_name_model(&mut pane);
+    pane.begin_edit();
+    while pane.edit_buffer().is_some_and(|text| !text.is_empty()) {
+        pane.edit_backspace();
+    }
+    "my-model".chars().for_each(|c| pane.edit_char(c));
+    pane.edit_backspace();
+    assert_eq!(pane.commit_edit(), Some(SettingsSurface::SessionTitles));
+    assert_eq!(pane.session_titles.model, "my-mode");
+    assert!(!pane.is_editing());
+}
+
 #[test]
 fn runtime_and_action_fields_do_not_adjust_config() {
     let mut pane = pane();
@@ -299,11 +323,10 @@ fn runtime_and_action_fields_do_not_adjust_config() {
 #[test]
 fn move_cursor_clamps_and_cancels_edit() {
     let mut pane = pane();
-    pane.focus_section(SettingsSection::Guard);
-    pane.move_cursor(1);
+    focus_session_name_model(&mut pane);
     pane.begin_edit();
     assert!(pane.is_editing());
-    pane.move_cursor(1);
+    pane.move_cursor(-1);
     assert!(!pane.is_editing(), "moving cancels an in-progress edit");
     pane.move_cursor(1000);
     assert_eq!(pane.cursor(), pane.row_count() - 1);

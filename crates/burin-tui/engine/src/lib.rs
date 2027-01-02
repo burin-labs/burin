@@ -579,7 +579,7 @@ impl AcpRuntimeConfigurator for BurinAcpRuntimeConfigurator {
     async fn configure(
         &self,
         vm: &mut harn_vm::Vm,
-        source_path: Option<&Path>,
+        _source_path: Option<&Path>,
     ) -> Result<(), String> {
         transport::configure_harn_event_sinks(self.harn_logs);
 
