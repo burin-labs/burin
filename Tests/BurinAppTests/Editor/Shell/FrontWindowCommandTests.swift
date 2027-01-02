@@ -74,7 +74,7 @@ final class FrontWindowCommandTests: XCTestCase {
             return window
         }
         func mayOpen(_ window: MountedEditorWindow, _ name: String) -> Bool {
-            AssistiveCommandRouter.resolveProjectScopedPath(window.path(name)) != nil
+            FileLink.find(window.path(name), in: [AssistiveCommandRouter.projectRootProvider()].compactMap { $0 }) != nil
         }
         let one = try open("one")
         let two = try open("two")

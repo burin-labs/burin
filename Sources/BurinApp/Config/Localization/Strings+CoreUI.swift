@@ -233,4 +233,9 @@ extension L10n {
             String(localized: "\(fileName) is open with unsaved changes")
         }
     }
+
+    enum FileLink {
+        static func notOpened(_ fileName: String) -> String { String(localized: "\(fileName) was not opened") }
+        static let needsItsProject = String(localized: "It is in no open project. Open its folder first with File > Open Folder...")
+    }
 }

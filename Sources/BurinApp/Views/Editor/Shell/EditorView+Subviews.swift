@@ -292,8 +292,72 @@ struct EditorView: View {
         }
     }
 
-    private var editorContentWithHandoffCommand: some View {
+    /// What opens projects and keeps work, in the editor and in agent mode.
+    private var editorContentWithProjectCommands: some View {
         editorModeContainer
+        .preferredColorScheme(themeManager.activeScheme.swiftUIColorScheme)
+        .onWindowCommand(.openFolder) { _ in
+            fileSystem.openFolderDialog()
+        }
+        .onWindowCommand(.openRecentProject) { notification in
+            if let path = notification.userInfo?["path"] as? String {
+                fileSystem.openFolder(at: path)
+            }
+        }
+        .onWindowCommand(.newProject) { _ in
+            showNewProjectWizard = true
+        }
+        .sheet(isPresented: $showNewProjectWizard) {
+            NewProjectWizardView(colors: colors) { projectPath in
+                fileSystem.openFolder(at: projectPath)
+            }
+        }
+        .sheet(isPresented: $showAbout) { AboutView() }
+        // Captured here: read only inside the sheet, the list was still empty
+        // when the sheet came up, and there was nothing to restore.
+        .sheet(isPresented: Binding { !recoverableFiles.isEmpty } set: { if !$0 { recoverableFiles = [] } }) { [recoverableFiles] in
+            RecoveryPromptView(
+                files: recoverableFiles,
+                warning: { $0.warning(openDocuments: OpenDocuments.everywhere) },
+                onRestore: {
+                    // Agent mode has no tabs to show them in.
+                    if isAgentMode { disableAgentMode() }
+                    restoreRecoveredFiles($0, of: recoverableFiles)
+                },
+                onDiscard: { CrashCopies.shared.discard(recoverableFiles) }
+            )
+        }
+        // Also when another window on this project has answered.
+        .onReceive(CrashCopies.shared.answered) { answered in
+            recoverableFiles.removeAll { answered.contains($0.copy) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .workspaceTrustGranted)) { note in
+            // A turn's trust card was answered Trust; the window follows.
+            guard let root = note.object as? String, root == fileSystem.rootPath else { return }
+            fileSystem.trustCurrentWorkspace()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+            // Save conversation state on app quit
+            if let id = conversation.savedChatID {
+                conversation.chatHistory.flushPendingSave()
+                let children = SubagentCheckpointBuilder.checkpointChildren(
+                    trace: conversation.runtimeState.pipelineTrace,
+                    transcriptStore: conversation.transcriptStore,
+                    existing: conversation.chatHistory.conversation(id: id)?.children
+                )
+                conversation.chatHistory.saveEntriesImmediately(
+                    conversation.entries,
+                    for: id,
+                    tokenCount: conversation.runtimeState.estimatedTokensUsed,
+                    lastRunRecordPath: conversation.runtimeState.pipelineTrace?.runRecord?.absolutePath,
+                    children: children
+                )
+            }
+        }
+    }
+
+    private var editorContentWithHandoffCommand: some View {
+        editorContentWithProjectCommands
         .onWindowCommand(.openRepoWithHandoff) { _ in
             handleOpenHandoffCommandSelection()
         }

@@ -43,8 +43,9 @@
 "See what agents were allowed to do in this project." = "Sieh nach, was Agenten in diesem Projekt tun durften.";
 "Show in sidebar" = "In der Seitenleiste anzeigen";
 "Show which files a rewind restores and ask first, or rewind straight away. A rewind that would keep a file or cannot undo something still asks." = "Zeigt, welche Dateien das Zurückspulen wiederherstellt, und fragt zuerst, oder spult sofort zurück. Wenn dabei eine Datei erhalten bliebe oder etwas nicht rückgängig gemacht werden kann, wird trotzdem gefragt.";
-"Use your GitHub login for gh commands" = "Deinen GitHub-Login für gh-Befehle verwenden";
-"Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats." = "Nur lesende gh-Befehle, zum Beispiel zum Auflisten von Issues, können dann deine privaten Repositorys sehen. Nur in vertrauenswürdigen Ordnern. Einschalten gilt ab deiner nächsten Nachricht. Ausschalten gilt sofort, auch in offenen Chats.";
+"GitHub access used your gh login" = "Der GitHub-Zugriff hat deine gh-Anmeldung verwendet";
+"Use your GitHub login for gh commands" = "Deine GitHub-Anmeldung für gh-Befehle verwenden";
+"Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats. With the sandbox off, gh uses its own login whatever you choose here." = "Nur lesende gh-Befehle, zum Beispiel zum Auflisten von Issues, können dann deine privaten Repositorys sehen. Nur in vertrauenswürdigen Ordnern. Einschalten gilt ab deiner nächsten Nachricht. Ausschalten gilt sofort, auch in offenen Chats. Bei ausgeschalteter Sandbox verwendet gh seine eigene Anmeldung, egal was du hier wählst.";
 "When you rewind to a message" = "Wenn du zu einer Nachricht zurückspulst";
 "\"Hello, \\(name)!\"" = "\"Hallo, \\(name)!\"";
 "#%lld" = "#%1$lld";
@@ -2006,6 +2007,7 @@
 "Not reported" = "Nicht gemeldet";
 "Not selected" = "Nicht ausgewählt";
 "Not selected for restore" = "Nicht für die Wiederherstellung ausgewählt";
+"Not sent" = "Nicht gesendet";
 "Not set" = "Nicht festgelegt";
 "Notebook cell" = "Notizbuchzelle";
 "Notes" = "Notizen";
@@ -3206,6 +3208,7 @@
 "Third-party extension — review its requested permissions before enabling." = "Erweiterung von Drittanbietern — prüfe die angeforderten Berechtigungen, bevor du sie aktivierst.";
 "This call's prompts have staged edits. The recording itself is unchanged." = "Die Eingabeaufforderungen dieses Aufrufs haben gestaffelte Änderungen. Die Aufzeichnung selbst ist unverändert.";
 "This candidate was mined from repeated Code Mode composition runs." = "Dieser Kandidat wurde aus wiederholten Code-Mode-Kompositionsläufen gewonnen.";
+"This chat was deleted in another window or app, so your message wasn't sent. Retry sends it in a new chat." = "Dieser Chat wurde in einem anderen Fenster oder einer anderen App gelöscht, daher wurde deine Nachricht nicht gesendet. „Erneut versuchen“ sendet sie in einem neuen Chat.";
 "This clears all messages in the current conversation. This can't be undone." = "Dies löscht alle Nachrichten in der aktuellen Unterhaltung. Dies kann nicht rückgängig gemacht werden.";
 "This clears the whole transcript and any open artifacts. This can't be undone." = "Dies löscht das gesamte Transkript und alle geöffneten Artefakte. Dies kann nicht rückgängig gemacht werden.";
 "This combination is unavailable" = "Diese Kombination ist nicht verfügbar";
@@ -4004,4 +4007,6 @@
 "The reply being written now will stop." = "Die Antwort, die gerade geschrieben wird, wird abgebrochen.";
 "Stop Reply" = "Antwort stoppen";
 "%@ is open with unsaved changes" = "%1$@ ist mit ungespeicherten Änderungen geöffnet";
+"%@ was not opened" = "%1$@ wurde nicht geöffnet";
+"It is in no open project. Open its folder first with File > Open Folder..." = "Die Datei liegt in keinem geöffneten Projekt. Öffnen Sie zuerst ihren Ordner mit „Ablage“ > „Ordner öffnen...“.";
 "Choose another name or folder, or cancel and save that file first." = "Wählen Sie einen anderen Namen oder Ordner, oder brechen Sie ab und sichern Sie zuerst diese Datei.";
