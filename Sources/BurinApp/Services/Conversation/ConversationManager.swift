@@ -34,13 +34,7 @@ class ConversationManager: ObservableObject {
     /// Linear view of the active conversation path (computed from tree)
     var entries: [ChatEntry] {
         get { tree.activePath().map(\.entry) }
-        set {
-            // Legacy setter: rebuild tree from flat array (used by history restore)
-            tree.clear()
-            for entry in newValue {
-                tree.append(entry: entry, parentId: nil)
-            }
-        }
+        set { tree.replacePath(newValue) }
     }
 
     let runtimeState = ConversationRuntimeState()

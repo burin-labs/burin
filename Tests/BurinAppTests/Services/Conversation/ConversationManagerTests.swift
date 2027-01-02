@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 @testable import BurinCore
 @testable import BurinApp
@@ -26,6 +27,39 @@ final class ConversationManagerTests: XCTestCase {
         XCTAssertTrue(manager.entries.isEmpty)
         XCTAssertFalse(manager.isProcessing)
         XCTAssertFalse(manager.isConfigured)
+    }
+
+    func testRestoringAChatPublishesOneCompletePath() {
+        let manager = ConversationManager(defaults: defaults)
+        let tree = manager.tree
+        let discarded = ChatEntry(kind: .assistantText, text: "Old", isStreaming: true)
+        tree.append(entry: discarded, parentId: nil)
+        _ = tree.activePath()
+        let entries = (0..<500).map { index in
+            ChatEntry(kind: .assistantText, text: "Reply \(index)", isStreaming: index == 499)
+        }
+        var changes = 0
+        let observation = tree.structureWillChange.sink { changes += 1 }
+        defer { observation.cancel() }
+
+        manager.entries = entries
+
+        XCTAssertEqual(changes, 1)
+        XCTAssertEqual(tree.nodes.count, entries.count)
+        XCTAssertEqual(tree.rootId, entries.first?.id)
+        let path = tree.activePath()
+        XCTAssertEqual(path.map(\.id), entries.map(\.id))
+        for (index, node) in path.enumerated() {
+            XCTAssertEqual(node.parentId, index == 0 ? nil : entries[index - 1].id)
+            XCTAssertEqual(node.children, index + 1 == entries.count ? [] : [entries[index + 1].id])
+        }
+        XCTAssertNil(tree.streamingMessage(for: discarded.id))
+        XCTAssertEqual(tree.streamingMessage(for: entries[499].id)?.text, "Reply 499")
+
+        manager.entries = []
+        XCTAssertNil(tree.rootId)
+        XCTAssertTrue(tree.activePath().isEmpty)
+        XCTAssertNil(tree.streamingMessage(for: entries[499].id))
     }
 
     func testClearConversation() {

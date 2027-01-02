@@ -72,6 +72,7 @@ class ConversationTree: ObservableObject {
     /// Returns the linear path from the root through each newest child (cached)
     func activePath() -> [ChatNode] {
         if let cached = cachedActivePath { return cached }
+        let nodes = self.nodes
         guard let rootId = rootId, let root = nodes[rootId] else { return [] }
         var path: [ChatNode] = [root]
         var current = root
@@ -88,6 +89,28 @@ class ConversationTree: ObservableObject {
     /// SwiftUI invalidation on the streaming hot path.
     private func invalidate() {
         cachedActivePath = nil
+    }
+
+    /// Link the restored entries before publishing the new tree. Appending each
+    /// entry would walk the growing path and notify the view for every message.
+    func replacePath(_ entries: [ChatEntry]) {
+        var restored = [UUID: ChatNode](minimumCapacity: entries.count)
+        var streams: [UUID: StreamingMessage] = [:]
+        var parentId: UUID?
+        for (index, entry) in entries.enumerated() {
+            var node = ChatNode(id: entry.id, parentId: parentId, entry: entry)
+            if index + 1 < entries.count {
+                node.children = [entries[index + 1].id]
+            }
+            restored[entry.id] = node
+            if entry.isStreaming {
+                streams[entry.id] = StreamingMessage(text: entry.text)
+            }
+            parentId = entry.id
+        }
+        streamingMessages = streams
+        rootId = entries.first?.id
+        nodes = restored
     }
 
     /// Append a node as a child of the given parent (or as root if no parent)
