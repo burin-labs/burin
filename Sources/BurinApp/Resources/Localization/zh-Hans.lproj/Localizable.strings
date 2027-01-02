@@ -71,13 +71,11 @@
 "%@ GiB mounted at %@" = "挂载在 %2$@ 的 %1$@ GiB";
 "%@ advisory: %@" = "%1$@ 提示：%2$@";
 "%@ advisory: %@. %@" = "%1$@ 提示：%2$@。%3$@";
-"%@ could not start on this Mac, so this run uses %@. Start it and reselect %@ for the higher-quality local model." = "%1$@ 无法在这台 Mac 上启动，因此本次运行使用 %2$@。请启动它并重新选择 %3$@ 以使用更高质量的本地模型。";
 "%@ credential" = "%1$@ 凭证";
 "%@ hunk %lld of %lld" = "%1$@ 第 %2$lld 个块，共 %3$lld 个";
 "%@ in, %@ out" = "%1$@ 输入，%2$@ 输出";
 "%@ is a route its provider does not train on." = "%1$@ 是其提供方不会训练的路由。";
 "%@ is a route its provider trains on." = "%1$@ 是其提供方会训练的路由。";
-"%@ is not available on this Mac; using %@ instead." = "这台 Mac 上无法使用 %1$@；改用 %2$@。";
 "%@ is required for %@ deploys." = "部署到 %2$@ 需要 %1$@。";
 "%@ is required." = "需要 %1$@。";
 "%@ is retired and cannot be selected for new conversations." = "%1$@ 已停用，无法用于新对话。";

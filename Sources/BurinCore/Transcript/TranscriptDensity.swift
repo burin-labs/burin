@@ -88,21 +88,21 @@ public struct TranscriptNotice: Sendable, Equatable {
     /// it tells the reader something about the outcome they would otherwise
     /// miss once the run collapses.
     public var staysInConversation: Bool
-    /// The setting that fixes it, so the row offers a way there.
-    public var remedy: TurnRemedySetting?
+    /// What helps, so the row offers a way there.
+    public var remedies: [TurnRemedy]
 
     public init(
         text: String,
         level: TranscriptNoticeLevel,
         code: String? = nil,
         staysInConversation: Bool = false,
-        remedy: TurnRemedySetting? = nil
+        remedies: [TurnRemedy] = []
     ) {
         self.text = text
         self.level = level
         self.code = code
         self.staysInConversation = staysInConversation
-        self.remedy = remedy
+        self.remedies = remedies
     }
 }
 

@@ -70,6 +70,13 @@ extension ConversationManager {
         updateContextUsage()
     }
 
+    /// A retry repeats the last message, so only the newest stop offers one.
+    func offersRetry(at entry: ChatEntry) -> Bool {
+        func offersModel(_ entry: ChatEntry) -> Bool { entry.notice?.remedies.contains(.otherModel) == true }
+        guard !isProcessing, offersModel(entry) else { return false }
+        return entries.last { $0.kind == .userMessage || offersModel($0) }?.id == entry.id
+    }
+
     /// Roll back the conversation to a specific entry, removing everything after it.
     func rollbackTo(entryId: UUID) {
         guard !isProcessing else { return }
