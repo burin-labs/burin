@@ -211,7 +211,10 @@ final class LocalModelTurnReadinessTests: XCTestCase {
         defer { manager.cancelCurrentOperation(); manager.workspaceRuntime.retire() }
 
         XCTAssertTrue(manager.startTurn("Say hello without using tools.", images: [], contentBlocks: []))
-        await TestWait.until("the end of the turn", lastSeen: "\(manager.entries.map(\.text))") { !manager.isProcessing }
+        // A message is accepted before its turn counts as running.
+        await TestWait.until("the end of the turn", lastSeen: "\(manager.entries.map(\.text))") {
+            !manager.admittingTurn && !manager.isProcessing
+        }
 
         XCTAssertEqual(registry.selectedModel, model)
         let stop = try XCTUnwrap(manager.entries.last)
