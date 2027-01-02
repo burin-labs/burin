@@ -197,6 +197,36 @@ final class ConversationStreamingTests: XCTestCase {
         XCTAssertEqual(try pane.offset(), reading, accuracy: 1, "the reader has moved on")
     }
 
+    /// SCRATCH. Jumps right after a chat opens and while a reply streams, with the message box growing.
+    func testJumpsWhileBusy() throws {
+        AccessibilityProbe.enable(for: self)
+        let pane = try MountedAssistantPane(messageCount: 1)
+        defer { pane.close() }
+        func check(_ name: String, _ text: String) throws {
+            try pane.waitUntilListRests()
+            let arrived = try pane.visibleWords().contains(text)
+            FileHandle.standardError.write(Data("BUSY \(name) \(arrived ? "arrived" : "WRONG")\n".utf8))
+        }
+        pane.manager.entries = AssistantPaneFixture.history(300)
+        pane.settle(passes: 1)
+        try pane.jump(to: pane.manager.entries[40])
+        pane.type("one line")
+        try check("right after opening", "Question 40:")
+
+        let entries = pane.manager.entries
+        pane.beginReply()
+        let targets = [0, 250, 120, 40]
+        for (index, chunk) in AssistantPaneFixture.chunks(of: AssistantPaneFixture.longReply(), count: 80).enumerated() {
+            pane.stream(chunk)
+            if index.isMultiple(of: 20) { try pane.jump(to: entries[targets[index / 20]]) }
+            if index % 20 == 3 { pane.type("one more line") }
+            if index % 20 == 9 { pane.type("short", append: false) }
+            pane.settle(passes: 1)
+        }
+        pane.finishReply()
+        try check("while a reply streamed", "Question 40:")
+    }
+
     func testTheEndIsThereAfterAFarJump() throws {
         // A real fault, hidden on GitHub only until 2027-01-06: the list can be empty at its end after such a jump.
         // https://github.com/burin-labs/burin/issues/187
