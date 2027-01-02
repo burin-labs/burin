@@ -1,4 +1,3 @@
-import "../../context/primitives/mod"
 import { normalize_verification_command } from "../../context/verification"
 import { as_dict } from "../../types/coerce"
 
