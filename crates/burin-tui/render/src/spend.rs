@@ -549,7 +549,7 @@ mod tests {
         );
         assert_eq!(
             card.action_summary,
-            "Stopped at the 50,000-token session limit."
+            "Stopped at the 50,000-token limit for one message."
         );
     }
 
