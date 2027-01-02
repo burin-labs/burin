@@ -166,6 +166,15 @@ pipeline test_the_terminal_cause_is_classified_not_scanned() {
   assert_eq(completion_receipt_terminal_cause("end_turn", nil, true), "model_done")
 }
 
+pipeline test_a_spent_limit_does_not_become_a_voluntary_finish() {
+  for reason in ["llm_tokens", "total_budget_usd"] {
+    assert_eq(
+      completion_receipt_terminal_cause(reason, {kind: "policy_budget"}, true),
+      "budget_exhausted_stop",
+    )
+  }
+}
+
 pipeline test_typed_policy_stop_does_not_become_a_voluntary_finish() {
   for reason in ["pace_cutoff", "external_policy_stop"] {
     assert_eq(

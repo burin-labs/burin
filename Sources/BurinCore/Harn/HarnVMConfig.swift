@@ -34,6 +34,9 @@ public struct HarnVMConfig: Sendable, Equatable {
     /// Whether the folder was trusted when the reply started, so that every part
     /// of it goes by the same answer. Nil asks when the process starts.
     public var folderIsTrusted: Bool?
+    /// Set for a person's own chat: the language to ask in whether `gh` may use
+    /// their GitHub login. Burin's program owns the question, answer and login.
+    public var gitHubLoginLanguage: String?
 
     public init(
         binaryPath: String? = nil,
@@ -47,7 +50,8 @@ public struct HarnVMConfig: Sendable, Equatable {
         privacyProfilePath: String = PrivacyProfile.configPath(),
         extraWriteRoots: [String] = [],
         tracksWorkspaceCheckpoints: Bool = false,
-        folderIsTrusted: Bool? = nil
+        folderIsTrusted: Bool? = nil,
+        gitHubLoginLanguage: String? = nil
     ) {
         self.binaryPath = binaryPath
         self.searchPATH = searchPATH
@@ -61,6 +65,7 @@ public struct HarnVMConfig: Sendable, Equatable {
         self.extraWriteRoots = extraWriteRoots
         self.tracksWorkspaceCheckpoints = tracksWorkspaceCheckpoints
         self.folderIsTrusted = folderIsTrusted
+        self.gitHubLoginLanguage = gitHubLoginLanguage
     }
 }
 

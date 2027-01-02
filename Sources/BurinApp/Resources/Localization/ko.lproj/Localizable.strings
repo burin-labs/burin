@@ -28,6 +28,8 @@
 "See what agents were allowed to do in this project." = "이 프로젝트에서 에이전트에 허용된 작업을 확인하세요.";
 "Show in sidebar" = "사이드바에 표시";
 "Show which files a rewind restores and ask first, or rewind straight away. A rewind that would keep a file or cannot undo something still asks." = "되감기로 복원되는 파일을 보여 주고 먼저 확인하거나, 바로 되감습니다. 파일이 그대로 남거나 되돌릴 수 없는 작업이 있으면 계속 확인합니다.";
+"Use your GitHub login for gh commands" = "gh 명령에 GitHub 로그인 사용";
+"Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats." = "이슈 목록 보기 같은 읽기 전용 gh 명령이 비공개 저장소를 볼 수 있게 됩니다. 신뢰하는 폴더에서만 적용됩니다. 켜면 다음 메시지부터 적용되고, 끄면 열려 있는 채팅에서도 즉시 중단됩니다.";
 "When you rewind to a message" = "메시지로 되감을 때";
 "\"Hello, \\(name)!\"" = "\"Hello, \\(name)!\"";
 "#%lld" = "#%1$lld";
@@ -1546,7 +1548,7 @@
 "Instructions" = "지침";
 "Intent" = "의도";
 "Interaction" = "상호작용";
-"Interval" = "간격";
+"Longest wait" = "최대 대기 시간";
 "Invalid" = "잘못됨";
 "Invalid GitHub API URL" = "잘못된 GitHub API URL";
 "Invalid HITL MCP response payload." = "잘못된 HITL MCP 응답 페이로드입니다.";
@@ -1868,7 +1870,6 @@
 "No conversation yet" = "대화가 아직 없습니다";
 "No crystallization bundles" = "결정화 번들이 없습니다";
 "No custom themes imported yet." = "아직 가져온 사용자 지정 테마가 없습니다.";
-"No debug session" = "디버그 세션이 없습니다";
 "No definition found" = "정의를 찾을 수 없음";
 "No delegated tasks" = "위임된 작업이 없습니다";
 "No diagnostics" = "진단이 없습니다";
@@ -2030,7 +2031,7 @@
 "Ollama performance" = "Ollama 성능";
 "Omitted" = "생략됨";
 "On" = "켬";
-"On a timer" = "타이머 기준";
+"While typing" = "입력 중";
 "On another computer" = "다른 컴퓨터에서";
 "On this Mac" = "이 Mac에서";
 "On this Mac only" = "이 Mac에서만";
@@ -2849,7 +2850,6 @@
 "Session transcript format:" = "세션 대화 기록 형식:";
 "Session tree" = "세션 트리";
 "Sessions" = "세션";
-"Set breakpoints in the gutter,\nthen run a debug configuration" = "거터에 중단점을 설정한 다음,\n디버그 구성을 실행하세요";
 "Set or clear a breakpoint" = "중단점 설정 또는 해제";
 "Set the active canvas color to %@" = "활성 캔버스 색상을 %1$@로 설정";
 "Settings" = "설정";
@@ -3214,7 +3214,7 @@
 "This model choice and saved API keys are shared with the Burin terminal and headless runs on this Mac." = "이 모델 선택과 저장된 API 키는 이 Mac의 Burin 터미널 및 헤드리스 실행과 공유됩니다.";
 "This model is active, but Burin couldn't save it for future sessions: %@" = "이 모델은 활성 상태이지만, Burin이 이후 세션을 위해 저장할 수 없었습니다: %1$@";
 "This model runs on this Mac. Nothing is sent to a provider and there is no per-token cost." = "이 모델은 이 Mac에서 실행됩니다. 공급자에게는 아무것도 전송되지 않으며 토큰당 비용도 없습니다.";
-"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Replies still running in this project will be stopped." = "이 Mac에서 이 프로젝트의 저장된 세션, 도구 결과, 차이점, 프롬프트 기록을 영구적으로 제거합니다. 이 프로젝트에서 아직 진행 중인 답변은 중지됩니다.";
+"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Recorded runs stay. Replies still running in this project will be stopped." = "이 Mac에서 이 프로젝트의 저장된 세션, 도구 결과, 차이점, 프롬프트 기록을 영구적으로 제거합니다. 기록된 실행은 유지됩니다. 이 프로젝트에서 아직 진행 중인 답변은 중지됩니다.";
 "This persona produces no typed handoffs." = "이 페르소나는 입력된 인계 내용을 생성하지 않습니다.";
 "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests." = "이 설정은 선택한 모델을 거부합니다. 카탈로그에는 해당 모델이 API 트래픽으로 학습한다는 기록이 있으며, 이를 중지할 수 있는 제어 기능이 없습니다. 요청을 보내려면 다른 모델을 선택하세요.";
 "This project recommends extensions (%lld): %@. Open Extensions → Marketplace to review." = "이 프로젝트는 확장(%1$lld)을 권장합니다: %2$@. 검토하려면 Extensions → Marketplace를 여세요.";
@@ -3903,9 +3903,16 @@
 "Model call" = "모델 호출";
 "No call ran live, so there are no new answers to compare." = "실시간으로 실행된 호출이 없어 비교할 새 답변이 없습니다.";
 "Close the new run form" = "새 실행 양식 닫기";
+"Recorded runs" = "기록된 실행";
+"Delete run" = "실행 삭제";
+"Delete this run?" = "이 실행을 삭제할까요?";
+"This can't be undone." = "이 작업은 되돌릴 수 없습니다.";
+"This run isn't in Burin's folder for this project, so Burin didn't delete it." = "이 실행은 이 프로젝트의 Burin 폴더에 없으므로 Burin이 삭제하지 않았습니다.";
+"Show Runs and Debugger" = "실행 및 디버거 표시";
 "See every call, edit its prompt text, and replay with your edits." = "각 호출을 보고 프롬프트 텍스트를 편집한 뒤 편집 내용으로 다시 실행합니다.";
 "Click prompt text below to edit it." = "아래 프롬프트 텍스트를 클릭해 편집하세요.";
 "Open run" = "실행 열기";
+"This run is still going. Refresh the list once it has ended." = "이 실행은 아직 진행 중입니다. 끝나면 목록을 새로 고치세요.";
 "This run has no model calls." = "이 실행에는 모델 호출이 없습니다.";
 "Call details" = "호출 세부 정보";
 "%lld prompt files" = "프롬프트 파일 %lld개";
@@ -3975,6 +3982,8 @@
 "%@ is read-only" = "%1$@은(는) 읽기 전용입니다";
 "Overwrite it anyway? It stays read-only afterwards." = "그래도 덮어쓸까요? 이후에도 읽기 전용으로 유지됩니다.";
 "Overwrite" = "덮어쓰기";
+"Loading chats…" = "채팅을 불러오는 중…";
+"Your saved chats could not be loaded. They are still on this Mac, and you can start a new one." = "저장된 채팅을 불러올 수 없습니다. 채팅은 이 Mac에 그대로 있으며 새 채팅을 시작할 수 있습니다.";
 "This chat’s messages could not be loaded. They are still saved on this Mac." = "이 채팅의 메시지를 불러올 수 없습니다. 메시지는 이 Mac에 그대로 저장되어 있습니다.";
 "“%@” could not be deleted. It is still saved on this Mac." = "‘%@’을(를) 삭제할 수 없습니다. 이 Mac에 그대로 저장되어 있습니다.";
 "“%@” could not be renamed." = "‘%@’의 이름을 변경할 수 없습니다.";

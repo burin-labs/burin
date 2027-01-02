@@ -9,8 +9,7 @@ import XCTest
 final class MinimapRenderingTests: XCTestCase {
     func testKeywordCellUsesTheKeywordColor() throws {
         let colors = ThemeColors.builtIn(pack: .cornflowerGarden, scheme: .dark)
-        let highlighter = MultiLanguageHighlighter()
-        let view = makeView(highlighter: highlighter)
+        let view = makeView()
         view.show(source("func f() {}\n"), themeColors: colors)
 
         let rep = NSBitmapImageRep(cgImage: try renderedImage(in: view))
@@ -19,8 +18,8 @@ final class MinimapRenderingTests: XCTestCase {
         let pixel = try XCTUnwrap(rep.colorAt(x: Int(3 * scale), y: Int(2 * scale))?.usingColorSpace(.sRGB))
         XCTAssertGreaterThan(pixel.alphaComponent, 0, "the keyword cell was not drawn")
 
-        let keyword = try XCTUnwrap(highlighter.colorForTokenType(.keyword, colors: colors).usingColorSpace(.sRGB))
-        let plain = try XCTUnwrap(highlighter.colorForTokenType(.text, colors: colors).usingColorSpace(.sRGB))
+        let keyword = try XCTUnwrap(TokenType.keyword.color(in: colors).usingColorSpace(.sRGB))
+        let plain = try XCTUnwrap(TokenType.text.color(in: colors).usingColorSpace(.sRGB))
         XCTAssertLessThan(distance(pixel, keyword), distance(pixel, plain))
     }
 
@@ -28,7 +27,7 @@ final class MinimapRenderingTests: XCTestCase {
     /// must still win.
     func testScrollingKeepsThePictureAndTheLastEditWins() throws {
         let colors = ThemeColors.builtIn(pack: .cornflowerGarden, scheme: .dark)
-        let view = makeView(highlighter: MultiLanguageHighlighter())
+        let view = makeView()
         view.show(source("a\n"), themeColors: colors)
         let first = try renderedImage(in: view)
 
@@ -42,8 +41,8 @@ final class MinimapRenderingTests: XCTestCase {
         TestWait.until("the newest text drawn") { alpha(of: view.textImage, x: 2 + 4 * 4 + 1, in: view) > 0 }
     }
 
-    private func makeView(highlighter: MultiLanguageHighlighter) -> MinimapNSView {
-        let view = MinimapNSView(highlighter: highlighter)
+    private func makeView() -> MinimapNSView {
+        let view = MinimapNSView(syntax: DocumentSyntax())
         view.frame = NSRect(x: 0, y: 0, width: 80, height: 40)
         return view
     }

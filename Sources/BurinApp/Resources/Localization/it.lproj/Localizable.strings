@@ -28,6 +28,8 @@
 "See what agents were allowed to do in this project." = "Scopri cosa hanno potuto fare gli agenti in questo progetto.";
 "Show in sidebar" = "Mostra nella barra laterale";
 "Show which files a rewind restores and ask first, or rewind straight away. A rewind that would keep a file or cannot undo something still asks." = "Mostra quali file ripristina il riavvolgimento e chiede prima, oppure riavvolge subito. Se il riavvolgimento manterrebbe un file o non può annullare qualcosa, chiede comunque.";
+"Use your GitHub login for gh commands" = "Usa il tuo accesso a GitHub per i comandi gh";
+"Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats." = "I comandi gh di sola lettura, come elencare le issue, possono vedere i tuoi repository privati. Solo nelle cartelle attendibili. Se lo attivi, vale dal tuo prossimo messaggio. Se lo disattivi, termina subito, anche nelle chat aperte.";
 "When you rewind to a message" = "Quando riavvolgi fino a un messaggio";
 "\"Hello, \\(name)!\"" = "\"Ciao, \\(name)!\"";
 "#%lld" = "#%1$lld";
@@ -1546,7 +1548,7 @@
 "Instructions" = "Istruzioni";
 "Intent" = "Intento";
 "Interaction" = "Interazione";
-"Interval" = "Intervallo";
+"Longest wait" = "Attesa massima";
 "Invalid" = "Non valido";
 "Invalid GitHub API URL" = "URL API GitHub non valido";
 "Invalid HITL MCP response payload." = "Payload di risposta HITL MCP non valido.";
@@ -1868,7 +1870,6 @@
 "No conversation yet" = "Nessuna conversazione ancora";
 "No crystallization bundles" = "Nessun bundle di cristallizzazione";
 "No custom themes imported yet." = "Nessun tema personalizzato importato ancora.";
-"No debug session" = "Nessuna sessione di debug";
 "No definition found" = "Nessuna definizione trovata";
 "No delegated tasks" = "Nessun compito delegato";
 "No diagnostics" = "Nessuna diagnostica";
@@ -2030,7 +2031,7 @@
 "Ollama performance" = "Prestazioni di Ollama";
 "Omitted" = "Ommesso";
 "On" = "Attivo";
-"On a timer" = "Con un timer";
+"While typing" = "Durante la digitazione";
 "On another computer" = "Su un altro computer";
 "On this Mac" = "Su questo Mac";
 "On this Mac only" = "Solo su questo Mac";
@@ -2849,7 +2850,6 @@
 "Session transcript format:" = "Formato trascrizione della sessione:";
 "Session tree" = "Albero della sessione";
 "Sessions" = "Sessioni";
-"Set breakpoints in the gutter,\nthen run a debug configuration" = "Imposta punti di interruzione nel margine,\npoi esegui una configurazione di debug";
 "Set or clear a breakpoint" = "Imposta o rimuovi un punto di interruzione";
 "Set the active canvas color to %@" = "Imposta il colore attivo della tela su %1$@";
 "Settings" = "Impostazioni";
@@ -3214,7 +3214,7 @@
 "This model choice and saved API keys are shared with the Burin terminal and headless runs on this Mac." = "Questa scelta del modello e le chiavi API salvate sono condivise con il terminale Burin e con le esecuzioni headless su questo Mac.";
 "This model is active, but Burin couldn't save it for future sessions: %@" = "Questo modello è attivo, ma Burin non è riuscito a salvarlo per le sessioni future: %1$@";
 "This model runs on this Mac. Nothing is sent to a provider and there is no per-token cost." = "Questo modello gira su questo Mac. Non viene inviato nulla a un provider e non c’è alcun costo per token.";
-"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Replies still running in this project will be stopped." = "Questo rimuove in modo permanente da questo Mac le sessioni salvate, i risultati degli strumenti, i diff e la cronologia dei prompt di questo progetto. Le risposte ancora in corso in questo progetto verranno interrotte.";
+"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Recorded runs stay. Replies still running in this project will be stopped." = "Questo rimuove in modo permanente da questo Mac le sessioni salvate, i risultati degli strumenti, i diff e la cronologia dei prompt di questo progetto. Le esecuzioni registrate restano. Le risposte ancora in corso in questo progetto verranno interrotte.";
 "This persona produces no typed handoffs." = "Questa persona non produce passaggi di consegne digitati.";
 "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests." = "Questa postura rifiuta il modello selezionato: il catalogo indica che si addestra sul traffico API e non offre alcun controllo per impedirlo. Scegli un altro modello per inviare richieste.";
 "This project recommends extensions (%lld): %@. Open Extensions → Marketplace to review." = "Questo progetto consiglia estensioni (%1$lld): %2$@. Apri Estensioni → Marketplace per esaminarle.";
@@ -3903,9 +3903,16 @@
 "Model call" = "Chiamata al modello";
 "No call ran live, so there are no new answers to compare." = "Nessuna chiamata è stata eseguita dal vivo, quindi non ci sono nuove risposte da confrontare.";
 "Close the new run form" = "Chiudi il modulo della nuova esecuzione";
+"Recorded runs" = "Esecuzioni registrate";
+"Delete run" = "Elimina esecuzione";
+"Delete this run?" = "Eliminare questa esecuzione?";
+"This can't be undone." = "Non può essere annullato.";
+"This run isn't in Burin's folder for this project, so Burin didn't delete it." = "Questa esecuzione non si trova nella cartella di Burin per questo progetto, quindi Burin non l’ha eliminata.";
+"Show Runs and Debugger" = "Mostra esecuzioni e debugger";
 "See every call, edit its prompt text, and replay with your edits." = "Vedi ogni chiamata, modifica il testo del prompt e ripeti con le tue modifiche.";
 "Click prompt text below to edit it." = "Fai clic sul testo del prompt qui sotto per modificarlo.";
 "Open run" = "Apri esecuzione";
+"This run is still going. Refresh the list once it has ended." = "Questa esecuzione è ancora in corso. Aggiorna l’elenco quando è terminata.";
 "This run has no model calls." = "Questa esecuzione non ha chiamate al modello.";
 "Call details" = "Dettagli della chiamata";
 "%lld prompt files" = "%lld file di prompt";
@@ -3975,6 +3982,8 @@
 "%@ is read-only" = "%1$@ è di sola lettura";
 "Overwrite it anyway? It stays read-only afterwards." = "Sovrascriverlo comunque? Resterà di sola lettura.";
 "Overwrite" = "Sovrascrivi";
+"Loading chats…" = "Caricamento delle chat…";
+"Your saved chats could not be loaded. They are still on this Mac, and you can start a new one." = "Impossibile caricare le chat salvate. Sono ancora su questo Mac e puoi iniziarne una nuova.";
 "This chat’s messages could not be loaded. They are still saved on this Mac." = "Impossibile caricare i messaggi di questa chat. Sono ancora salvati su questo Mac.";
 "“%@” could not be deleted. It is still saved on this Mac." = "Impossibile eliminare “%@”. È ancora salvato su questo Mac.";
 "“%@” could not be renamed." = "Impossibile rinominare “%@”.";

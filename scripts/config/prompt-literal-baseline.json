@@ -49,7 +49,6 @@
     "Sources/BurinCore/Resources/pipelines/lib/runtime/verify-command.harn": 1,
     "Sources/BurinCore/Resources/pipelines/lib/runtime/verify-posture.harn": 1,
     "Sources/BurinCore/Resources/pipelines/lib/runtime/workflow/difficulty.harn": 1,
-    "Sources/BurinCore/Resources/pipelines/lib/runtime/workflow/planner-helpers.harn": 1,
     "Sources/BurinCore/Resources/pipelines/lib/runtime/workflow/stage-policy-shards/escalation-economics.harn": 3,
     "Sources/BurinCore/Resources/pipelines/lib/tools/ast.harn": 1,
     "Sources/BurinCore/Resources/pipelines/lib/tools/create-receipt-grounding.harn": 1,

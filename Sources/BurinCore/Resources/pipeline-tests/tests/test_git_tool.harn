@@ -50,13 +50,7 @@ pipeline test_git_tool_commits_literal_arguments_through_the_real_runner(harness
         { _ ->
           const branch = agent_git_result(
             harness,
-            {
-              operation: "branch",
-              name: "literal-arguments",
-              cwd: ".",
-              timeout_ms: 5000,
-              reason: "create fixture branch",
-            },
+            {operation: "branch", name: "literal-arguments", cwd: ".", timeout_ms: 5000},
           )
           assert_eq(branch.status, "completed", branch.text)
           assert(!branch.text.contains("Error:"), branch.text)

@@ -17,6 +17,17 @@ public struct DirectoryMetadataStore: Codable, Sendable {
     public var version: Int
     public var generatedAt: Date
     public var entries: [String: DirectoryMetadata]
+    /// The entries as they were last read from disk or saved. A save writes only what differs from them, so it
+    /// leaves alone what another program saved meanwhile.
+    private(set) var savedEntries: [String: DirectoryMetadata] = [:]
+
+    private enum CodingKeys: String, CodingKey {
+        case version, generatedAt, entries
+    }
+
+    mutating func markSaved(_ entries: [String: DirectoryMetadata]) {
+        savedEntries = entries
+    }
 
     public init() {
         self.version = Self.currentVersion
@@ -168,8 +179,9 @@ public struct DirectoryMetadataStore: Codable, Sendable {
 
     // MARK: - Persistence
 
-    public func save(to projectRoot: String) throws {
-        try MetadataStorage.shared.save(self, to: projectRoot)
+    /// Waits up to `seconds` for other programs that are using the files, so don't call it on the main thread.
+    public func save(to projectRoot: String, tryingFor seconds: TimeInterval = 3) throws {
+        try MetadataStorage.shared.save(self, to: projectRoot, tryingFor: seconds)
     }
 
     public static func load(from projectRoot: String) -> DirectoryMetadataStore? {

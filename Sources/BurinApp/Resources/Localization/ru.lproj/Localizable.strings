@@ -34,6 +34,8 @@
 "See what agents were allowed to do in this project." = "Посмотрите, что агентам было разрешено делать в этом проекте.";
 "Show in sidebar" = "Показать на боковой панели";
 "Show which files a rewind restores and ask first, or rewind straight away. A rewind that would keep a file or cannot undo something still asks." = "Показывать, какие файлы восстановит откат, и сначала спрашивать, или откатывать сразу. Если откат оставит файл как есть или не сможет что-то отменить, вопрос всё равно задаётся.";
+"Use your GitHub login for gh commands" = "Использовать ваш вход в GitHub для команд gh";
+"Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats." = "Команды gh только для чтения, например вывод списка задач, смогут видеть ваши закрытые репозитории. Только в доверенных папках. Включение действует со следующего сообщения. Выключение действует сразу, в том числе в открытых чатах.";
 "When you rewind to a message" = "Когда вы отматываете назад к сообщению";
 "\"Hello, \\(name)!\"" = "\"Привет, \\(name)!\"";
 "#%lld" = "#%1$lld";
@@ -1545,7 +1547,7 @@
 "Instructions" = "Инструкции";
 "Intent" = "Назначение";
 "Interaction" = "Взаимодействие";
-"Interval" = "Интервал";
+"Longest wait" = "Максимальное ожидание";
 "Invalid" = "Недействительно";
 "Invalid GitHub API URL" = "Неверный URL API GitHub";
 "Invalid HITL MCP response payload." = "Недопустимая полезная нагрузка ответа HITL MCP.";
@@ -1868,7 +1870,6 @@
 "No conversation yet" = "Разговора пока нет";
 "No crystallization bundles" = "Пакеты кристаллизации отсутствуют";
 "No custom themes imported yet." = "Пользовательские темы ещё не импортированы.";
-"No debug session" = "Нет сеанса отладки";
 "No definition found" = "Определение не найдено";
 "No delegated tasks" = "Нет делегированных задач";
 "No diagnostics" = "Диагностика отсутствует";
@@ -2030,7 +2031,7 @@
 "Ollama performance" = "Производительность Ollama";
 "Omitted" = "Опущено";
 "On" = "Вкл.";
-"On a timer" = "По таймеру";
+"While typing" = "При вводе текста";
 "On another computer" = "На другом компьютере";
 "On this Mac" = "На этом Mac";
 "On this Mac only" = "Только на этом Mac";
@@ -2849,7 +2850,6 @@
 "Session transcript format:" = "Формат транскрипта сеанса:";
 "Session tree" = "Дерево сеанса";
 "Sessions" = "Сеансы";
-"Set breakpoints in the gutter,\nthen run a debug configuration" = "Установите точки останова в поле слева,\nзатем запустите конфигурацию отладки";
 "Set or clear a breakpoint" = "Установить или снять точку останова";
 "Set the active canvas color to %@" = "Установить активный цвет холста в %1$@";
 "Settings" = "Настройки";
@@ -3214,7 +3214,7 @@
 "This model choice and saved API keys are shared with the Burin terminal and headless runs on this Mac." = "Этот выбор модели и сохранённые ключи API общие для терминала Burin и безэкранных запусков на этом Mac.";
 "This model is active, but Burin couldn't save it for future sessions: %@" = "Эта модель активна, но Burin не смог сохранить её для будущих сеансов: %1$@";
 "This model runs on this Mac. Nothing is sent to a provider and there is no per-token cost." = "Эта модель работает на этом Mac. Ничего не отправляется провайдеру, и нет оплаты за токены.";
-"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Replies still running in this project will be stopped." = "Это навсегда удалит сохранённые сеансы проекта, результаты инструментов, diff'ы и историю подсказок с этого Mac. Ответы, которые ещё выполняются в этом проекте, будут остановлены.";
+"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Recorded runs stay. Replies still running in this project will be stopped." = "Это навсегда удалит сохранённые сеансы проекта, результаты инструментов, diff'ы и историю подсказок с этого Mac. Записанные запуски сохранятся. Ответы, которые ещё выполняются в этом проекте, будут остановлены.";
 "This persona produces no typed handoffs." = "Эта персона не создаёт текстовых передаваний.";
 "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests." = "Этот режим отклоняет выбранную модель: в каталоге указано, что она обучается на API-трафике, и нет способа это отключить. Выберите другую модель для отправки запросов.";
 "This project recommends extensions (%lld): %@. Open Extensions → Marketplace to review." = "Этот проект рекомендует расширения (%1$lld): %2$@. Откройте Extensions → Marketplace, чтобы просмотреть их.";
@@ -3902,9 +3902,16 @@
 "Model call" = "Вызов модели";
 "No call ran live, so there are no new answers to compare." = "Ни один вызов не выполнялся вживую, поэтому новых ответов для сравнения нет.";
 "Close the new run form" = "Закрыть форму нового запуска";
+"Recorded runs" = "Записанные запуски";
+"Delete run" = "Удалить запуск";
+"Delete this run?" = "Удалить этот запуск?";
+"This can't be undone." = "Это нельзя отменить.";
+"This run isn't in Burin's folder for this project, so Burin didn't delete it." = "Этот запуск не находится в папке Burin для этого проекта, поэтому Burin его не удалил.";
+"Show Runs and Debugger" = "Показать запуски и отладчик";
 "See every call, edit its prompt text, and replay with your edits." = "Просматривайте каждый вызов, правьте текст промпта и повторяйте запуск со своими правками.";
 "Click prompt text below to edit it." = "Нажмите на текст промпта ниже, чтобы изменить его.";
 "Open run" = "Открыть запуск";
+"This run is still going. Refresh the list once it has ended." = "Этот запуск ещё выполняется. Обновите список, когда он завершится.";
 "This run has no model calls." = "В этом запуске нет вызовов модели.";
 "Call details" = "Сведения о вызове";
 "%lld prompt files" = "Файлов промптов: %lld";
@@ -3974,6 +3981,8 @@
 "%@ is read-only" = "%1$@ доступен только для чтения";
 "Overwrite it anyway? It stays read-only afterwards." = "Всё равно перезаписать? Файл останется доступным только для чтения.";
 "Overwrite" = "Перезаписать";
+"Loading chats…" = "Загрузка чатов…";
+"Your saved chats could not be loaded. They are still on this Mac, and you can start a new one." = "Не удалось загрузить сохранённые чаты. Они по-прежнему на этом Mac, и можно начать новый.";
 "This chat’s messages could not be loaded. They are still saved on this Mac." = "Не удалось загрузить сообщения этого чата. Они по-прежнему сохранены на этом Mac.";
 "“%@” could not be deleted. It is still saved on this Mac." = "Не удалось удалить «%@». Данные по-прежнему сохранены на этом Mac.";
 "“%@” could not be renamed." = "Не удалось переименовать «%@».";

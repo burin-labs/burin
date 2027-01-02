@@ -28,6 +28,8 @@
 "See what agents were allowed to do in this project." = "このプロジェクトでエージェントに許可された操作を確認します。";
 "Show in sidebar" = "サイドバーに表示";
 "Show which files a rewind restores and ask first, or rewind straight away. A rewind that would keep a file or cannot undo something still asks." = "巻き戻しで復元されるファイルを表示して先に確認するか、すぐに巻き戻します。ファイルが残る場合や元に戻せない操作がある場合は、引き続き確認します。";
+"Use your GitHub login for gh commands" = "gh コマンドで GitHub のログインを使う";
+"Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats." = "Issue の一覧表示など、読み取り専用の gh コマンドが非公開リポジトリを参照できるようになります。信頼済みフォルダのみが対象です。オンにすると次のメッセージから有効になり、オフにすると開いているチャットでもすぐに無効になります。";
 "When you rewind to a message" = "メッセージまで巻き戻すとき";
 "\"Hello, \\(name)!\"" = "\"こんにちは、\\(name)！\"";
 "#%lld" = "#%1$lld";
@@ -1546,7 +1548,7 @@
 "Instructions" = "指示";
 "Intent" = "意図";
 "Interaction" = "対話";
-"Interval" = "間隔";
+"Longest wait" = "最長待ち時間";
 "Invalid" = "無効";
 "Invalid GitHub API URL" = "無効なGitHub API URL";
 "Invalid HITL MCP response payload." = "無効なHITL MCPレスポンスペイロードです。";
@@ -1868,7 +1870,6 @@
 "No conversation yet" = "まだ会話はありません";
 "No crystallization bundles" = "結晶化バンドルはありません";
 "No custom themes imported yet." = "カスタムテーマはまだインポートされていません。";
-"No debug session" = "デバッグセッションはありません";
 "No definition found" = "定義が見つかりません";
 "No delegated tasks" = "委任されたタスクはありません";
 "No diagnostics" = "診断はありません";
@@ -2030,7 +2031,7 @@
 "Ollama performance" = "Ollama のパフォーマンス";
 "Omitted" = "省略";
 "On" = "オン";
-"On a timer" = "タイマーで";
+"While typing" = "入力中";
 "On another computer" = "別のコンピュータ上";
 "On this Mac" = "このMac上";
 "On this Mac only" = "この Mac のみ";
@@ -2849,7 +2850,6 @@
 "Session transcript format:" = "セッション書き起こし形式:";
 "Session tree" = "セッションツリー";
 "Sessions" = "セッション";
-"Set breakpoints in the gutter,\nthen run a debug configuration" = "ガターにブレークポイントを設定し、\nその後デバッグ構成を実行します";
 "Set or clear a breakpoint" = "ブレークポイントを設定または解除します";
 "Set the active canvas color to %@" = "アクティブなキャンバスの色を %1$@ に設定";
 "Settings" = "設定";
@@ -3214,7 +3214,7 @@
 "This model choice and saved API keys are shared with the Burin terminal and headless runs on this Mac." = "このモデルの選択と保存された API キーは、この Mac 上の Burin ターミナルおよびヘッドレス実行と共有されます。";
 "This model is active, but Burin couldn't save it for future sessions: %@" = "このモデルは有効ですが、Burin は今後のセッション用に保存できませんでした: %1$@";
 "This model runs on this Mac. Nothing is sent to a provider and there is no per-token cost." = "このモデルはこのMac上で実行されます。プロバイダには何も送信されず、トークンごとの費用もかかりません。";
-"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Replies still running in this project will be stopped." = "このプロジェクトの保存済みセッション、ツール結果、差分、プロンプト履歴をこの Mac から完全に削除します。このプロジェクトで実行中の返信は停止されます。";
+"This permanently removes this project’s saved sessions, tool results, diffs, and prompt history from this Mac. Recorded runs stay. Replies still running in this project will be stopped." = "このプロジェクトの保存済みセッション、ツール結果、差分、プロンプト履歴をこの Mac から完全に削除します。記録された実行は残ります。このプロジェクトで実行中の返信は停止されます。";
 "This persona produces no typed handoffs." = "このペルソナは型付きの引き継ぎを生成しません。";
 "This posture refuses the selected model: the catalog records that it trains on API traffic and it offers no control to stop that. Choose another model to send requests." = "このポスチャーは選択されたモデルを拒否します。カタログには API トラフィックで学習すると記録されており、それを停止する制御はありません。リクエストを送るには別のモデルを選択してください。";
 "This project recommends extensions (%lld): %@. Open Extensions → Marketplace to review." = "このプロジェクトでは拡張機能（%1$lld）を推奨しています: %2$@。確認するには Extensions → Marketplace を開いてください。";
@@ -3903,9 +3903,16 @@
 "Model call" = "モデル呼び出し";
 "No call ran live, so there are no new answers to compare." = "ライブで実行された呼び出しがないため、比較する新しい回答はありません。";
 "Close the new run form" = "新しい実行のフォームを閉じる";
+"Recorded runs" = "記録された実行";
+"Delete run" = "実行を削除";
+"Delete this run?" = "この実行を削除しますか？";
+"This can't be undone." = "これは元に戻せません。";
+"This run isn't in Burin's folder for this project, so Burin didn't delete it." = "この実行はこのプロジェクト用の Burin のフォルダーにないため、削除しませんでした。";
+"Show Runs and Debugger" = "実行とデバッガーを表示";
 "See every call, edit its prompt text, and replay with your edits." = "各呼び出しを確認し、プロンプトのテキストを編集して、編集内容で再実行します。";
 "Click prompt text below to edit it." = "下のプロンプトのテキストをクリックして編集します。";
 "Open run" = "実行を開く";
+"This run is still going. Refresh the list once it has ended." = "この実行はまだ続いています。終了したらリストを更新してください。";
 "This run has no model calls." = "この実行にはモデル呼び出しがありません。";
 "Call details" = "呼び出しの詳細";
 "%lld prompt files" = "%lld 個のプロンプトファイル";
@@ -3975,6 +3982,8 @@
 "%@ is read-only" = "%1$@は読み取り専用です";
 "Overwrite it anyway? It stays read-only afterwards." = "それでも上書きしますか？保存後も読み取り専用のままです。";
 "Overwrite" = "上書き";
+"Loading chats…" = "チャットを読み込み中…";
+"Your saved chats could not be loaded. They are still on this Mac, and you can start a new one." = "保存済みのチャットを読み込めませんでした。チャットはこのMacに残っており、新しいチャットを始められます。";
 "This chat’s messages could not be loaded. They are still saved on this Mac." = "このチャットのメッセージを読み込めませんでした。メッセージはこのMacに保存されています。";
 "“%@” could not be deleted. It is still saved on this Mac." = "「%@」を削除できませんでした。このMacに保存されたままです。";
 "“%@” could not be renamed." = "「%@」の名前を変更できませんでした。";

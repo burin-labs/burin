@@ -1,0 +1,1 @@
+- The assistant's file tools, search and edits can't use Burin's own folder. It can read skills, personal instructions and installed pipelines there, and change nothing. Burin's folder can't be added as an allowed folder either, and a saved entry for it is ignored.

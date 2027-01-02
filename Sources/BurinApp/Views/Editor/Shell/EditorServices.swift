@@ -22,6 +22,8 @@ final class EditorServices: ObservableObject {
     let crystallizationInboxStore = CrystallizationInboxStore()
     let sliceService = FlowSliceService()
     let dashboardHomeViewModel = DashboardViewModel()
+    /// Outlives the debugger's sidebar, so hiding it loses no recording in progress.
+    let recordedRuns = TestbenchReplayStore()
     let harnNotebook = HarnNotebook()
     let harnNotebookRunner = HarnNotebookRunner()
     /// Starts auto-save with the window.
@@ -57,6 +59,30 @@ final class EditorServices: ObservableObject {
         let count = commandViews[name, default: 0] + change
         commandViews[name] = count > 0 ? count : nil
         ProjectWindows.shared.updateCommands()
+        if name == .focusAIChatInput { insertWaitingTexts() }
+    }
+
+    /// Texts for the message box, which may not be on screen yet.
+    private var textsForMessageBox: [String] = []
+
+    static let buildRequest = "Run the build command for this project and report any errors."
+
+    /// Opens the chat and adds to what is in its message box. Only the person sends it.
+    func fillMessageBox(_ text: String) {
+        textsForMessageBox.append(text)
+        NotificationCenter.default.post(name: .focusAIChat, object: self)
+        insertWaitingTexts()
+    }
+
+    private func insertWaitingTexts() {
+        DispatchQueue.main.async { [self] in
+            guard commandViews[.focusAIChatInput] != nil, !textsForMessageBox.isEmpty else { return }
+            let text = textsForMessageBox.joined(separator: "\n")
+            textsForMessageBox = []
+            NotificationCenter.default.post(
+                name: .focusAIChatInput, object: conversation, userInfo: [AssistiveCommandUserInfoKey.insertText: text]
+            )
+        }
     }
 
     let documents = OpenDocuments()
@@ -84,7 +110,7 @@ final class EditorServices: ObservableObject {
 
     private var isWindowClosed = false
     /// The user was asked about this window's unsaved files.
-    private var didAnswerForEdits = false
+    var didAnswerForEdits = false
 
     /// Asks about the unsaved files only this window has, and about a reply
     /// still being written.

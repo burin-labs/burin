@@ -140,12 +140,6 @@ extension DirectoryMetadataStore {
                              .list(setupFiles.map { .string($0) }))
                 }
             }
-
-            // Store compile check command from LanguageConfig (data-driven)
-            if let fastCheck = langConfig.fastCheck {
-                meta.set(MetadataNamespace.classification, "compileCheckCommand",
-                         .string(fastCheck))
-            }
         }
 
         Self.extractFacts(

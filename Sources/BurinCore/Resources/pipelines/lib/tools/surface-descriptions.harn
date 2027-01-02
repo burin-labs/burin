@@ -120,11 +120,11 @@ pub fn verify_tool_description() -> string {
 }
 
 pub fn read_command_output_tool_description() -> string {
-  return "Only read output from a prior `run` call: pass the output artifact `path`, `handle_id`, or `command_id` from that command result. Use `offset` and `limit` for line ranges, or `byte_offset` and `byte_limit` to page within a long line. This is not a workspace file reader; to read a source/workspace file use `look`, not this."
+  return "Only read output from a prior `run` call: pass its output `path`, `handle_id`, or `command_id`. Use `offset` and `limit` for lines, or `byte_offset` and `byte_limit` within a long line. To read a workspace file use `look`, not this."
 }
 
 pub fn read_command_output_path_description() -> string {
-  return "Output artifact path from a prior run result; not a workspace source-file path."
+  return "Output path from a prior `run` result; not a workspace source-file path."
 }
 
 /**

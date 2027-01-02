@@ -10,12 +10,11 @@ import os
 private let contentViewObserversLogger = Logger(subsystem: "com.burin.code", category: "ContentViewObservers")
 
 extension EditorView {
-    /// Configure everything a newly opened project needs.
+    /// Configure everything a newly opened project needs, in the editor and in
+    /// agent mode.
     ///
-    /// The scans this drives — the session-history query, run-configuration
-    /// detection, the landing-file walk — all run off the main actor now, so
-    /// the window stays live while they finish. `isOpeningProject` is what the
-    /// user sees during the gap (bc#6610).
+    /// A project is open as soon as its files are. Its chats and its commands
+    /// come when they come: both can take long, or never answer.
     func handleWorkspaceChanged(oldWorkspace: Workspace?, newWorkspace: Workspace?) async {
         let oldRoot = oldWorkspace?.primary.path
         let newRoot = newWorkspace?.primary.path
@@ -33,12 +32,10 @@ extension EditorView {
         let opening = beginOpening(newRoot)
         defer { finishOpening(opening) }
 
-        await configureConversation()
-        guard isStill(opening, newRoot) else { return }
+        configureConversation()
         configuredConversationRoot = newRoot
         if let workspace = newWorkspace {
-            await configureServices(for: workspace)
-            guard isStill(opening, newRoot) else { return }
+            configureServices(for: workspace)
             seedPendingHandoffIfNeeded(for: workspace)
         }
 
@@ -47,14 +44,13 @@ extension EditorView {
         } ?? false
         if let newRoot { bringBackProjectTabs(of: newRoot) }
         applyAutomationBootstrapIfNeeded()
-        if !isFileComing { await openInitialProjectLandingIfNeeded(opening, of: newRoot) }
+        if !isFileComing, !isAgentMode { await openInitialProjectLandingIfNeeded(opening, of: newRoot) }
         guard isStill(opening, newRoot) else { return }
 
         if let newRoot {
             let left = await CrashCopies.shared.left(in: newRoot)
             guard isStill(opening, newRoot) else { return }
             recoverableFiles = left
-            showRecoveryPrompt = !left.isEmpty
         }
 
         finishProjectBinding(newWorkspace)
@@ -75,9 +71,8 @@ extension EditorView {
     func handleWorkspaceTrustChanged() async {
         guard let workspace = fileSystem.workspace else { return }
         conversation.stopIfTrustWasTakenAway()
-        await configureConversation()
-        guard fileSystem.workspace?.primary.path == workspace.primary.path else { return }
-        await configureServices(for: workspace)
+        configureConversation()
+        configureServices(for: workspace)
     }
 
     func resetEditorStateForWorkspaceSwitch() {
@@ -102,7 +97,7 @@ extension EditorView {
         enrichmentPhase = "Analyzing conventions..."
     }
 
-    func configureServices(for workspace: Workspace) async {
+    func configureServices(for workspace: Workspace) {
         let root = workspace.primary.path
         let trustLevel = WorkspaceTrustStore.effectiveTrustLevel(projectRoot: root)
         gitService.refresh(projectRoot: root)
@@ -112,12 +107,7 @@ extension EditorView {
             WorktreeBootstrapService.dispatchFromMainProjectIfNeeded(projectRoot: root)
         }
         TestRunnerService.shared.detectTestRunner(projectRoot: root)
-        await conversation.chatHistory.load()
-        guard fileSystem.workspace?.primary.path == root,
-              conversation.chatHistory.isFor(root) else { return }
-        if conversation.chatHistory.conversations.isEmpty {
-            conversation.chatHistory.createConversation()
-        }
+        conversation.chatHistory.loadInBackground()
         // Evaluate the preconditions a turn depends on while the user is still
         // orienting. The runtime check stages a copy of the package projection
         // and walks its content hashes, so paying for it here is what lets the
@@ -134,6 +124,7 @@ extension EditorView {
         RepoScanner.shared.configure(projectRoot: root)
         RepoScanner.shared.scan()
         recentProjects.recordProject(path: root, name: workspace.primary.displayName)
+        Task { await detectWorktree(of: root) }
         canvasStore = getOrCreateCanvasStore(projectRoot: root)
         extensionRegistry.scan(projectRoot: root, workspaceTrust: trustLevel)
         for entry in extensionRegistry.contributions(ofKind: ContributionKind.theme) {
@@ -154,7 +145,7 @@ extension EditorView {
     }
 
     func handleContentAppear() async {
-        await configureConversation()
+        configureConversation()
         configuredConversationRoot = fileSystem.workspace?.primary.path
         applyAutomationBootstrapIfNeeded()
         registerSystemIntegrationHandler()
@@ -510,10 +501,9 @@ extension EditorView {
 
         // Build environment with API keys and provider info so the Harn VM
         // knows which LLM provider/model to use (matches agent loop behavior)
-        var llmEnv = await HarnLLMEnvironment.build(providerName: provider.harnProviderName)
+        var llmEnv = await HarnLLMEnvironment.build(providerName: provider.harnProviderName, requestLimitSeconds: 180)
         llmEnv["HARN_LLM_PROVIDER"] = provider.harnProviderName
         llmEnv["HARN_LLM_MODEL"] = provider.modelId
-        llmEnv["HARN_LLM_TIMEOUT"] = "180"
 
         var store = DirectoryMetadataStore.load(from: projectRoot)
             ?? DirectoryMetadataStore.build(from: scanResult)
@@ -524,8 +514,14 @@ extension EditorView {
         }
         store.compact()
         do {
-            try store.save(to: projectRoot)
+            // Away from the main thread, because a save waits while another program uses the files.
+            try await Task.detached { [store] in try store.save(to: projectRoot) }.value
         } catch {
+            await MainActor.run {
+                NotificationManager.shared.addNotification(
+                    .error("Burin couldn't save what it learned about this project. Analyze it again to retry.")
+                )
+            }
             contentViewObserversLogger.error("Failed to save enrichment metadata for \(projectRoot, privacy: .public): \(error.localizedDescription, privacy: .public)")
         }
     }

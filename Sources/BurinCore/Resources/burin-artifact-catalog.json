@@ -288,12 +288,6 @@
       "description": "workspace daemon state and logs"
     },
     {
-      "path": "dirty-buffers.json",
-      "kind": "file",
-      "tracking": "localState",
-      "description": "unsaved-buffer tracking"
-    },
-    {
       "path": "experience-bank",
       "kind": "directory",
       "tracking": "localState",

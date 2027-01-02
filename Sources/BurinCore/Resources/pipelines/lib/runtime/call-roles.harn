@@ -76,17 +76,11 @@ pub const CHURN_FACTS_CALL_ROLE: string = "burin.context.churn_facts"
 /** Shared context enrichment. */
 pub const ENRICHMENT_CALL_ROLE: string = "burin.context.enrichment"
 
-/** Triages which paths are worth reading as evidence. */
-pub const PATH_EVIDENCE_CALL_ROLE: string = "burin.context.path_evidence"
-
 /** Fills file-tree caption gaps after repository material has been checked. */
 pub const FILE_BLURB_CALL_ROLE: string = "burin.file_blurb"
 
 /** Vets a proposed change before it is accepted. */
 pub const CRITIC_VET_CALL_ROLE: string = "burin.critic_vet"
-
-/** Chooses the planner's next action. */
-pub const PLANNER_ACTION_CALL_ROLE: string = "burin.planner.action"
 
 /** Independently checks one exact external action before automatic approval. */
 pub const EXTERNAL_ACTION_REVIEW_CALL_ROLE: string = "burin.external_action_review"
@@ -142,10 +136,8 @@ pub fn burin_call_roles() -> list<string> {
     AGENDA_ANSWER_CALL_ROLE,
     CHURN_FACTS_CALL_ROLE,
     ENRICHMENT_CALL_ROLE,
-    PATH_EVIDENCE_CALL_ROLE,
     FILE_BLURB_CALL_ROLE,
     CRITIC_VET_CALL_ROLE,
-    PLANNER_ACTION_CALL_ROLE,
     EXTERNAL_ACTION_REVIEW_CALL_ROLE,
     TERMINAL_WRAPUP_CALL_ROLE,
     WEB_SUMMARIZER_CALL_ROLE,

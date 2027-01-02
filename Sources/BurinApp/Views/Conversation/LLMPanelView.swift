@@ -322,6 +322,10 @@ struct LLMPanelView: View {
                 AssistantStatusBanner(banner: messagesNotLoaded)
             }
 
+            if conversation.usesChatHistorySessionGoal {
+                ChatListStatus(chatHistory: chatHistory)
+            }
+
             if let goal = conversation.activeSessionGoal {
                 SessionGoalBannerView(goal: goal)
             }
@@ -481,7 +485,10 @@ struct LLMPanelView: View {
                                 canSteerActiveRun: conversation.canSteerActiveRun
                             )
                     )
-                    .onChange(of: inputText) { mentionManager.checkForMention(in: inputText) }
+                    .onChange(of: inputText) {
+                        mentionManager.checkForMention(in: inputText)
+                        conversation.noteTyping(inputText)
+                    }
                     .onChange(of: isInputFocused) { mentionManager.isInputFocused = isInputFocused }
                     .onAppear {
                         mentionManager.activate(

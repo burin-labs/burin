@@ -18,24 +18,12 @@ enum SystemIntegrationDeepLink {
         return makeURL(host: "file", queryItems: items)
     }
 
-    static func runAgentTask(prompt: String, projectPath: String?) -> URL? {
-        var items = [URLQueryItem(name: "prompt", value: prompt)]
-        if let projectPath, !projectPath.isEmpty {
-            items.append(URLQueryItem(name: "project", value: projectPath))
-        }
-        return makeURL(host: "task", queryItems: items)
-    }
-
     static func openConversation(id: UUID, projectPath: String?) -> URL? {
         var items: [URLQueryItem] = []
         if let projectPath, !projectPath.isEmpty {
             items.append(URLQueryItem(name: "project", value: projectPath))
         }
         return makeURL(host: "conversation", path: "/\(id.uuidString)", queryItems: items)
-    }
-
-    static func startDemo() -> URL? {
-        makeURL(host: "demo")
     }
 
     private static func makeURL(
@@ -50,6 +38,17 @@ enum SystemIntegrationDeepLink {
         components.queryItems = queryItems.isEmpty ? nil : queryItems
         return components.url
     }
+}
+
+/// Every kind of `burin://` link. A link may open and show things. It never
+/// sends a message, and never replaces what is typed in the message box.
+enum BurinLink: String, CaseIterable {
+    case open, file, openFile = "open-file"
+    case task, run, agent, conversation
+    case handoff
+    case assistive, accessibility, command
+    case session, attach
+    case mcp
 }
 
 enum SystemIntegrationURLRouter {
@@ -81,8 +80,8 @@ enum SystemIntegrationURLRouter {
                   !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 return nil
             }
-            return .runAgentTask(
-                prompt: prompt,
+            return .fillMessageBox(
+                text: prompt,
                 projectPath: queryValue(named: ["project", "projectPath", "path"], in: url)
             )
 
@@ -92,9 +91,6 @@ enum SystemIntegrationURLRouter {
                 id: id,
                 projectPath: queryValue(named: ["project", "projectPath", "path"], in: url)
             )
-
-        case "demo", "start-demo":
-            return .startDemo
 
         default:
             return nil

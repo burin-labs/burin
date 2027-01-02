@@ -596,6 +596,13 @@ fn recording_refusal_child() {
             std::fs::write(&uncertain_index, truncated).unwrap();
             let expired = std::fs::metadata(&uncertain).unwrap().modified().unwrap()
                 + 2 * super::seed_store::UNOWNED_GRACE;
+            let inside = home.canonicalize().unwrap();
+            for seed in [&uncertain, &gone_seed, &held_seed, &kept_seed] {
+                assert!(
+                    seed.canonicalize().unwrap().starts_with(&inside),
+                    "every copy this test may remove is in its own home"
+                );
+            }
             let unknown = super::seed_store::prune(&isolated, expired);
             assert_eq!(unknown.removed, 0, "a corrupt index must retain its seed");
             assert!(uncertain.exists());
@@ -605,6 +612,11 @@ fn recording_refusal_child() {
                 truncated
             );
             std::fs::remove_file(uncertain_index).unwrap();
+            assert_eq!(
+                super::seed_store::prune(&isolated, std::time::SystemTime::now()).removed,
+                0,
+                "a seed no run has named yet may still be being set up"
+            );
             assert_eq!(
                 super::seed_store::prune(&isolated, expired).removed,
                 1,
@@ -658,11 +670,10 @@ fn recording_refusal_child() {
                 .unwrap();
             lease.try_lock().unwrap();
 
-            // Inside the grace window, an unowned seed is still being set up.
-            let early = super::seed_store::prune(&storage, std::time::SystemTime::now());
-            assert_eq!(early.removed, 0, "{early:?}");
+            // A deleted run's seed goes at once; a later pass finds nothing more.
+            let report = super::seed_store::prune(&storage, std::time::SystemTime::now());
             let later = std::time::SystemTime::now() + 2 * super::seed_store::UNOWNED_GRACE;
-            let report = super::seed_store::prune(&storage, later);
+            assert_eq!(super::seed_store::prune(&storage, later).removed, 0);
             assert_eq!(report.removed, 1, "{report:?}");
             assert!(report.reclaimed_bytes > 0, "{report:?}");
             assert!(report

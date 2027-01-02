@@ -35,6 +35,7 @@ extension CodeEditorView {
         NativeCodeEditorView(
             text: .constant(document.content),
             document: document,
+            pane: pane,
             font: themeManager.editorNSFont,
             textColor: swuiColorToNSColor(colors.editorForeground),
             backgroundColor: swuiColorToNSColor(colors.editorBackground),
@@ -73,7 +74,7 @@ extension CodeEditorView {
             onFocus: onFocus,
             gutterData: gutterData,
             selection: selection,
-            highlighter: highlighter,
+            syntax: document.syntax,
             lineIndex: lineIndex
         )
     }
