@@ -331,6 +331,35 @@ final class DocumentSyntaxTests: XCTestCase {
         TestWait.until("the hidden file's tree freed") { !self.hasTree(syntax) }
     }
 
+    /// A tab shown again at once has its colors even when the parser has no time
+    /// for it. They belong to one text and to the part that was shown.
+    func testAFileShownAgainAtOnceHasItsColors() {
+        let syntax = DocumentSyntax(longestWait: 30, pause: 0.01)
+        let code = large("int", lines: 6_000)
+        let far = NSRange(location: 100_000, length: 4_000)
+        let expected = syntax.spans(for: code, language: "c", in: far, viewer: viewer)
+        XCTAssertEqual(expected?.isEmpty, false)
+        syntax.removeViewer(viewer)
+
+        syntax.longestWait = 0
+        var caughtUp = 0
+        let updates = syntax.didCatchUp.sink { caughtUp += 1 }
+        defer { updates.cancel() }
+        func spans(_ text: String, _ range: NSRange) -> [SyntaxSpan]? {
+            syntax.spans(for: text, language: "c", in: range, viewer: viewer)
+        }
+        XCTAssertEqual(spans(code, far), expected)
+        XCTAssertNil(spans(code, NSRange(location: 99_999, length: 4_000)), "a part of them is not enough: the rest would lose its own")
+        XCTAssertNil(spans("x" + code, far), "the colors of another text")
+        TestWait.until("the colors asked for") { caughtUp == 1 }
+
+        // The text changes while the file is hidden.
+        let changed = "// " + code
+        XCTAssertNil(spans(changed, far), "the colors of the older text")
+        TestWait.until("the colors of the newer text") { caughtUp >= 2 }
+        XCTAssertNil(spans(code, far), "the colors of the newer text")
+    }
+
     /// A file that was hidden for a while comes back in its last colors, not
     /// in none, and is right again once it has been parsed.
     func testADroppedFileComesBackInItsLastColors() {
