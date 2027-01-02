@@ -1,0 +1,1 @@
+- Stop puts messages that were still waiting back into the message box, with their images and files, instead of discarding them.

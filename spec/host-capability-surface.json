@@ -213,6 +213,13 @@
           "headless": {
             "supported": true
           }
+        },
+        {
+          "name": "shows_card",
+          "headless": {
+            "supported": false,
+            "reason": "Headless shows nobody a card; the caller then asks its own question."
+          }
         }
       ]
     },

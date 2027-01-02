@@ -67,6 +67,17 @@ impl Fixture {
         self.event(HarnTurnState::Running);
     }
 
+    /// Harn gives back the message it held.
+    fn withdrawn(&mut self, request_id: u64) {
+        let answer = RenderEvent::Error {
+            id: json!(request_id),
+            code: -32800,
+            message: "request cancelled".into(),
+            data: Some(json!({"reason": "request_cancelled"})),
+        };
+        apply_render_event(&mut self.app, &answer);
+    }
+
     fn methods(&mut self) -> Vec<Value> {
         std::iter::from_fn(|| self.requests.try_recv().ok())
             .map(|frame| frame["method"].clone())
@@ -74,8 +85,10 @@ impl Fixture {
     }
 }
 
+/// A stop makes the message unsent again, so sent once more it takes the mode
+/// shown then, even a looser one.
 #[test]
-fn a_queued_message_keeps_its_mode_unless_a_stricter_one_follows() {
+fn a_queued_message_keeps_its_mode_unless_a_stricter_one_or_a_stop_follows() {
     for (sent_in, then, expected) in [
         ("plan", "agent", "plan"),
         ("agent", "ask", "ask"),
@@ -83,16 +96,26 @@ fn a_queued_message_keeps_its_mode_unless_a_stricter_one_follows() {
         ("ask", "plan", "ask"),
         ("agent", "agent", "agent"),
     ] {
-        let mut chat = Fixture::new();
-        chat.app.mid_turn_delivery = burin_tui_util::session_config::MidTurnDelivery::Queue;
-        chat.send("first");
-        chat.choose(sent_in);
-        chat.send("second");
-        chat.choose(then);
-        assert_eq!(chat.turn(), (json!("first"), json!("agent")));
-        chat.next_turn();
-        let case = format!("sent in {sent_in}, then {then}");
-        assert_eq!(chat.turn(), (json!("second"), json!(expected)), "{case}");
+        for (stop, expected) in [(false, expected), (true, then)] {
+            let mut chat = Fixture::new();
+            chat.app.mid_turn_delivery = burin_tui_util::session_config::MidTurnDelivery::Queue;
+            chat.send("first");
+            chat.choose(sent_in);
+            chat.send("second");
+            chat.choose(then);
+            assert_eq!(chat.turn(), (json!("first"), json!("agent")));
+            if stop {
+                let held = chat.app.pending_steering[0].request_id;
+                super::super::events::cancel_turn(&mut chat.app, &chat.transport).expect("stop");
+                chat.withdrawn(held);
+                assert_eq!(chat.app.composer.text(), "second");
+                chat.send("");
+            } else {
+                chat.next_turn();
+            }
+            let case = format!("sent in {sent_in}, then {then}, stopped: {stop}");
+            assert_eq!(chat.turn(), (json!("second"), json!(expected)), "{case}");
+        }
     }
 }
 
@@ -136,13 +159,7 @@ fn a_replacement_in_a_stricter_mode_waits_for_its_own_turn() {
         .expect("replace");
     chat.choose("agent");
     chat.methods();
-    let withdrawn = RenderEvent::Error {
-        id: json!(held),
-        code: -32800,
-        message: "request cancelled".into(),
-        data: Some(json!({"reason": "request_cancelled"})),
-    };
-    apply_render_event(&mut chat.app, &withdrawn);
+    chat.withdrawn(held);
     chat.app
         .request_queued_prompt_resends(&chat.transport)
         .expect("resend");
@@ -176,7 +193,6 @@ fn a_message_held_before_its_turn_keeps_the_mode_it_was_sent_in() {
     chat.app.pending_checkpoint_submission = Some(PendingCheckpointSubmission {
         text: "parked".into(),
         blocks: vec![json!({"type": "text", "text": "parked"})],
-        typed_prompt: "parked".into(),
         echoed_message_id,
         mode: AgentMode::Ask,
         ticket: 1,

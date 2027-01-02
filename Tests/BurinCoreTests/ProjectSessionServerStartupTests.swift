@@ -6,11 +6,11 @@ import Darwin
 import Glibc
 #endif
 
-final class ExternalHarnRuntimeTests: XCTestCase {
+final class ProjectSessionServerStartupTests: XCTestCase {
     func testTheServerGetsTheProjectsFoldersItsKeyAndThePrivacyLimit() {
         let tight = PrivacyProfile(inferenceReach: .localOnly)
-        let env = ExternalHarnRuntime.harnLaunchEnvironment(
-            workspaceRoot: "/tmp/workspace-a", apiKey: "external-serve-canary", privacyProfile: tight
+        let env = ProjectSessionServerStartup.environment(
+            projectRoot: "/tmp/workspace-a", apiKey: "external-serve-canary", privacyProfile: tight
         )
         XCTAssertEqual(env["HARN_PROJECT_ROOT"], "/tmp/workspace-a")
         XCTAssertEqual(env["HARN_STATE_DIR"], "/tmp/workspace-a/.harn")
@@ -31,8 +31,8 @@ final class ExternalHarnRuntimeTests: XCTestCase {
 
         try #"{"mode":"mock","mockFixturePath":""}"#.write(to: settings, atomically: true, encoding: .utf8)
         XCTAssertEqual(HarnVMBridge.runtimeEnvironment(projectRoot: root.path)[key], "1")
-        XCTAssertNil(ExternalHarnRuntime.harnLaunchEnvironment(
-            workspaceRoot: root.path, apiKey: "made-up", privacyProfile: PrivacyProfile()
+        XCTAssertNil(ProjectSessionServerStartup.environment(
+            projectRoot: root.path, apiKey: "made-up", privacyProfile: PrivacyProfile()
         )[key])
     }
 
@@ -82,12 +82,12 @@ final class ExternalHarnRuntimeTests: XCTestCase {
         XCTAssertGreaterThan(port, 0)
 
         XCTAssertFalse(
-            ExternalHarnRuntime.isPortAvailable(host: "127.0.0.1", port: port),
+            ProjectSessionServerStartup.isPortAvailable(host: "127.0.0.1", port: port),
             "isPortAvailable should report `false` for a currently-bound port"
         )
 
         // A high port we are deliberately not binding should be available
         // assuming nothing else on the test machine grabbed it.
-        XCTAssertTrue(ExternalHarnRuntime.isPortAvailable(host: "127.0.0.1", port: 65_321))
+        XCTAssertTrue(ProjectSessionServerStartup.isPortAvailable(host: "127.0.0.1", port: 65_321))
     }
 }

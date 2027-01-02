@@ -174,14 +174,18 @@ public struct ReadinessReport: Sendable, Equatable {
 
     public var isReady: Bool { blockers.isEmpty }
 
-    /// The message the turn gate presents when it refuses to start.
+    /// What the turn gate presents when it refuses to start.
     ///
     /// Reports the first blocker rather than concatenating all of them: a user
     /// fixes one setup problem at a time, and the readiness surface lists the
     /// rest.
-    public var blockingMessage: String? {
-        blockers.first?.outcome.blocker?.message
+    public var blockingFailure: HarnTurnFailure? {
+        blockers.first?.outcome.blocker.map {
+            HarnTurnFailure(message: $0.message, remedies: $0.cause == .modelSupplyUnavailable ? [.otherModel] : [])
+        }
     }
+
+    public var blockingMessage: String? { blockingFailure?.message }
 }
 
 /// One precondition, evaluated on demand.

@@ -280,6 +280,7 @@ fn fixture_command(project: &Path, case: &CoverageCase) -> (Vec<String>, Vec<Pat
 /// The measurement, per exercised case.
 #[test]
 fn every_exercised_case_writes_what_its_row_claims() {
+    let _git = burin_tui_util::test_env::isolated_git();
     println!("{}", exemption_report());
 
     for row in exercised() {

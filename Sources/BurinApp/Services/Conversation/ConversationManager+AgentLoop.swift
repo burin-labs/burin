@@ -51,7 +51,9 @@ extension ConversationManager {
         guard ownsTurn() else { return }
         guard resolvedModel else {
             if let refusal = modelRegistry.selectionRefusal {
-                tree.append(entry: .turnOutcomeNotice(refusal.message, level: .error), parentId: nil)
+                tree.append(entry: .turnOutcomeNotice(
+                    refusal.message, level: .error, remedies: [.otherModel], model: modelRegistry.selectedModel
+                ), parentId: nil)
             } else if !Task.isCancelled, modelRegistry.catalogSelectionError != nil {
                 tree.append(entry: .turnOutcomeNotice(SettingsL10n.Models.modelsUnavailable, level: .error), parentId: nil)
             }
@@ -61,7 +63,7 @@ extension ConversationManager {
             return
         }
         updateProviderInfo()
-        guard var provider = provider else { return }
+        guard let provider else { return }
 
         pipelineTrace = nil
         pipelineDidSetResult = false
@@ -84,24 +86,12 @@ extension ConversationManager {
         let providerGate = ProviderTurnGate(
             modelSource: modelSource,
             live: .init(
-                prepareLocalModel: { [self] startTime in
-                    await prepareLocalModel(startTime: startTime)
-                },
                 observeOllama: ollamaPreflightClient.observe,
                 preflightProvider: { [self] route, observed in
                     await preflightProviderError(route: route, observed: observed)
                 }
             )
         )
-
-        // Resolve the effective local model before threading it into the turn:
-        // prefer qwen3.6 on llama.cpp (starting the server only when opted in) and
-        // degrade to the zero-setup Ollama default when it is unavailable.
-        // Fixture-backed runs exercise Harn without consuming a live model, so
-        // starting a model server for them is both waste and a competing gate.
-        await providerGate.prepareLocalModel(startTime: loopStartTime)
-        guard ownsTurn() else { return }
-        provider = self.provider ?? provider
 
         // Select pipeline based on mode
         let pipelineName = resolvedPipelineName()
@@ -166,21 +156,21 @@ extension ConversationManager {
         // crossed, which is the only way to tell those apart after the fact.
         agentLog.info("[AgentLoop] stage=readiness-gate")
 
-        let preflightError = await providerGate.preflightProvider(
+        let preflightFailure = await providerGate.preflightProvider(
             route: modelRoute.route, environment: modelRoute.environment
         ) { observed in
-            guard ownsTurn() else { return "" }
-            let blocked = await BurinSessionReadiness.shared.blockingMessage(
+            guard ownsTurn() else { return HarnTurnFailure(message: "") }
+            let blocked = await BurinSessionReadiness.shared.blockingFailure(
                 projectRoot: ownerRoot, modelSource: modelSource, resolvedModelRoute: modelRoute.route,
                 localObservation: observed
             )
-            guard ownsTurn() else { return "" }
+            guard ownsTurn() else { return HarnTurnFailure(message: "") }
             if blocked == nil { agentLog.info("[AgentLoop] stage=provider-preflight") }
             return blocked
         }
         guard ownsTurn() else { return }
-        if let error = preflightError {
-            delegate.agentDidFail(error: error)
+        if let preflightFailure {
+            delegate.agentDidFail(preflightFailure)
             agentProgress = nil
             return
         }
@@ -378,7 +368,7 @@ extension ConversationManager {
         pendingPersonaInvocation = nil
         updateContextUsage()
 
-        finalizeAgentRun()
+        finalizeAgentRun(ranOn: SessionTitleService.SessionRoute(provider: runtimeProvider, model: provider.modelId))
 
         let sessionEndResponse = await HooksService.shared.executeHook(
             HookExecutionRequest(
@@ -558,7 +548,7 @@ extension ConversationManager {
             let naturalEnd = HarnNaturalTurnEnd(terminal: terminalOutcome, receipt: hostServer.latestCompletionReceipt)
             if HarnNaturalTurnEnd.finishedWork(terminalOutcome) {
                 monitorIdleTurnSettled(completed: true)
-                reportNaturalTurnWarning(naturalEnd, delegate: delegate)
+                delegate.noteFinish(naturalEnd)
                 let transcriptPath = persistedRunPath ?? currentRunRecordPath ?? ""
                 if let persistedRunPath, !persistedRunPath.isEmpty {
                     let inspector = HarnSessionInspector.shared
@@ -572,7 +562,8 @@ extension ConversationManager {
                 surfaceFinalResponseIfNeeded(delegate: delegate)
                 if case .notFinished(let message) = naturalEnd {
                     HarnSessionRegistry.shared.updateState(id: harnSessionId, state: .failed, failureReason: message)
-                    return .failed(HarnTurnFailure(message: message))
+                    let wasRefused = hostServer.latestCompletionReceipt?.rejected == true
+                    return .failed(HarnTurnFailure(message: message, remedies: wasRefused ? [.otherModel] : []))
                 }
                 HarnSessionRegistry.shared.updateState(id: harnSessionId, state: .finished)
                 return .completed(

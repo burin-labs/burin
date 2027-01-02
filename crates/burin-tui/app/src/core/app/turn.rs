@@ -436,6 +436,7 @@ impl App {
         // Drop any prior turn's captured `runtime.set_result` so a Response-only
         // reply fallback never surfaces a stale message on the next turn.
         self.turn_final_reply = None;
+        self.turn_route = self.host_session_controls.selected_model().route();
         // A new turn starts a fresh review window (mirrors the TS `clearTurn`).
         self.clear_review();
         self.runtime.mark_running(None);
@@ -496,7 +497,7 @@ impl App {
         }
         self.runtime.set_mode(burin_tui_state::AgentMode::Agent);
         self.close_overlay();
-        if let Err(error) = self.submit_text(transport, &prompt) {
+        if let Err(error) = self.send_as_burin(|app| app.submit_text(transport, &prompt)) {
             self.queued_plan_execution = Some(prompt);
             return Err(error);
         }

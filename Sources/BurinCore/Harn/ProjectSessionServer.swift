@@ -29,7 +29,7 @@ public actor ProjectSessionServer {
         let launch: Launch
         let process: Process
         let lifeline: Pipe
-        let client: LocalAgentServerClient
+        let client: ProjectSessionClient
         let use: ServerUse
     }
 
@@ -38,7 +38,7 @@ public actor ProjectSessionServer {
     /// Mac. A server that exits ends the wait at once.
     private let readyLimit: TimeInterval
     private var running: [String: Server] = [:]
-    private var starting: [String: (id: UUID, task: Task<LocalAgentServerClient, Error>)] = [:]
+    private var starting: [String: (id: UUID, task: Task<ProjectSessionClient, Error>)] = [:]
 
     public init(idleLimit: TimeInterval = 120, readyLimit: TimeInterval = 30) {
         self.idleLimit = idleLimit
@@ -46,7 +46,7 @@ public actor ProjectSessionServer {
     }
 
     /// A client for the project's sessions.
-    public func client(for launch: Launch) async throws -> LocalAgentServerClient {
+    public func client(for launch: Launch) async throws -> ProjectSessionClient {
         let root = launch.projectRoot
         if let server = running[root] {
             if server.process.isRunning, server.launch.privacyProfile == launch.privacyProfile {
@@ -81,12 +81,12 @@ public actor ProjectSessionServer {
 
     var startingProjects: Set<String> { Set(starting.keys) }
 
-    private func start(_ launch: Launch) async throws -> LocalAgentServerClient {
+    private func start(_ launch: Launch) async throws -> ProjectSessionClient {
         let host = "127.0.0.1"
         guard let port = (0..<16).lazy.map({ _ in Int.random(in: 49_152...65_535) })
-            .first(where: { ExternalHarnRuntime.isPortAvailable(host: host, port: $0) }),
+            .first(where: { ProjectSessionServerStartup.isPortAvailable(host: host, port: $0) }),
             let baseURL = URL(string: "http://\(host):\(port)") else {
-            throw ExternalHarnRuntimeError.launchFailed("no free port")
+            throw ProjectSessionServerStartup.Failure.launchFailed("no free port")
         }
         let key = UUID().uuidString + UUID().uuidString
         let process = Process()
@@ -100,8 +100,8 @@ public actor ProjectSessionServer {
         process.currentDirectoryURL = URL(fileURLWithPath: launch.pipelinePath).deletingLastPathComponent()
         // The key travels here and nowhere else: arguments are public.
         process.environment = ProcessInfo.processInfo.environment.merging(
-            ExternalHarnRuntime.harnLaunchEnvironment(
-                workspaceRoot: launch.projectRoot, apiKey: key, privacyProfile: launch.privacyProfile
+            ProjectSessionServerStartup.environment(
+                projectRoot: launch.projectRoot, apiKey: key, privacyProfile: launch.privacyProfile
             ),
             uniquingKeysWith: { _, prepared in prepared }
         )
@@ -115,10 +115,10 @@ public actor ProjectSessionServer {
         try ChildProcessLaunch.launch(process, lifetime: .outlivesHost)
 
         let deadline = Date().addingTimeInterval(readyLimit)
-        while await !ExternalHarnRuntime.defaultHealthProbe(baseURL, key).ok {
+        while await !ProjectSessionServerStartup.isReady(baseURL: baseURL, apiKey: key) {
             guard process.isRunning, Date() < deadline, !Task.isCancelled else {
                 Self.close(lifeline)
-                throw ExternalHarnRuntimeError.healthProbeFailed("the session server did not start")
+                throw ProjectSessionServerStartup.Failure.notReady("the session server did not start")
             }
             try? await Task.sleep(for: .milliseconds(15))
         }
@@ -128,7 +128,7 @@ public actor ProjectSessionServer {
             throw CancellationError()
         }
         let use = ServerUse()
-        let client = LocalAgentServerClient(baseURL: baseURL, apiKey: key, httpClient: CountingHTTPClient(use: use))
+        let client = ProjectSessionClient(baseURL: baseURL, apiKey: key, httpClient: CountingHTTPClient(use: use))
         running[launch.projectRoot] = Server(launch: launch, process: process, lifeline: lifeline, client: client, use: use)
         stopWhenIdle(launch.projectRoot, use: use)
         return client

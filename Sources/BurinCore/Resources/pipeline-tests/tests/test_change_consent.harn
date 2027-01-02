@@ -23,9 +23,18 @@ fn dispatched(harness: Harness, session_id: string, setup: dict, calls: list<dic
           task: "fixture",
           task_intent: setup.intent,
           question_ui_available: setup?.can_ask ?? true,
+          approval_policy: setup?.policy,
+          approval_resolver: setup?.resolver ?? "host",
         },
       },
       {capability: "interaction", method: "ask", result: setup?.answer},
+      {
+        capability: "permission",
+        method: "shows_card",
+        result: setup?.shows_card,
+        repeat: true,
+        unregistered_ok: true,
+      },
     ],
     { _ ->
       const caller = burin_tool_caller(harness, {audit_sink: nil, telemetry_sink: nil})
@@ -36,7 +45,11 @@ fn dispatched(harness: Harness, session_id: string, setup: dict, calls: list<dic
           call + {call_id: "call", turn: {session_id: session_id, iteration: 1}},
           { reached ->
             ran = ran + [reached.tool_name]
-            return {ok: true, status: "ok", tool_name: reached.tool_name, result: "ok"}
+            return if setup?.rejected ?? false {
+              {ok: false, status: "denied", tool_name: reached.tool_name}
+            } else {
+              {ok: true, status: "ok", tool_name: reached.tool_name, result: "ok"}
+            }
           },
         )
         if !(result?.ok ?? false) {
@@ -89,6 +102,32 @@ pipeline test_an_unclear_request_is_asked_about_once(harness: Harness) {
     assert_eq(no.ran, [])
     assert_eq(no.asked, 1)
     assert(no.said[0].contains("Go ahead and change the files"), "says how to allow it")
+  }
+}
+
+pipeline test_a_permission_card_for_the_change_is_the_question(harness: Harness) {
+  const card = {
+    intent: unclear(),
+    answer: "Only answer",
+    policy: {require_approval: ["edit"]},
+    shows_card: true,
+  }
+  const remove = {tool_name: "run", tool_args: {command: "rm first.py"}}
+  for rejected in [false, true] {
+    const each = dispatched(harness, fresh(harness), card + {rejected: rejected}, [EDIT, EDIT])
+    assert_eq(each.ran, ["edit", "edit"], "each change goes on to its own card")
+    assert_eq(each.asked, 0)
+    // A change that brings no card is still asked about.
+    const other = dispatched(harness, fresh(harness), card + {rejected: rejected}, [EDIT, remove])
+    assert_eq(other.ran, ["edit"])
+    assert_eq(other.asked, 1)
+  }
+  // Nobody sees a card that a reviewer model or a remembered choice answers,
+  // and an app that doesn't say promises none.
+  for silent in [{resolver: "auto_review"}, {shows_card: false}, {shows_card: nil}] {
+    const seen = dispatched(harness, fresh(harness), card + silent, [EDIT])
+    assert_eq(seen.ran, [])
+    assert_eq(seen.asked, 1)
   }
 }
 

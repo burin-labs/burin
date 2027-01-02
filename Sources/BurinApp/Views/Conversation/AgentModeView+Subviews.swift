@@ -64,6 +64,44 @@ struct AgentModeView: View {
             || LocalLLMSettings.isConfigured()
     }
 
+    @ViewBuilder
+    private func agentCard(_ block: TranscriptBlock) -> some View {
+        switch block {
+        case .toolCallGroup(_, let ids, let forcesDetail):
+            AgentToolCallGroupView(
+                store: transcriptStore,
+                ids: ids,
+                projectRoot: conversation.projectRoot,
+                expansion: runtime.toolCallExpansion,
+                forceSingleCallDetail: forcesDetail,
+                onApplyCodemodPreview: codemodTranscriptApplyHandler,
+                onRestoreToolCall: { conversation.restoreToolCall($0, mode: $1) },
+                onCancelCommand: { conversation.cancelToolCall(toolCallId: $0, handleID: $1) }
+            )
+        case .reminder(let reminder):
+            if dismissedScopeAlertIDs.contains(reminder.id) {
+                EmptyView()
+            } else if let scopeAlert = ScopeAlertReminderContext(
+                reminder: reminder,
+                workspace: fileSystem.workspace ?? conversation.workspace
+            ) {
+                ScopeAlertActionBar(
+                    context: scopeAlert,
+                    onAddRoot: { presentScopeAlertAddRoot(scopeAlert) },
+                    onReanchor: { presentScopeAlertReanchor(scopeAlert) },
+                    onOpenInLocalWindow: { presentScopeAlertHandoff(scopeAlert) },
+                    onIgnore: { dismissedScopeAlertIDs.insert(reminder.id) }
+                )
+            } else {
+                ReminderChipView(reminder: reminder)
+            }
+        case .activity(let trace):
+            PipelineTraceView(trace: trace, transcriptStore: transcriptStore, runUsage: runtime.pipelineRunUsage?.text(for: trace))
+        default:
+            TranscriptEventCard(block: block)
+        }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             // Minimal header
@@ -88,105 +126,24 @@ struct AgentModeView: View {
                 contentPadding: EdgeInsets(top: 16, leading: 0, bottom: 16, trailing: 0),
                 toolCallExpansion: runtime.toolCallExpansion,
                 includeEntry: includeAgentTranscriptEntry,
-                streamingMessage: conversation.tree.streamingMessage(for:),
-                welcomeContent: {
+                streamingMessage: conversation.tree.streamingMessage(for:)
+            ) { block in
+                switch block {
+                case .welcome:
                     agentWelcome
                         .padding(.top, 60)
-                },
-                messageContent: { chatEntry in
+                case .entry(let chatEntry):
                     if !chatEntry.text.isEmpty || !chatEntry.isStreaming {
                         agentMessageView(chatEntry)
                     }
-                },
-                toolCallGroupContent: { ids, forcesDetail in
-                    AgentToolCallGroupView(
-                        store: transcriptStore,
-                        ids: ids,
-                        projectRoot: conversation.projectRoot,
-                        expansion: runtime.toolCallExpansion,
-                        forceSingleCallDetail: forcesDetail,
-                        onApplyCodemodPreview: codemodTranscriptApplyHandler,
-                        onRestoreToolCall: { conversation.restoreToolCall($0, mode: $1) },
-                        onCancelCommand: { conversation.cancelToolCall(toolCallId: $0, handleID: $1) }
-                    )
-                        .padding(.horizontal, 20)
-                        .transition(.opacity.animation(BurinMotion.standard))
-                },
-                compositionRunContent: { run in
-                    CompositionRunView(run: run)
-                        .padding(.horizontal, 20)
-                        .transition(.opacity.animation(BurinMotion.standard))
-                },
-                supervisionEventContent: { event in
-                    SupervisionEventView(event: event)
-                        .padding(.horizontal, 20)
-                        .transition(.opacity.animation(BurinMotion.standard))
-                },
-                handoffEventContent: { event in
-                    HandoffEventView(event: event)
-                        .padding(.horizontal, 20)
-                        .transition(.opacity.animation(BurinMotion.standard))
-                },
-                subagentSuspensionContent: { entry in
-                    SubagentSuspensionView(entry: entry)
-                        .padding(.horizontal, 20)
-                        .transition(.opacity.animation(BurinMotion.standard))
-                },
-                channelEmitContent: { entry in
-                    ChannelEmitCardView(entry: entry)
-                        .padding(.horizontal, 20)
-                        .transition(.opacity.animation(BurinMotion.standard))
-                },
-                channelMatchContent: { entry in
-                    ChannelMatchCardView(entry: entry)
-                        .padding(.horizontal, 20)
-                        .transition(.opacity.animation(BurinMotion.standard))
-                },
-                drainDecisionContent: { entry in
-                    DrainDecisionCardView(entry: entry)
-                        .padding(.horizontal, 20)
-                        .transition(.opacity.animation(BurinMotion.standard))
-                },
-                projectionContent: { entry in
-                    TranscriptProjectionCardView(entry: entry)
-                        .padding(.horizontal, 20)
-                        .transition(.opacity.animation(BurinMotion.standard))
-                },
-                compactionContent: { entry in
-                    TranscriptCompactionCardView(entry: entry)
-                        .padding(.horizontal, 20)
-                        .transition(.opacity.animation(BurinMotion.standard))
-                },
-                reminderContent: { reminder in
-                    if dismissedScopeAlertIDs.contains(reminder.id) {
-                        EmptyView()
-                    } else if let scopeAlert = ScopeAlertReminderContext(
-                        reminder: reminder,
-                        workspace: fileSystem.workspace ?? conversation.workspace
-                    ) {
-                        ScopeAlertActionBar(
-                            context: scopeAlert,
-                            onAddRoot: { presentScopeAlertAddRoot(scopeAlert) },
-                            onReanchor: { presentScopeAlertReanchor(scopeAlert) },
-                            onOpenInLocalWindow: { presentScopeAlertHandoff(scopeAlert) },
-                            onIgnore: { dismissedScopeAlertIDs.insert(reminder.id) }
-                        )
-                        .padding(.horizontal, 20)
-                        .transition(.opacity.animation(BurinMotion.standard))
-                    } else {
-                        ReminderChipView(reminder: reminder)
-                            .padding(.horizontal, 20)
-                            .transition(.opacity.animation(BurinMotion.standard))
-                    }
-                },
-                progressContent: {
+                case .progress:
                     agentProcessingIndicator
-                },
-                activityContent: { trace in
-                    PipelineTraceView(trace: trace, transcriptStore: transcriptStore, runUsage: runtime.pipelineRunUsage?.text(for: trace))
+                default:
+                    agentCard(block)
                         .padding(.horizontal, 20)
+                        .transition(.opacity.animation(BurinMotion.standard))
                 }
-            )
+            }
 
             // End-of-turn sitrep card (Harn v0.8.42+). Cleared at the
             // start of the next turn; renders nothing while the agent
@@ -404,7 +361,9 @@ struct AgentModeView: View {
 
                 // Text input
                 TextField(
-                    "Ask anything... (@ to attach files, open files, edit code, run commands)",
+                    conversation.pendingPlannerQuestion != nil
+                        ? L10n.Chat.waitingForAnswer
+                        : "Ask anything... (@ to attach files, open files, edit code, run commands)",
                     text: composer.textBinding,
                     axis: .vertical
                 )
@@ -484,7 +443,8 @@ struct AgentModeView: View {
             deliverReadyProjectPrompt(expectedID: id)
             return
         }
-        if let inserted = notification.userInfo?[AssistiveCommandUserInfoKey.insertText] as? String {
+        if let inserted = notification.userInfo?[AssistiveCommandUserInfoKey.insertText] as? String,
+           inputText.isEmpty || notification.userInfo?[AssistiveCommandUserInfoKey.onlyIfEmpty] as? Bool != true {
             let append = notification.userInfo?[AssistiveCommandUserInfoKey.appendText] as? Bool ?? true
             inputText = append && !inputText.isEmpty ? inputText + "\n" + inserted : inserted
         }

@@ -72,13 +72,11 @@
 "%@ GiB mounted at %@" = "%2$@에 마운트된 %1$@ GiB";
 "%@ advisory: %@" = "%1$@ 경고: %2$@";
 "%@ advisory: %@. %@" = "%1$@ 경고: %2$@. %3$@";
-"%@ could not start on this Mac, so this run uses %@. Start it and reselect %@ for the higher-quality local model." = "%1$@은 이 Mac에서 시작할 수 없어서, 이 실행은 %2$@을 사용합니다. 더 높은 품질의 로컬 모델을 사용하려면 시작한 뒤 %3$@을 다시 선택하세요.";
 "%@ credential" = "%1$@ 자격 증명";
 "%@ hunk %lld of %lld" = "%1$@ 청크 %2$lld / %3$lld";
 "%@ in, %@ out" = "%1$@ 입력, %2$@ 출력";
 "%@ is a route its provider does not train on." = "%1$@은(는) 해당 제공자가 학습하지 않는 경로입니다.";
 "%@ is a route its provider trains on." = "%1$@은(는) 해당 제공자가 학습하는 경로입니다.";
-"%@ is not available on this Mac; using %@ instead." = "%1$@은 이 Mac에서 사용할 수 없으므로 대신 %2$@을 사용합니다.";
 "%@ is required for %@ deploys." = "%2$@ 배포에는 %1$@이(가) 필요합니다.";
 "%@ is required." = "%1$@이(가) 필요합니다.";
 "%@ is retired and cannot be selected for new conversations." = "%1$@은(는) 사용 중단되어 새 대화에 선택할 수 없습니다.";
@@ -1979,6 +1977,7 @@
 "Not selected" = "선택되지 않음";
 "Not selected for restore" = "복원용으로 선택되지 않음";
 "Not sent" = "전송되지 않음";
+"No answer" = "답변 없음";
 "Not set" = "설정되지 않음";
 "Notebook cell" = "노트북 셀";
 "Notes" = "메모";

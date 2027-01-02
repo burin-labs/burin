@@ -129,6 +129,7 @@ private final class TestIPad {
                     case .ready: connection.send(frame: hello)
                     case .frame(let frame): self?.receive(frame)
                     case .closed(let reason): self?.seen += ", closed \(reason ?? "")"
+                    case .unreachable: break
                     }
                 }
             }

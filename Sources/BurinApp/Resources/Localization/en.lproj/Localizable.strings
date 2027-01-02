@@ -72,13 +72,11 @@
 "%@ GiB mounted at %@" = "%1$@ GiB mounted at %2$@";
 "%@ advisory: %@" = "%1$@ advisory: %2$@";
 "%@ advisory: %@. %@" = "%1$@ advisory: %2$@. %3$@";
-"%@ could not start on this Mac, so this run uses %@. Start it and reselect %@ for the higher-quality local model." = "%1$@ could not start on this Mac, so this run uses %2$@. Start it and reselect %3$@ for the higher-quality local model.";
 "%@ credential" = "%1$@ credential";
 "%@ hunk %lld of %lld" = "%1$@ hunk %2$lld of %3$lld";
 "%@ in, %@ out" = "%1$@ in, %2$@ out";
 "%@ is a route its provider does not train on." = "%1$@ is a route its provider does not train on.";
 "%@ is a route its provider trains on." = "%1$@ is a route its provider trains on.";
-"%@ is not available on this Mac; using %@ instead." = "%1$@ is not available on this Mac; using %2$@ instead.";
 "%@ is required for %@ deploys." = "%1$@ is required for %2$@ deploys.";
 "%@ is required." = "%1$@ is required.";
 "%@ is retired and cannot be selected for new conversations." = "%1$@ is retired and cannot be selected for new conversations.";
@@ -1979,6 +1977,7 @@
 "Not selected" = "Not selected";
 "Not selected for restore" = "Not selected for restore";
 "Not sent" = "Not sent";
+"No answer" = "No answer";
 "Not set" = "Not set";
 "Notebook cell" = "Notebook cell";
 "Notes" = "Notes";

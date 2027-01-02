@@ -348,13 +348,6 @@ impl CoordinatorCeiling {
         }
     }
 
-    pub(crate) fn armed_spend_ceiling_usd(&self) -> Option<f64> {
-        *self
-            .armed_usd
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-    }
-
     /// Answer one host request, re-arming first if the answer moved the
     /// coordinator's ceiling.
     pub(crate) fn pump<T>(

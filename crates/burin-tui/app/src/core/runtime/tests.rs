@@ -96,6 +96,37 @@ fn remote_rewrites_and_discards_ask_or_refuse_in_the_default_rung() {
     }
 }
 
+/// The no-change guard skips its own question only for a call that brings a card.
+#[test]
+fn a_remembered_tool_or_command_shows_no_card() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let home = tempfile::tempdir().expect("home");
+    let _env = burin_tui_util::test_env::permission_policy(
+        &home.path().join("policy.json"),
+        &home.path().join("trust.json"),
+    );
+    let root = workspace.path().to_string_lossy().into_owned();
+    burin_tui_permissions::run_trust(&root, &burin_tui_permissions::ActionArgs::default())
+        .expect("trust the workspace");
+    let mut app = App::new_with_project_root(root);
+    app.policy_files = burin_tui_permissions::permission_policy::PolicyFilePaths::from_host();
+    app.set_approval_rung(
+        burin_tui_permissions::permission_policy::approval_rung_by_name("prompt").unwrap(),
+    );
+    let call = |tool: &str, input: Value| json!({"toolCall": {"title": tool, "rawInput": input}});
+    let edit = call("edit", json!({"path": "first.py"}));
+    let remove = call("run", json!({"command": "rm first.py"}));
+    assert!(permission_shows_card(&app, &edit), "control");
+    assert!(permission_shows_card(&app, &remove), "control");
+
+    app.remember_session_command("run", "rm first.py");
+    assert!(!permission_shows_card(&app, &remove));
+    let other = call("run", json!({"command": "rm second.py"}));
+    assert!(permission_shows_card(&app, &other));
+    app.session_allowed_tools.insert("edit".to_string());
+    assert!(!permission_shows_card(&app, &edit));
+}
+
 #[test]
 fn live_approval_locations_reach_the_workspace_boundary() {
     let workspace = tempfile::tempdir().expect("workspace");

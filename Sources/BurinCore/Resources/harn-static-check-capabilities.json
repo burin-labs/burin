@@ -72,7 +72,8 @@
     "sweep"
   ],
   "permission": [
-    "request"
+    "request",
+    "shows_card"
   ],
   "prmonitor": [
     "append_supervision",

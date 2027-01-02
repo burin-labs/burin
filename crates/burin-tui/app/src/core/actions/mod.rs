@@ -52,7 +52,7 @@ pub(in crate::core) use previews::{
 };
 pub(in crate::core) use submit::{
     cancel_pending_checkpoint_submission, deliver_pending_checkpoint_submission,
-    run_deferred_conversation_command, submit_held_prompt, submit_prompt,
+    put_back_in_composer, run_deferred_conversation_command, submit_held_prompt, submit_prompt,
 };
 #[cfg(test)]
 pub(in crate::core) use submit::{

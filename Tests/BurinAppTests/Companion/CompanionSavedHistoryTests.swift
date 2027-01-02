@@ -45,12 +45,12 @@ final class CompanionSavedHistoryTests: XCTestCase {
         withExtendedLifetime(delegate) {}
     }
 
-    private func node(_ id: String, category: String, role: String, text: String) throws -> LocalAgentSessionTimelineNode {
+    private func node(_ id: String, category: String, role: String, text: String) throws -> HarnSessionTimelineNode {
         let data = try JSONSerialization.data(withJSONObject: [
             "id": id, "children": [], "category": category, "kind": category,
             "name": text, "status": "completed", "order": 0,
             "attributes": ["role": role], "references": [], "links": []
         ])
-        return try JSONDecoder().decode(LocalAgentSessionTimelineNode.self, from: data)
+        return try JSONDecoder().decode(HarnSessionTimelineNode.self, from: data)
     }
 }

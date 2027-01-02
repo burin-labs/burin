@@ -52,7 +52,6 @@ struct NativeCodeEditorView: NSViewRepresentable {
     var blameLines: [BlameLine] = []
     var enableGhostText: Bool = false
     var diffHighlightLines: [Int: DiffLineHighlight] = [:]
-    var testLines: [Int: TestItem] = [:]
     var breakpointLines: Set<Int> = []
     var verifiedBreakpointLines: Set<Int> = []
     var currentExecutionLine: Int?
@@ -60,7 +59,6 @@ struct NativeCodeEditorView: NSViewRepresentable {
     var breakpointSuppressionReason: String?
     var onFoldToggle: ((Int) -> Void)?
     var onFoldsMoved: (([FoldRange], Set<Int>) -> Void)?
-    var onRunTest: ((TestItem) -> Void)?
     var onBreakpointToggle: ((Int) -> Void)?
     var onBreakpointCommand: ((Int) -> Void)?
     var onEditorAction: ((EditorAction) -> Void)?
@@ -187,14 +185,12 @@ struct NativeCodeEditorView: NSViewRepresentable {
             showBlame: showBlame,
             blameLines: blameLines,
             diffHighlightLines: diffHighlightLines,
-            testLines: testLines,
             breakpointLines: breakpointLines,
             verifiedBreakpointLines: verifiedBreakpointLines,
             currentExecutionLine: currentExecutionLine,
             allowsBreakpointInteraction: allowsBreakpointInteraction,
             breakpointSuppressionReason: breakpointSuppressionReason,
             onFoldToggle: onFoldToggle,
-            onRunTest: onRunTest,
             onBreakpointToggle: onBreakpointToggle
         ))
         context.coordinator.selection = selection
@@ -289,14 +285,12 @@ struct NativeCodeEditorView: NSViewRepresentable {
             showBlame: showBlame,
             blameLines: blameLines,
             diffHighlightLines: diffHighlightLines,
-            testLines: testLines,
             breakpointLines: breakpointLines,
             verifiedBreakpointLines: verifiedBreakpointLines,
             currentExecutionLine: currentExecutionLine,
             allowsBreakpointInteraction: allowsBreakpointInteraction,
             breakpointSuppressionReason: breakpointSuppressionReason,
             onFoldToggle: onFoldToggle,
-            onRunTest: onRunTest,
             onBreakpointToggle: onBreakpointToggle
         ))
 

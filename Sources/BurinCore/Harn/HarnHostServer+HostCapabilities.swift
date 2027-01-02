@@ -329,7 +329,8 @@ extension HarnHostServer {
     // lives in `HarnHostServer+CommandConsent.swift`.
     private func permissionHostHandlers() -> [String: HostInvokeHandler] {
         [
-            "request": { params in await self.handleCommandPermissionRequest(params: params) }
+            "request": { params in await self.handleCommandPermissionRequest(params: params) },
+            "shows_card": { params in await .bool(self.permissionShowsCard(params: params)) }
         ]
     }
 

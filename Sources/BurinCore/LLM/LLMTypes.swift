@@ -99,7 +99,7 @@ public enum LLMProviderType: String, CaseIterable, Codable, Sendable {
 /// surface in Claude Opus 4.7 (returns HTTP 400) and replaced it with
 /// `thinking: {type: "adaptive"}`. Claude 4.6 and earlier Opus models
 /// keep `extendedThinking`; Opus 4.7+ declares `adaptiveThinking`.
-public enum ModelCapability: String, Codable, Hashable {
+public enum ModelCapability: String, Codable, Hashable, Sendable {
     case tools = "tools"
     case vision = "vision"
     case thinking = "thinking"
@@ -109,7 +109,7 @@ public enum ModelCapability: String, Codable, Hashable {
     case promptCaching = "prompt_caching"
 }
 
-public struct LLMModel: Identifiable, Hashable, Codable {
+public struct LLMModel: Identifiable, Hashable, Codable, Sendable {
     public let id: String
     public let name: String
     /// Catalog-owned compact name for persistent status surfaces. `name`

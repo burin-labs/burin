@@ -209,7 +209,7 @@ pub fn terminal_wrapup_loop_options(harness: Harness, delegated: bool = false) -
 pub fn terminal_wrapup_classification(stop_reason: string, run: dict) -> string {
   const reason = to_string(stop_reason ?? "").trim().lower()
   const status = to_string(run?.status ?? "").trim().lower()
-  const resource = ["budget_exhausted", "max_iterations", "timeout"]
+  const resource = ["max_iterations", "timeout"]
   const actionable = [
     "no_progress_loop",
     "no_progress",

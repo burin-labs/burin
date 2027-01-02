@@ -213,7 +213,7 @@
       "description": "Set, clear, or inspect the active session spend/token cap",
       "ide": {
         "status": "supported",
-        "seam": "Sources/BurinApp/Services/Quality/CostTracker.swift and agent budget controls in HarnAgentsAPIClient"
+        "seam": "Sources/BurinApp/Views/Settings/SpendingLimitSettingsRow.swift"
       },
       "tui": {
         "status": "supported",

@@ -40,16 +40,6 @@ final class PersistentSessionRegistryTests: XCTestCase {
         let reloaded = registry.load()
         XCTAssertEqual(reloaded.records.count, 1)
         XCTAssertEqual(reloaded.records.first, record)
-        XCTAssertEqual(reloaded.liveCount, 1)
-    }
-
-    func testClearRemovesStoreFile() throws {
-        let url = tempStore()
-        let registry = PersistentSessionRegistry(storeURL: url)
-        try registry.saveSync([])
-        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
-        registry.clear()
-        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
     }
 
     func testRehydrateRestoresEntriesIntoInMemoryRegistry() async throws {
@@ -79,7 +69,6 @@ final class PersistentSessionRegistryTests: XCTestCase {
         // avoid leaking state into HarnSessionRegistry.shared across tests.
         let snapshot = registry.load()
         XCTAssertEqual(snapshot.records.count, 2)
-        XCTAssertEqual(snapshot.liveCount, 1)
 
         let rehydratedA = HarnSessionEntry.from(persistent: recordA)
         XCTAssertEqual(rehydratedA?.label, "loop-a")

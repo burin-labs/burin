@@ -1,0 +1,1 @@
+- The project overview that Burin saves for a connected iPad follows your path rules. An overview that was saved under other rules is thrown away and built again.

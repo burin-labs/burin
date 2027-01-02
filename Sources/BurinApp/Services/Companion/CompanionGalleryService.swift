@@ -48,7 +48,7 @@ enum CompanionGalleryService {
             }
             let runner = LightweightPipelineRunner(projectRoot: query.projectID)
             guard let raw = try? await runner.run(pipeline: "companion/gallery", input: .dict(["text": .string(query.text)]), timeout: 45),
-                  let data = raw.data(using: .utf8) else { throw LocalAgentServerError.transport("GitHub work could not be read.") }
+                  let data = raw.data(using: .utf8) else { throw ProjectSessionError.transport("GitHub work could not be read.") }
             let page = try JSONDecoder().decode(SourcePage.self, from: data)
             incomplete = incomplete || page.incomplete
             if let error = page.error { errors.append(error) }
