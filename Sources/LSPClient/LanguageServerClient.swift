@@ -108,7 +108,7 @@ public actor LanguageServerClient {
 
     // MARK: - Lifecycle
 
-    public func start(projectRoot: String) async throws {
+    public func start(projectRoot: String, addedFolders: [String] = []) async throws {
         self.projectRoot = projectRoot
 
         let stdinPipe = Pipe()
@@ -171,12 +171,12 @@ public actor LanguageServerClient {
                     rootURI: rootURI,
                     initializationOptions: options,
                     capabilities: try Self.clientCapabilities(),
-                    workspaceFolders: [
+                    workspaceFolders: ([projectRoot] + addedFolders).map {
                         WorkspaceFolder(
-                            uri: rootURI,
-                            name: (projectRoot as NSString).lastPathComponent
+                            uri: DocumentURI(filePath: $0, isDirectory: true),
+                            name: ($0 as NSString).lastPathComponent
                         )
-                    ]
+                    }
                 )
             )
             serverCapabilities = LSPServerCapabilities(result.capabilities)
@@ -318,24 +318,6 @@ public actor LanguageServerClient {
                 progressWaiters.removeValue(forKey: id)?.continuation.resume(returning: false)
             }
         }
-    }
-
-    public func didChangeWorkspaceFolders(
-        added: [(uri: String, name: String)],
-        removed: [(uri: String, name: String)]
-    ) throws {
-        guard isInitialized, let connection else { return }
-        let addedFolders = try added.map {
-            WorkspaceFolder(uri: try DocumentURI(string: $0.uri), name: $0.name)
-        }
-        let removedFolders = try removed.map {
-            WorkspaceFolder(uri: try DocumentURI(string: $0.uri), name: $0.name)
-        }
-        connection.send(
-            DidChangeWorkspaceFoldersNotification(
-                event: WorkspaceFoldersChangeEvent(added: addedFolders, removed: removedFolders)
-            )
-        )
     }
 
     public var isRunning: Bool {
