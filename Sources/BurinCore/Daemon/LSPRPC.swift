@@ -55,8 +55,7 @@ public struct LSPReferenceQuery: Sendable {
 }
 
 // `Sendable`: `CoreLSPManager` protects its mutable state so the
-// existential can be shared across concurrency domains (e.g. captured into the
-// fire-and-forget diagnostics task in `CoreToolExecutor`).
+// existential can be shared across concurrency domains.
 public protocol LSPRPCManaging: AnyObject, Sendable {
     func openDocument(path: String, content: String) async
     func updateDocument(path: String, content: String, version: Int) async
