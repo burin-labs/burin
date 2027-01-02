@@ -28,6 +28,8 @@ fn batch(harness: Harness, pending: dict, names: list<string>, marks: dict = {})
     )
     if !result.ok {
       assert_eq(result.mutation_status, "not_applied")
+      assert_eq(result.status, "deferred", "a held call is neither a failure nor a refusal")
+      assert_eq(result.result.dispatch_receipt.disposition, "deferred")
       answers = answers + [result.rendered_result]
     }
   }
@@ -43,7 +45,9 @@ pipeline test_every_change_and_command_waits_and_reading_goes_on(harness: Harnes
     assert_eq(len(held.answers), len(changes), "every change of the step waits, not only the next")
   }
   const told = batch(harness, waiting("user", "finish_step"), ["edit"]).answers[0]
-  assert(told.contains("Not run") && told.contains("`edit`") && told.contains("nothing was changed"))
+  assert(
+    told.contains("Not run") && told.contains("`edit`") && told.contains("nothing was changed"),
+  )
 }
 
 pipeline test_only_a_message_for_this_turn_holds_anything(harness: Harness) {

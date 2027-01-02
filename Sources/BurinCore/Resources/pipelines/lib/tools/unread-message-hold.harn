@@ -53,18 +53,30 @@ pub fn with_unread_message_hold(
     const message = held_message(harness.fs, tool_name)
     return {
       ok: false,
-      status: "blocked",
+      status: "deferred",
       tool_name: tool_name,
       tool_call_id: call?.call_id,
       arguments: burin_tool_args(call),
-      result: message,
+      // Every reader of this receipt leaves the call out: it did not fail and it
+      // did not pass, and neither app shows a failed row for it.
+      result: {
+        message: message,
+        dispatch_receipt: {
+          schema: "harn.agent_tool_batch_disposition.v1",
+          disposition: "deferred",
+          reason: "unread_message",
+          tool_call_id: to_string(call?.call_id ?? ""),
+          tool_name: tool_name,
+        },
+      },
       rendered_result: message,
       observation: "[result of ${tool_name}]\n${message}\n[end of ${tool_name} result]\n",
       error: message,
+      error_category: "tool_batch_deferred",
       mutation_status: "not_applied",
       audit: {
         summary: "held back: a message from the person waits",
-        layers: [{name: "with_unread_message_hold", status: "refused"}],
+        layers: [{name: "with_unread_message_hold", status: "deferred"}],
       },
     }
   }

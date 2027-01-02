@@ -1400,6 +1400,11 @@ mod control_socket {
             "the model was not told about the held command and the message: {}",
             run.stdout
         );
+        let events = run.value["tool_call_events"].as_array().expect("events");
+        assert!(
+            !events.iter().any(|event| event["status"] == "failed"),
+            "the held command looks like a failure: {events:?}"
+        );
         let record = run.value["conversation_artifacts"]["run_record"]
             .as_str()
             .expect("run record");
