@@ -51,13 +51,20 @@ impl App {
     /// the person was writing comes back when the card closes.
     pub(super) fn open_question(&mut self, wire_id: Value, args: &Value) {
         let text = |key: &str| args.get(key).and_then(Value::as_str).unwrap_or_default();
-        let options: Vec<_> = args
-            .get("options")
-            .and_then(Value::as_array)
+        let texts = |key: &str| -> Vec<&str> {
+            let list = args.get(key).and_then(Value::as_array);
+            list.into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect()
+        };
+        let yes = texts("yes_options");
+        let options: Vec<_> = texts("options")
             .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(|option| ApprovalOption::approve(option, option))
+            .map(|option| ApprovalOption {
+                grants: yes.is_empty() || yes.contains(&option),
+                ..ApprovalOption::approve(option, option)
+            })
             .collect();
         let multiple = options.len() > 1 && args.get("multiple") == Some(&Value::Bool(true));
         let mut question = text("question").to_string();
@@ -97,10 +104,15 @@ impl App {
         }
     }
 
-    /// Show on the card what Enter would send now.
+    /// Show on the card what Enter would send now. Where only the choices
+    /// count, text that names none goes away again.
     pub(super) fn show_question_answer(&mut self) {
-        let typed = self.composer.text();
+        let mut typed = self.composer.text();
         if let Some(open) = self.approval.as_mut().filter(|open| open.is_question()) {
+            if open.request.takes_only_choices() && open.named_choices(typed.trim()).is_empty() {
+                self.composer.edit_text("");
+                typed.clear();
+            }
             open.state.chosen = open.named_choices(typed.trim());
             open.state.typed = typed;
         }

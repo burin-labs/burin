@@ -7,15 +7,20 @@ public struct AgentQuestionRequest: Codable, Sendable, Equatable {
     public let type: String
     public let options: [String]
     public let multiple: Bool
+    /// The options that mean yes. A question that names them takes one of its
+    /// options as an answer and nothing else.
+    public let yesOptions: [String]
 
-    public init(question: String, type: String = "text", options: [String] = [], multiple: Bool = false) {
+    public init(question: String, type: String = "text", options: [String] = [], multiple: Bool = false, yesOptions: [String] = []) {
         self.question = question; self.type = type; self.options = options; self.multiple = multiple
+        self.yesOptions = yesOptions
     }
 
     public init(arguments: [String: ACPValue]) {
         self.init(question: arguments["question"]?.stringValue ?? "",
                   type: arguments["type"]?.stringValue ?? "text",
                   options: arguments["options"]?.arrayValue?.compactMap(\.stringValue) ?? [],
-                  multiple: arguments["multiple"]?.boolValue ?? false)
+                  multiple: arguments["multiple"]?.boolValue ?? false,
+                  yesOptions: arguments["yes_options"]?.arrayValue?.compactMap(\.stringValue) ?? [])
     }
 }

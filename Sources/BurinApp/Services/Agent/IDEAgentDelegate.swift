@@ -530,7 +530,7 @@ final class IDEAgentDelegate: AgentDelegate {
     @MainActor
     func agentDidAskQuestion(_ question: AgentQuestionRequest) async -> String? {
         guard ownsTurn, let manager else { return nil }
-        return await manager.requestPlannerQuestion(question.question, type: question.type, options: question.options, multiple: question.multiple)
+        return await manager.requestPlannerQuestion(question)
     }
 
     @MainActor
