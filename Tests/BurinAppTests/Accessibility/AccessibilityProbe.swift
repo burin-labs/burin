@@ -5,10 +5,10 @@ import XCTest
 @MainActor
 enum AccessibilityProbe {
     /// SwiftUI builds its accessibility tree only once an assistive client asks for it.
-    /// This asks, and takes it back when the test ends so later tests run without it.
-    static func enable(for test: XCTestCase) {
+    /// This asks, and takes it back when `test` ends, so later tests run without it.
+    static func enable(for test: XCTestCase? = nil) {
         setEnabled(true)
-        test.addTeardownBlock { @MainActor in setEnabled(false) }
+        test?.addTeardownBlock { @MainActor in setEnabled(false) }
     }
 
     private static func setEnabled(_ enabled: Bool) {
