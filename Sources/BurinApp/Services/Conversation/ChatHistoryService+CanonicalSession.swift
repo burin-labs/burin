@@ -85,10 +85,10 @@ extension ChatHistoryService {
 
     /// The project's session server, started if needed. A project without a
     /// session store has nothing to read or change, so it starts none.
-    func canonicalSessionClient() async throws -> LocalAgentServerClient {
+    func canonicalSessionClient() async throws -> ProjectSessionClient {
         guard let projectRoot,
               HarnCanonicalSessionStore(projectRoot: URL(fileURLWithPath: projectRoot)).exists else {
-            throw LocalAgentServerError.transport("This project has no saved sessions.")
+            throw ProjectSessionError.transport("This project has no saved sessions.")
         }
         await cleanUp?.makeWay()
         return try await sessionServer(projectRoot)
@@ -231,7 +231,7 @@ extension ChatHistoryService {
     }
 
     func hydrateCanonicalSessionTimelines(
-        client: LocalAgentServerClient, projectRoot: String, only id: UUID? = nil
+        client: ProjectSessionClient, projectRoot: String, only id: UUID? = nil
     ) async {
         guard isFor(projectRoot) else { return }
         let targets = conversations.compactMap { conversation -> (UUID, String)? in
@@ -279,7 +279,7 @@ extension ChatHistoryService {
     }
 
     private func applyCanonicalTimeline(
-        _ snapshot: LocalAgentSessionTimelineSnapshot,
+        _ snapshot: HarnSessionTimelineSnapshot,
         to context: BindingContext,
         sessionID: String,
         hydrationID: UUID,
@@ -343,7 +343,7 @@ extension ChatHistoryService {
     }
 
     private func pendingCanonicalMessages(
-        from nodes: [LocalAgentSessionTimelineNode], previous: [SavedMessage]
+        from nodes: [HarnSessionTimelineNode], previous: [SavedMessage]
     ) -> [SavedMessage] {
         let priorMessages = previous.reduce(into: [UUID: SavedMessage]()) { $0[$1.id] = $1 }
         let sources = nodes.reduce(into: [String: String]()) { sources, node in
@@ -364,7 +364,7 @@ extension ChatHistoryService {
     }
 
     func savedMessages(
-        from nodes: [LocalAgentSessionTimelineNode],
+        from nodes: [HarnSessionTimelineNode],
         history: HarnCanonicalHistoryBoundaries? = nil
     ) -> [SavedMessage] {
         let anchors = canonicalHistoryAnchors(history)
@@ -454,7 +454,7 @@ extension ChatHistoryService {
     }
 
     private func canonicalHistoryAnchor(
-        for node: LocalAgentSessionTimelineNode, anchors: [String: HarnHistoryAnchor]
+        for node: HarnSessionTimelineNode, anchors: [String: HarnHistoryAnchor]
     ) -> HarnHistoryAnchor? {
         guard node.category == "message",
               let source = node.links.first(where: { $0.kind == "source_event" })?.targetId else { return nil }
@@ -465,7 +465,7 @@ extension ChatHistoryService {
 
     // Preserve correlation across reload/fork without treating a caller's
     // arbitrary identifier as a unique native row or checkpoint authority.
-    private func canonicalCallerMessageID(for node: LocalAgentSessionTimelineNode) -> String? {
+    private func canonicalCallerMessageID(for node: HarnSessionTimelineNode) -> String? {
         guard node.category == "message",
               node.attributes.objectValue?["role"]?.stringValue == "user",
               let callerID = node.links.first(where: { $0.kind == "message" })?.targetId else {
@@ -475,7 +475,7 @@ extension ChatHistoryService {
     }
 
     func titleFromTimeline(
-        _ nodes: [LocalAgentSessionTimelineNode]
+        _ nodes: [HarnSessionTimelineNode]
     ) -> String? {
         nodes.first {
             $0.category == "message"

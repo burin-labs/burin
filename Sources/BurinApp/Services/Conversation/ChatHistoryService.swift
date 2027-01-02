@@ -399,7 +399,7 @@ final class ChatHistoryService: ObservableObject {
     var hydratingChats: Set<UUID> = []
     var defaults: UserDefaults = .standard
     /// Replaceable so a test can make the session server fail to start.
-    var sessionServer: @MainActor (String) async throws -> LocalAgentServerClient = CompanionWorkspaces.canonicalClient
+    var sessionServer: @MainActor (String) async throws -> ProjectSessionClient = CompanionWorkspaces.canonicalClient
     /// A change the person asked for that the store did not take.
     @Published var failedChange: FailedChange?
     /// Set when a resumable recent conversation is detected on project open
@@ -484,7 +484,7 @@ final class ChatHistoryService: ObservableObject {
 
     /// Run a change to the stored chats. The project's server outlives its last
     /// window until every change has an answer.
-    func write<Value>(_ change: (LocalAgentServerClient) async throws -> Value) async throws -> Value {
+    func write<Value>(_ change: (ProjectSessionClient) async throws -> Value) async throws -> Value {
         let project = projectRoot.map(ProjectServices.key) ?? ""
         Self.writes[project, default: 0] += 1
         defer {

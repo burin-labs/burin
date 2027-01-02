@@ -1,5 +1,4 @@
 import Foundation
-import Crypto
 
 #if canImport(Darwin)
 import Darwin
@@ -11,28 +10,25 @@ import Glibc
 import FoundationNetworking
 #endif
 
-public enum ExternalHarnRuntimeError: Error, LocalizedError {
-    case launchFailed(String)
-    case healthProbeFailed(String)
+/// How `ProjectSessionServer` starts `harn serve api` and sees that it answers.
+enum ProjectSessionServerStartup {
+    enum Failure: Error, LocalizedError {
+        case launchFailed(String)
+        case notReady(String)
 
-    public var errorDescription: String? {
-        switch self {
-        case .launchFailed(let detail):
-            return "failed to launch external harn serve: \(detail)"
-        case .healthProbeFailed(let detail):
-            return "external harn serve did not become ready: \(detail)"
+        var errorDescription: String? {
+            switch self {
+            case .launchFailed(let detail):
+                return "failed to launch external harn serve: \(detail)"
+            case .notReady(let detail):
+                return "external harn serve did not become ready: \(detail)"
+            }
         }
     }
-}
-
-/// How `ProjectSessionServer` starts `harn serve api` and sees that it answers.
-public enum ExternalHarnRuntime {
-    /// Asks `/health`. Returns `(ok, version)`.
-    typealias HealthProbe = @Sendable (URL, String?) async -> (ok: Bool, version: String?)
 
     /// Probes whether `host:port` accepts TCP connections. The server
     /// binds, so "available" here means "nothing currently bound".
-    public static func isPortAvailable(host: String, port: Int) -> Bool {
+    static func isPortAvailable(host: String, port: Int) -> Bool {
         // Glibc declares `SOCK_STREAM` as an `__socket_type` enum, while
         // Darwin exposes it as an Int32. Normalize so both platforms
         // accept the literal.
@@ -70,46 +66,31 @@ public enum ExternalHarnRuntime {
         return bound == 0
     }
 
-    public static func workspaceHash(_ workspaceRoot: String) -> String {
-        let normalized = (workspaceRoot as NSString).standardizingPath
-        let digest = SHA256.hash(data: Data(normalized.utf8))
-        return digest.prefix(6).hexEncodedString()
-    }
-
     /// Workspace anchor and state folders come from `HarnVMBridge.runtimeEnvironment`,
     /// so the server finds the same `.harn` paths as a running chat.
-    static func harnLaunchEnvironment(
-        workspaceRoot: String, apiKey: String, privacyProfile: PrivacyProfile
+    static func environment(
+        projectRoot: String, apiKey: String, privacyProfile: PrivacyProfile
     ) -> [String: String] {
-        var env = HarnVMBridge.runtimeEnvironment(projectRoot: workspaceRoot, baseEnvironment: [:])
+        var env = HarnVMBridge.runtimeEnvironment(projectRoot: projectRoot, baseEnvironment: [:])
         // A server outlives the choice between prepared answers and a model.
         env[HarnVMBridge.modelCallsDisabledKey] = nil
-        env["HARN_PROJECT_ROOT"] = workspaceRoot
+        env["HARN_PROJECT_ROOT"] = projectRoot
         env[PrivacyProfile.hostBoundaryEnvironmentKey] = privacyProfile.hostBoundaryJSON
         env["HARN_SERVE_API_KEY"] = apiKey
         return env
     }
 
-    static let defaultHealthProbe: HealthProbe = { baseURL, apiKey in
+    /// Asks the server's `/health`.
+    static func isReady(baseURL: URL, apiKey: String) async -> Bool {
         var request = URLRequest(
             url: baseURL.appendingPathComponent("health"),
             cachePolicy: .reloadIgnoringLocalCacheData,
             timeoutInterval: 2
         )
-        if let key = apiKey, !key.isEmpty {
-            request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-        }
-        do {
-            let (data, response) = try await URLSession.shared.data(for: request)
-            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-                return (false, nil)
-            }
-            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            let ok = (object?["ok"] as? Bool) ?? true
-            let version = object?["version"] as? String
-            return (ok, version)
-        } catch {
-            return (false, nil)
-        }
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return false }
+        let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        return (object?["ok"] as? Bool) ?? true
     }
 }

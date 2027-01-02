@@ -6,9 +6,8 @@
 //! or steer. The TUI has both (`crates/burin-tui/app/src/core/app/turn.rs`:
 //! Esc -> ACP `session/cancel` for the hard stop, a composer submit during an
 //! active turn -> ACP `session/prompt` with `delivery: "steer"` for the soft
-//! redirect), and the local agent server exposes them as `control_capabilities`
-//! over HTTP/WebSocket. A one-shot `burin headless agent` run had no channel at
-//! all, so nothing in the eval fleet could observe a stop/steer regression.
+//! redirect). A one-shot `burin headless agent` run had no channel at all, so
+//! nothing in the eval fleet could observe a stop/steer regression.
 //!
 //! This module adds that channel **without adding a second implementation of
 //! the control semantics**. It owns exactly one decision:
