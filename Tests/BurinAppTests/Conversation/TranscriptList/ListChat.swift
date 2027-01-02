@@ -12,8 +12,8 @@ final class ListChat: ObservableObject {
     @Published private(set) var store = TranscriptStore()
     let expansion = ToolCallExpansionStore()
     private var images: [UUID: LateImage] = [:]
-    /// The row that holds a text field, as the planner's questions do.
-    var fieldRow: UUID?
+    /// The rows that hold a text field, as the planner's questions do.
+    var fieldRows: Set<UUID> = []
     var restlessRow: UUID?
     private static let start = Date(timeIntervalSince1970: 1_000_000)
 
@@ -94,7 +94,7 @@ final class ListChat: ObservableObject {
     func view(_ entry: ChatEntry) -> some View {
         Group {
             let words = entry.text.split(separator: " ")
-            if entry.id == fieldRow {
+            if fieldRows.contains(entry.id) {
                 FieldRow()
             } else if entry.id == restlessRow {
                 RestlessRow()

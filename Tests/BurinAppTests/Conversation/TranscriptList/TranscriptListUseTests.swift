@@ -88,7 +88,7 @@ final class TranscriptListUseTests: XCTestCase {
     /// The person types into a row, scrolls away and goes on typing.
     func testTheRowBeingTypedInKeepsTheFocus() throws {
         let chat = ListChat(count: 120)
-        chat.fieldRow = chat.entries[118].id
+        chat.fieldRows = [chat.entries[118].id]
         let pane = ListPane(chat)
         let field = try XCTUnwrap(pane.field())
         XCTAssertTrue(pane.window.makeFirstResponder(field))
@@ -106,11 +106,33 @@ final class TranscriptListUseTests: XCTestCase {
         pane.close()
     }
 
+    /// From the message at the top down, and back up to rows that are just out of view.
+    func testTabGoesFromRowToRowAndEachIsSeen() {
+        let chat = ListChat(count: 120)
+        let fields = 59...64
+        chat.fieldRows = Set(fields.map { chat.entries[$0].id })
+        let pane = ListPane(chat)
+        // The rows above are made after those below.
+        pane.jump(to: pane.id(66))
+        pane.wait()
+        pane.jump(to: pane.id(61))
+        pane.wait()
+        pane.focusField(in: pane.id(61))
+        for (index, back) in [62, 63, 64].map({ ($0, false) }) + [63, 62, 61, 60, 59].map({ ($0, true) }) {
+            pane.tab(back: back)
+            pane.wait()
+            XCTAssertEqual(pane.focusedRow()?.id, pane.id(index), pane.state())
+            let field = pane.focusedRow()?.field ?? .zero
+            XCTAssertTrue(field.minY >= 0 && field.maxY <= pane.scrollView.contentView.bounds.height, "row \(index) at \(field)")
+        }
+        pane.close()
+    }
+
     /// An opened row is still open after the reader has been elsewhere, and a
     /// row that holds nothing is let go.
     func testARowKeepsWhatThePersonDidToIt() throws {
         let chat = ListChat(count: 400)
-        chat.fieldRow = chat.entries[200].id
+        chat.fieldRows = [chat.entries[200].id]
         let pane = ListPane(chat)
         pane.jump(to: pane.id(200))
         pane.wait()

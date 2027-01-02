@@ -81,6 +81,7 @@ final class TranscriptListView: NSScrollView {
     /// Where the reader's gesture last left the list, while it runs.
     private var gestureOffset: CGFloat?
     private var readsUpward = false
+    private var focus: NSKeyValueObservation?
 
     private static let roughHeight: CGFloat = 100
     /// How close to the end still counts as being at the end.
@@ -178,12 +179,13 @@ final class TranscriptListView: NSScrollView {
     private func draw(_ host: RowHost) {
         guard let index = indexes[host.id] else { return }
         // The row is offered the same size when it is measured and when it is
-        // placed, so SwiftUI works its layout out once.
+        // placed, so SwiftUI works its layout out once. Without the least height
+        // of 0 it centers a row that opens, which then slides up to its place.
         host.rootView = AnyView(
             rows[index].content()
                 .frame(width: width, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
-                .frame(maxHeight: .infinity, alignment: .top)
+                .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
                 .transformEnvironment(\.self) { [environment] own in
                     // Whether VoiceOver reads is for the host to say. Without that it gets no words.
                     let isRead = own.accessibilityEnabled
@@ -342,6 +344,17 @@ final class TranscriptListView: NSScrollView {
         }
         contentView.scroll(to: NSPoint(x: 0, y: min(max(0, target), end)))
         reflectScrolledClipView(contentView)
+    }
+
+    /// Tab also reaches a row just out of view, which then has to be seen.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        focus = window?.observe(\.firstResponder) { [weak self] window, _ in
+            MainActor.assumeIsolated {
+                guard let self, let view = window.firstResponder as? NSView, view !== self.list, view.isDescendant(of: self.list) else { return }
+                view.scrollToVisible(view.bounds)
+            }
+        }
     }
 
     private func hasFocus(_ host: RowHost) -> Bool {
