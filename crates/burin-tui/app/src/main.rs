@@ -983,8 +983,10 @@ async fn run_ui_with_input(
         mut transport,
         mut frames,
         startup,
+        privacy,
         model_children,
     } = live_session;
+    app.engine_privacy = privacy;
     app.model_children = model_children;
     app.workspace_checkpoint_on_new = transport_config.acp.is_none();
     // A terminal that can render a modal and read a keypress gets the trust
@@ -1198,12 +1200,13 @@ async fn run_ui_with_input(
             let _ = app.interrupt_in_flight(transport.as_ref());
             if transport.stop_for_reconfiguration().is_err() {
                 app.set_ui_notice_sticky(Some(
-                    "The previous runtime has not stopped. Privacy settings were not changed. Retry after it stops.".to_string(),
+                    "The previous runtime has not stopped. Your new privacy settings are not in effect yet. Retry with /restart-harn.".to_string(),
                 ));
                 continue;
             }
-            use burin_tui_util::privacy_profile;
+            use burin_tui_util::privacy_profile::{self, PrivacyProfileEdit};
             let saved = match app.settings_config_path.as_deref() {
+                _ if edit == PrivacyProfileEdit::AlreadySaved => Ok(Default::default()),
                 Some(path) => privacy_profile::update_at_path(path, |profile| edit.apply(profile)),
                 None => privacy_profile::update(|profile| edit.apply(profile)),
             };
@@ -1253,6 +1256,8 @@ async fn run_ui_with_input(
             .await?
         };
         transport = next.transport;
+        app.engine_privacy = next.privacy;
+        app.trust_watch = None;
         app.model_children = next.model_children;
         app.workspace_checkpoint_on_new = transport_config.acp.is_none();
         frames = next.frames;
@@ -1272,7 +1277,10 @@ async fn run_ui_with_input(
         } else if app.session_id.is_some() {
             app.set_ui_notice(Some("Session reconnected.".to_string()));
         }
-        app.tell_reply_stopped_for_lost_trust();
+        app.tell_why_reply_was_stopped();
+        if let Err(error) = app.request_queued_prompt_delivery(transport.as_ref()) {
+            app.set_ui_notice_sticky(Some(format!("Could not send the queued message: {error}")));
+        }
         if let Err(error) = app.request_queued_session_timeline_query(transport.as_ref()) {
             app.harn_timeline.record_error(error);
         }
@@ -1480,6 +1488,10 @@ fn spawn_input_thread(key_tx: mpsc::UnboundedSender<AppInput>, pause: Arc<Atomic
 #[cfg(test)]
 #[path = "quit_privacy_tests.rs"]
 mod quit_privacy_tests;
+
+#[cfg(test)]
+#[path = "privacy_changed_tests.rs"]
+mod privacy_changed_tests;
 
 #[cfg(test)]
 #[path = "main_tests.rs"]

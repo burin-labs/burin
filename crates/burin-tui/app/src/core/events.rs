@@ -1353,34 +1353,25 @@ pub(super) fn conversation_persistence_failure_notice(
 pub(super) fn cancel_turn(app: &mut App, transport: &dyn AcpClientTransport) -> Result<()> {
     super::monitor::pause(app);
     // Withdraw future work even when there is no active turn left to cancel.
-    // Each message goes back in front of the message box, so the newest goes
-    // first.
     //
     // A prompt still waiting on its pre-turn checkpoint has not reached the
     // engine, so there is nothing to cancel on the wire — put the text back in
     // the composer and say so. The checkpoint worker finishes on its own; its
     // callback carries a ticket no parked prompt holds, so it releases nothing,
     // not even a prompt the user submitted after this Esc.
-    app.put_back_deferred_conversation_command();
-    let parked = super::actions::cancel_pending_checkpoint_submission(app);
-    app.put_back_queued_prompts();
-    let dropped_prompts = app.discard_queued_prompts();
+    let (parked, discarded) = app.hand_back_unsent();
     // Before the cancel: a message Harn still holds when the cancel lands
     // would survive it and open the next turn.
     app.withdraw_pending_deliveries(transport);
     if parked {
-        let mut notice =
-            burin_tui_util::localization::translate("Message cancelled before it was sent.")
-                .to_string();
-        if let Some(suffix) = App::discarded_queued_prompts_notice(dropped_prompts) {
-            notice.push_str(&suffix);
-        }
-        app.set_notice(notice);
+        let notice =
+            burin_tui_util::localization::translate("Message cancelled before it was sent.");
+        app.set_notice(format!("{notice}{discarded}"));
         return Ok(());
     }
     if !app.is_turn_active() {
-        if let Some(notice) = App::discarded_queued_prompts_notice(dropped_prompts) {
-            app.set_ui_notice_coded(notice.trim(), burin_tui_state::BURIN_TURN_CANCELLED_CODE);
+        if !discarded.is_empty() {
+            app.set_ui_notice_coded(discarded.trim(), burin_tui_state::BURIN_TURN_CANCELLED_CODE);
         }
         return Ok(());
     }
@@ -1409,10 +1400,8 @@ pub(super) fn cancel_turn(app: &mut App, transport: &dyn AcpClientTransport) -> 
     finish_turn_inner(app, false, TurnOutcome::Cancelled);
     app.ignore_late_turn_frames = true;
     app.clear_follow_up_suggestions();
-    let mut notice = burin_tui_util::localization::translate("Turn cancelled.").to_string();
-    if let Some(suffix) = App::discarded_queued_prompts_notice(dropped_prompts) {
-        notice.push_str(&suffix);
-    }
+    let notice = burin_tui_util::localization::translate("Turn cancelled.");
+    let notice = format!("{notice}{discarded}");
     // Coded, because a stop the reader asked for is a decision and not a
     // remark. An uncoded row is `Informational` and disappears at `minimal`
     // density, which is how a stopped turn came to be indistinguishable from a
