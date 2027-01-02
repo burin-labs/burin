@@ -166,6 +166,16 @@ jobs:
             | select(.kind | index("test")) | .name] | sort | to_entries[]
             | select(.key % 2 == ${{ matrix.half }} - 1) | "--test " + .value' | tr '\n' ' ')"
           make -C ../.. test ARGS="--workspace --no-fail-fast $suites" 2>&1 | tee "$RUNNER_TEMP/rust-tests.log"
+      - name: Check command networking in the terminal
+        if: matrix.half == 1
+        run: |
+          python3 ../../scripts/terminal-permission-control.py \
+            --binary target/debug/burin \
+            --pipeline-root "$GITHUB_WORKSPACE/Sources/BurinCore/Resources/pipelines" \
+            --case project_secret_unrestricted_control \
+            --case project_secret_stays_home_at_auto \
+            --case project_secret_direct_socket_at_auto \
+            --case project_secret_direct_socket_with_local_network
       - *rust-test-evidence
       - *rust-test-skips
 

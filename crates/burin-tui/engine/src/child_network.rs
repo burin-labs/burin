@@ -72,9 +72,8 @@ pub(crate) fn validate_hosts(hosts: Vec<String>) -> Result<Vec<String>> {
 }
 
 pub(crate) fn allowlist(confines_children: bool, extra: &[String]) -> Option<Vec<String>> {
-    // Linux needs a usable network namespace relay, which stock AppArmor can
-    // prohibit. Do not describe its current child networking as confined.
-    if !cfg!(target_os = "macos") || !confines_children {
+    // On Linux, Harn denies networking if the host cannot isolate the proxy.
+    if !cfg!(any(target_os = "macos", target_os = "linux")) || !confines_children {
         return None;
     }
     let mut hosts: Vec<String> = PACKAGE_HOSTS.iter().map(|host| (*host).into()).collect();
@@ -123,7 +122,7 @@ mod tests {
     fn explicit_unrestricted_profile_never_arms_a_proxy() {
         assert!(allowlist(false, &["example.org:443".into()]).is_none());
         let hosts = allowlist(true, &["example.org:443".into()]);
-        if cfg!(target_os = "macos") {
+        if cfg!(any(target_os = "macos", target_os = "linux")) {
             let hosts = hosts.unwrap();
             assert!(hosts.contains(&"registry.npmjs.org:443".into()));
             assert!(hosts.contains(&"example.org:443".into()));

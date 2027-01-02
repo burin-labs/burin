@@ -459,6 +459,8 @@ pub fn sandbox_policy_report(config: &SandboxConfig) -> serde_json::Value {
             .collect()
     };
     let (read, write, network) = if config.profile.confines() {
+        let child_network_allow = crate::child_network::allowlist(true, &config.network_allow);
+        let proxy_requested = child_network_allow.is_some();
         (
             serde_json::json!({
                 "posture": "presets-plus-static-registry",
@@ -483,9 +485,9 @@ pub fn sandbox_policy_report(config: &SandboxConfig) -> serde_json::Value {
                 "project_policy": config.project_policy.report(),
             }),
             serde_json::json!({
-                "posture": if cfg!(target_os = "macos") { "proxy-allowlist" } else { "mode-governed" },
-                "child_proxy_requested": cfg!(target_os = "macos"),
-                "child_network_allow": crate::child_network::allowlist(true, &config.network_allow),
+                "posture": if proxy_requested { "proxy-allowlist" } else { "mode-governed" },
+                "child_proxy_requested": proxy_requested,
+                "child_network_allow": child_network_allow,
                 "confinement_evidence": "requested_policy",
                 "allow_tcp_loopback": config.process.allow_tcp_loopback,
                 "loopback_withheld": config.loopback_withheld.clone(),
