@@ -12,7 +12,7 @@ import SwiftUI
 struct StickyScrollView: View {
     let headers: [StickyScrollHeader]
     let colors: ThemeColors
-    let filePath: String
+    let onChooseLine: (Int) -> Void
 
     var body: some View {
         if !headers.isEmpty {
@@ -42,13 +42,7 @@ struct StickyScrollView: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 2)
         .contentShape(Rectangle())
-        .onTapGesture {
-            NotificationCenter.default.post(
-                name: .editorScrollToLine,
-                object: nil,
-                userInfo: ["line": header.line, "filePath": filePath]
-            )
-        }
+        .onTapGesture { onChooseLine(header.line) }
         .help("Go to line \(header.line)")
         .accessibilityLabel("Go to line \(header.line)")
     }

@@ -224,27 +224,19 @@ final class TestbenchReplayStore: ObservableObject {
                 : "\(name) isn't on disk any more."
             return
         }
-        NotificationCenter.default.post(name: .openFileInEditor, object: nil, userInfo: ["filePath": path, Notification.isFromPerson: true])
+        var location: [AnyHashable: Any] = ["filePath": path, Notification.isFromPerson: true]
+        defer { NotificationCenter.default.post(name: .openFileInEditor, object: nil, userInfo: location) }
         let chain = (span?.includeChain ?? []).map { "\(Self.displayName($0.templateURI)) line \($0.templateLine)" }
         let via = chain.isEmpty ? "" : ", included from " + chain.joined(separator: " → ")
         switch span.map(render.sourceLine(of:)) ?? .notRecorded {
-        case .recorded(let line, let column):
-            goTo(path: path, line: line, column: column)
+        case .recorded(let line, _):
+            location["line"] = line
             sourceStatus = "Opened \(name) line \(line)\(via)"
         case .anchored(let line, let anchor):
-            goTo(path: path, line: line, column: 1)
+            location["line"] = line
             sourceStatus = "Opened \(name) at line \(line), \(anchor). Harn didn't record this text's own line\(via)."
         case .notRecorded:
             sourceStatus = "Opened \(name); line not recorded\(via)."
-        }
-    }
-
-    private func goTo(path: String, line: Int, column: Int) {
-        let location: [AnyHashable: Any] = ["filePath": path, "line": line, "column": column]
-        // Let the document load before addressing its editor.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-            NotificationCenter.default.post(name: .editorScrollToLine, object: nil, userInfo: location)
-            NotificationCenter.default.post(name: .editorFlashLine, object: nil, userInfo: location)
         }
     }
 

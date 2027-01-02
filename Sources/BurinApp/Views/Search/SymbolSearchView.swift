@@ -11,7 +11,7 @@ import SwiftUI
 
 struct SymbolSearchView: View {
     @Binding var isPresented: Bool
-    @Binding var selectedFilePath: String?
+    let onChoose: (SelectedFile.Jump) -> Void
 
     @State private var query = ""
     @State private var results: [SymbolResult] = []
@@ -263,16 +263,7 @@ struct SymbolSearchView: View {
     private func navigateToSelected() {
         guard selectedIndex < results.count else { return }
         let result = results[selectedIndex]
-        selectedFilePath = result.filePath
+        onChoose(.init(path: result.filePath, line: result.line + 1))
         isPresented = false
-
-        // Scroll to line after a brief delay for the file to load
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-            NotificationCenter.default.post(
-                name: .editorScrollToLine,
-                object: nil,
-                userInfo: ["line": result.line + 1, "filePath": result.filePath]
-            )
-        }
     }
 }

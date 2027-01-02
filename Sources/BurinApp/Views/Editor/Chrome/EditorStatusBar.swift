@@ -17,33 +17,16 @@ extension EditorView {
     }
 
     func navigateBack() {
-        if let loc = navigationHistory.goBack() {
-            openToType(loc.filePath)
-            if let line = loc.line {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                    NotificationCenter.default.post(
-                        name: .editorScrollToLine,
-                        object: nil,
-                        userInfo: ["line": line, "filePath": loc.filePath]
-                    )
-                }
-            }
-        }
+        if let location = navigationHistory.goBack() { go(toPast: location) }
     }
 
     func navigateForward() {
-        if let loc = navigationHistory.goForward() {
-            openToType(loc.filePath)
-            if let line = loc.line {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                    NotificationCenter.default.post(
-                        name: .editorScrollToLine,
-                        object: nil,
-                        userInfo: ["line": line, "filePath": loc.filePath]
-                    )
-                }
-            }
-        }
+        if let location = navigationHistory.goForward() { go(toPast: location) }
+    }
+
+    private func go(toPast location: NavigationLocation) {
+        guard let line = location.line else { return openToType(location.filePath) }
+        services.go(to: .init(path: location.filePath, line: line))
     }
 
     var statusBar: some View {
