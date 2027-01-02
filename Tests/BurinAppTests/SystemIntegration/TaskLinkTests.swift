@@ -215,10 +215,14 @@ final class TaskLinkTests: XCTestCase {
         window = try MountedEditorWindow(files: ["notes.txt": "notes"])
         trace = [
             NotificationCenter.default.addObserver(forName: NSTextView.didChangeSelectionNotification, object: nil, queue: nil) { note in
-                guard let view = note.object as? NSTextView, view.isFieldEditor else { return }
+                nonisolated(unsafe) let view = note.object as? NSTextView
                 let from = Thread.callStackSymbols.dropFirst(2).prefix(22)
                     .map { $0.split(separator: " ", omittingEmptySubsequences: true).dropFirst().filter { !$0.hasPrefix("0x") }.joined(separator: " ").prefix(110) }
-                print("TRACE \(Date().timeIntervalSinceReferenceDate) selection \(view.selectedRange()) in '\(view.string)' from \(from.joined(separator: " | "))")
+                    .joined(separator: " | ")
+                MainActor.assumeIsolated {
+                    guard let view, view.isFieldEditor else { return }
+                    print("TRACE \(Date().timeIntervalSinceReferenceDate) selection \(view.selectedRange()) in '\(view.string)' from \(from)")
+                }
             },
             try XCTUnwrap(window.hosting.window).observe(\.firstResponder, options: .new) { _, change in
                 print("TRACE \(Date().timeIntervalSinceReferenceDate) keyboard: \(type(of: change.newValue as Any)) \(String(describing: change.newValue).prefix(60))")

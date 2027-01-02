@@ -115,11 +115,11 @@ jobs:
           BURIN_SKIP_KEYCHAIN: "1"
         run: |
           failed=0
-          for round in 1 2 3 4 5 6; do
+          for round in 1 2 3 4 5 6 7 8 9 10; do
             echo "SCRATCH round $round"
             make -o host-core -o tui-binary swift-test \
               ARGS='--skip-build --parallel --verbose --filter TaskLinkTests' \
               || failed=$((failed + 1))
           done
-          echo "SCRATCH rounds with a failure: $failed of 6"
+          echo "SCRATCH rounds with a failure: $failed of 10"
           test "$failed" = 0

@@ -103,15 +103,24 @@ final class EditorServices: ObservableObject {
     /// A text field selects its text when it gets the keyboard, and the first
     /// key would replace it all. Nothing to do if the box has the keyboard already.
     func putCaretAtEndOfMessageBox() {
-        messageBoxCaret = window?.publisher(for: \.firstResponder, options: .new)
+        let caret = window?.publisher(for: \.firstResponder, options: .new)
             .compactMap { ($0 as? NSTextView).flatMap { $0.isFieldEditor ? $0 : nil } }
             .first()
-            .timeout(.seconds(1), scheduler: DispatchQueue.main)
             .receive(on: DispatchQueue.main)
-            .sink(receiveCompletion: { _ in print("TRACE \(Date().timeIntervalSinceReferenceDate) over") }, receiveValue: {
+            .sink { [weak self] in
                 print("TRACE \(Date().timeIntervalSinceReferenceDate) caret moves, was \($0.selectedRange()) in '\($0.string)'")
                 $0.moveToEndOfDocument(nil)
-            })
+                self?.messageBoxCaret = nil
+            }
+        let input = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown]) { [weak self] event in
+            print("TRACE \(Date().timeIntervalSinceReferenceDate) dropped by a key or click")
+            self?.messageBoxCaret = nil
+            return event
+        }
+        messageBoxCaret = AnyCancellable {
+            caret?.cancel()
+            if let input { NSEvent.removeMonitor(input) }
+        }
         print("TRACE \(Date().timeIntervalSinceReferenceDate) waiting, window \(window != nil)")
     }
 
