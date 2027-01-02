@@ -45,8 +45,7 @@ impl App {
     /// A stop hands the command back in front of the draft.
     pub(crate) fn put_back_deferred_conversation_command(&mut self) {
         if let Some(queued) = self.deferred_conversation_command.take() {
-            self.composer
-                .put_back(&queued.line, Vec::new(), Vec::new());
+            self.composer.put_back(&queued.line, Vec::new(), Vec::new());
         }
     }
 

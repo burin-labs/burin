@@ -598,6 +598,7 @@ fn a_stop_puts_waiting_messages_back_with_everything_attached() {
     while req_rx.try_recv().is_ok() {}
     // An engine that goes away without an answer does not take it along.
     apply_render_event(&mut app, &RenderEvent::EngineExited { reason: None });
+    app.active_prompt_id = Some(8);
     submit_prompt_without_checkpoint(&mut app, &transport).expect("send it again");
     let again = req_rx.try_recv().expect("a prompt")["params"]["prompt"].clone();
     assert_eq!(again, sent);
