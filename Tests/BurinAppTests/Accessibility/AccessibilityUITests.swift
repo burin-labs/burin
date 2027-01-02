@@ -138,6 +138,44 @@ final class AccessibilityUITests: XCTestCase {
         XCTAssertEqual(trifecta.heldReason, "This call could send private data somewhere untrusted.")
     }
 
+    /// A call to a connected server often has no command, path or address. The
+    /// card gives its reason once and claims nothing about what the call does.
+    func testCardOfAConnectedCallGivesItsReasonOnceAndClaimsNoEffect() async throws {
+        let reason = "Ask mode asks before every call to a connected server."
+        for claimed in [nil, "read_only"] as [String?] {
+            var decision: [String: ACPValue] = [
+                "action": .string("ask"),
+                "reason": .string(reason),
+                "required_approval": .object(["metadata": .object([
+                    "authority": .string("mode"), "mode": .string("ask")
+                ])])
+            ]
+            decision["context"] = claimed.map { .object(["side_effect": .string($0)]) }
+            let request = PermissionApprovalRequest(params: .object([
+                "sessionId": .string("s1"),
+                "toolCall": .object([
+                    "toolCallId": .string("t1"),
+                    "title": .string("notes__post_note"),
+                    "rawInput": .object(["text": .string("made up")]),
+                    "_meta": .object(["harn": .object(["policyDecision": .object(decision)])])
+                ])
+            ]))
+            let queue = ApprovalQueue()
+            await queue.enqueue(request, id: "approval-1")
+            let observer = ApprovalQueueObserver(queue: queue)
+            for _ in 0..<100 where observer.pending.isEmpty {
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            let texts = try ApprovalSheetView(observer: observer).inspect()
+                .findAll(ViewType.Text.self).compactMap { try? $0.string() }
+            XCTAssertEqual(texts.filter { $0.contains(reason) }.count, 1, "\(texts)")
+            XCTAssertTrue(texts.contains("• MCP: notes.post_note"), "\(texts)")
+            XCTAssertFalse(texts.contains { $0.contains("Side effect") }, "\(texts)")
+            let label = ApprovalRequestAccessibility.label(for: try XCTUnwrap(observer.pending.first))
+            XCTAssertEqual(label.components(separatedBy: reason).count, 2, label)
+        }
+    }
+
     func testTranscriptAnnouncementsAreCoalesced() {
         let idle = TranscriptAccessibilitySnapshot(
             textEntryCount: 1,
