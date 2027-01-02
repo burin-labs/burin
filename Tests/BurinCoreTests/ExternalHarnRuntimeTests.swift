@@ -20,6 +20,22 @@ final class ExternalHarnRuntimeTests: XCTestCase {
         XCTAssertEqual(env[PrivacyProfile.hostBoundaryEnvironmentKey], tight.hostBoundaryJSON)
     }
 
+    /// A run takes the project's choice as it is now. A server lives longer than that.
+    func testPreparedAnswersTurnOffModelCallsForARunButNotForAServer() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("prepared-answers-\(UUID())")
+        let settings = root.appendingPathComponent(TestbenchRunSettings.file)
+        try FileManager.default.createDirectory(at: settings.deletingLastPathComponent(), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let key = HarnVMBridge.modelCallsDisabledKey
+        XCTAssertNil(HarnVMBridge.runtimeEnvironment(projectRoot: root.path)[key])
+
+        try #"{"mode":"mock","mockFixturePath":""}"#.write(to: settings, atomically: true, encoding: .utf8)
+        XCTAssertEqual(HarnVMBridge.runtimeEnvironment(projectRoot: root.path)[key], "1")
+        XCTAssertNil(ExternalHarnRuntime.harnLaunchEnvironment(
+            workspaceRoot: root.path, apiKey: "made-up", privacyProfile: PrivacyProfile()
+        )[key])
+    }
+
     func testIsPortAvailableTrueForUnboundPortFalseAfterBind() throws {
         // Round-trip: bind a kernel-allocated socket on 127.0.0.1, ask
         // the runtime whether the same port is available, expect false.

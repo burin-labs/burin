@@ -14,30 +14,13 @@ struct HarnIPCInvocationFiles {
     let directory: String
     let pipelinePath: String
     let inputPath: String
-    let requiresSandboxBypass: Bool
     let parentDirectoriesToRemoveIfEmpty: [String]
 
-    /// The `harn run` argv for this staged invocation.
-    ///
-    /// This is the only place a staged invocation spells `--no-sandbox`.
-    /// Four callers each carried their own copy of the same ternary on
-    /// `requiresSandboxBypass`, which made one confinement decision look like
-    /// four independent ones and gave a reader four sites to audit instead of
-    /// one (bc#8381). The decision belongs to whoever chose the staging
-    /// directory, which is this type.
-    ///
-    /// The bypass is reached only when staging fell back to the OS temporary
-    /// directory because the caller had no project root. Harn's workspace
-    /// sandbox cannot read that directory, so a confined run cannot load its
-    /// own invocation input. Every caller that passes a project root stages
-    /// under `<projectRoot>/.burin/ipc` and runs confined.
+    /// The `harn run` argv for this staged invocation. Harn confines the run to
+    /// the folder that holds the nearest `harn.toml`: the project, or the
+    /// invocation's own folder when it was staged outside one.
     func runArguments() -> [String] {
-        var arguments = ["run"]
-        if requiresSandboxBypass {
-            arguments.append("--no-sandbox")
-        }
-        arguments.append(contentsOf: [pipelinePath, "--", inputPath])
-        return arguments
+        ["run", pipelinePath, "--", inputPath]
     }
 
     func cleanup() {
@@ -48,7 +31,8 @@ struct HarnIPCInvocationFiles {
 enum HarnIPCInvocationStaging {
     private struct BaseDirectory {
         let url: URL
-        let requiresSandboxBypass: Bool
+        /// The invocation carries its own `harn.toml`, so nothing above it counts.
+        let needsOwnManifest: Bool
         let parentDirectoriesToRemoveIfEmpty: [String]
     }
 
@@ -71,6 +55,7 @@ enum HarnIPCInvocationStaging {
                 at: directory,
                 withIntermediateDirectories: false
             )
+            try writeManifestIfNeeded(base, in: directory)
             let pipelinePath = directory.appendingPathComponent("invoke.harn")
             let inputPath = directory.appendingPathComponent("input.json")
             try pipelineSource.write(to: pipelinePath, atomically: true, encoding: .utf8)
@@ -79,7 +64,6 @@ enum HarnIPCInvocationStaging {
                 directory: directory.path,
                 pipelinePath: pipelinePath.path,
                 inputPath: inputPath.path,
-                requiresSandboxBypass: base.requiresSandboxBypass,
                 parentDirectoriesToRemoveIfEmpty: base.parentDirectoriesToRemoveIfEmpty
             )
         } catch {
@@ -107,6 +91,7 @@ enum HarnIPCInvocationStaging {
                 at: directory,
                 withIntermediateDirectories: false
             )
+            try writeManifestIfNeeded(base, in: directory)
             let pipelinePath = directory.appendingPathComponent("invoke.harn")
             let inputPath = directory.appendingPathComponent("input.json")
             try FileManager.default.copyItem(at: pipelineURL, to: pipelinePath)
@@ -115,7 +100,6 @@ enum HarnIPCInvocationStaging {
                 directory: directory.path,
                 pipelinePath: pipelinePath.path,
                 inputPath: inputPath.path,
-                requiresSandboxBypass: base.requiresSandboxBypass,
                 parentDirectoriesToRemoveIfEmpty: base.parentDirectoriesToRemoveIfEmpty
             )
         } catch {
@@ -125,48 +109,33 @@ enum HarnIPCInvocationStaging {
         }
     }
 
+    private static func writeManifestIfNeeded(_ base: BaseDirectory, in directory: URL) throws {
+        guard base.needsOwnManifest else { return }
+        try "[package]\nname = \"burin-helper\"\n".write(
+            to: directory.appendingPathComponent("harn.toml"), atomically: true, encoding: .utf8
+        )
+    }
+
+    /// A helper for a trusted project is staged in it and uses its Harn
+    /// settings. Any other is staged in Burin's own folder.
     private static func prepareBaseDirectory(projectRoot: String) -> BaseDirectory? {
-        if projectRoot.isEmpty {
-            return BaseDirectory(
-                url: FileManager.default.temporaryDirectory,
-                requiresSandboxBypass: true,
-                parentDirectoriesToRemoveIfEmpty: []
-            )
-        }
-        let projectDirectory = URL(fileURLWithPath: projectRoot, isDirectory: true)
-            .standardizedFileURL
-        guard ensureProjectDirectoryExists(projectDirectory) else {
-            return nil
-        }
+        let inProject = !projectRoot.isEmpty
+            && WorkspaceTrustStore.shared.allowsProjectPrograms(in: projectRoot)
+        let root = inProject
+            ? URL(fileURLWithPath: projectRoot, isDirectory: true).standardizedFileURL.path
+            : BurinPlatformPaths.burinDirectory
+        let folders = inProject ? [".burin/ipc", ".burin"] : ["ipc"]
         // Removed again after the call, if they were not there before.
-        let missing = [".burin/ipc", ".burin"].map { projectDirectory.appendingPathComponent($0).path }
+        let missing = folders.map { (root as NSString).appendingPathComponent($0) }
             .filter { !FileManager.default.fileExists(atPath: $0) }
-        guard let folder = try? ProjectHousekeeping.makeFolder(".burin/ipc", in: projectDirectory.path, isBrief: true) else {
+        guard let folder = try? ProjectHousekeeping.makeFolder(folders[0], in: root, isBrief: true) else {
             return nil
         }
         return BaseDirectory(
             url: URL(fileURLWithPath: folder, isDirectory: true),
-            requiresSandboxBypass: false,
+            needsOwnManifest: !inProject,
             parentDirectoriesToRemoveIfEmpty: missing
         )
-    }
-
-    private static func ensureProjectDirectoryExists(_ url: URL) -> Bool {
-        let fileManager = FileManager.default
-        var isDirectory = ObjCBool(false)
-        if fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory) {
-            return isDirectory.boolValue
-        }
-        do {
-            try fileManager.createDirectory(at: url, withIntermediateDirectories: true)
-            return true
-        } catch {
-            var existsAfterCreateRace = ObjCBool(false)
-            if fileManager.fileExists(atPath: url.path, isDirectory: &existsAfterCreateRace) {
-                return existsAfterCreateRace.boolValue
-            }
-            return false
-        }
     }
 
     fileprivate static func cleanup(files: HarnIPCInvocationFiles) {

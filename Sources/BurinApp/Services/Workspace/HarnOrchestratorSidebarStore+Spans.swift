@@ -85,7 +85,7 @@ extension HarnOrchestratorSidebarStore {
         guard let projectRoot else { return }
         guard let binaryPath = binaryResolver(projectRoot) else {
             if let eventID {
-                spanStateByEventID[eventID] = .failed(message: String(localized: "No Harn binary found."))
+                spanStateByEventID[eventID] = .failed(message: noHarnMessage(in: projectRoot))
             }
             return
         }

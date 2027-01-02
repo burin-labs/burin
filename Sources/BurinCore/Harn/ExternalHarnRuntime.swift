@@ -82,6 +82,8 @@ public enum ExternalHarnRuntime {
         workspaceRoot: String, apiKey: String, privacyProfile: PrivacyProfile
     ) -> [String: String] {
         var env = HarnVMBridge.runtimeEnvironment(projectRoot: workspaceRoot, baseEnvironment: [:])
+        // A server outlives the choice between prepared answers and a model.
+        env[HarnVMBridge.modelCallsDisabledKey] = nil
         env["HARN_PROJECT_ROOT"] = workspaceRoot
         env[PrivacyProfile.hostBoundaryEnvironmentKey] = privacyProfile.hostBoundaryJSON
         env["HARN_SERVE_API_KEY"] = apiKey

@@ -2932,7 +2932,6 @@
 "Skill trust registry" = "Registro di attendibilità delle competenze";
 "Skills" = "Competenze";
 "Skip" = "Salta";
-"Skip / use default" = "Salta / usa predefinito";
 "Skip secret sync" = "Salta la sincronizzazione dei segreti";
 "Skip setup" = "Salta configurazione";
 "Skip the next match" = "Salta la corrispondenza successiva";
@@ -3971,4 +3970,6 @@
 "The reply being written now will stop." = "La risposta in corso di scrittura verrà interrotta.";
 "Stop Reply" = "Interrompi risposta";
 "%@ is open with unsaved changes" = "%1$@ è aperto con modifiche non salvate";
+"%@ was not opened" = "%1$@ non è stato aperto";
+"It is in no open project. Open its folder first with File > Open Folder..." = "Non si trova in nessun progetto aperto. Apri prima la sua cartella con File > Apri cartella...";
 "Choose another name or folder, or cancel and save that file first." = "Scegli un altro nome o un’altra cartella, oppure annulla e salva prima quel file.";

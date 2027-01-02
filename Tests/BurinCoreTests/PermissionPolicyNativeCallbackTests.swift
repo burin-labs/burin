@@ -1,3 +1,4 @@
+import BurinHostCoreBindings
 import Foundation
 import XCTest
 @testable import BurinCore
@@ -65,6 +66,28 @@ final class PermissionPolicyNativeCallbackTests: XCTestCase {
             }
         }
         XCTAssertEqual(delegate.questions, 6, "unknown names must not ask a question")
+    }
+
+    func testAQuestionWithoutAnAnswerTellsTheModelThatItIsNoPermission() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("burin-question-skip-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        // This delegate has no question card, so it returns no answer.
+        let delegate = TrustingNativePermissionDelegate()
+        let context = AgentContext(projectRoot: root.path, task: "skipped question")
+        context.hostCallbacks = HostCallbackRegistry()
+        let server = HarnHostServer(
+            context: context, environment: MinimalAgentEnvironment(projectRoot: root.path), delegate: delegate,
+            pipelineBridge: HarnPipelineBridge(agentDelegate: delegate, startTime: Date())
+        )
+        let question: ACPValue = .object(["question": .string("Delete the folder?")])
+        for (method, name) in [("builtin_call", "ask_user"), ("host/call", "ask_user"), ("host/call", "interaction.ask")] {
+            let answer = try await server.handleRequest(ACPRequest(id: 1, method: method, params: .object([
+                "name": .string(name), "args": method == "builtin_call" ? .array([question]) : question
+            ])))
+            XCTAssertEqual(answer.stringValue, questionNoAnswer(), "\(method) \(name)")
+        }
+        XCTAssertTrue(questionNoAnswer().contains("This is not permission."))
     }
 
     /// Burin's program asks about the GitHub login while a chat opens. The app

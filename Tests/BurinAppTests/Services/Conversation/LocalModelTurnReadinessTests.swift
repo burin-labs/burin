@@ -110,6 +110,12 @@ final class LocalModelTurnReadinessTests: XCTestCase {
         await TestWait.until("the scripted answer") {
             !manager.isProcessing && manager.entries.contains { $0.text.contains("A scripted answer.") }
         }
+        // What the app starts by itself beside a turn goes through the same runner.
+        await askForInlineCompletion(in: project, model: modelID)
+        _ = await NotificationSummaryService.summarize(
+            event: .turnComplete, projectRoot: project.path, sessionTitle: "", detail: "Done.", model: "auto"
+        )
+        XCTAssertEqual(endpoint.requests.filter { $0.kind == "inference" }.map(\.path), [])
 
         // The end of a live turn, without the turn. Its request is the only one:
         // one from the scripted turn would name the chat first.
@@ -122,6 +128,21 @@ final class LocalModelTurnReadinessTests: XCTestCase {
         let asked = endpoint.requests.filter { $0.kind == "inference" }
         XCTAssertEqual(asked.count, 1)
         XCTAssertTrue(asked.allSatisfy { $0.body.contains("A live answer.") }, "the scripted turn asked the live model")
+
+        // The same completion does reach the model now, so the silence above means something.
+        await askForInlineCompletion(in: project, model: modelID)
+        XCTAssertTrue(endpoint.requests.contains { $0.kind == "inference" && $0.body.contains("let parsed") })
+    }
+
+    private func askForInlineCompletion(in project: URL, model: String) async {
+        let route = CompletionModelRoute(provider: .ollama, modelID: model)
+        let runner = await LightweightPipelineRunner(
+            projectRoot: project.path, extraEnvironment: CompletionModelSettings.harnEnvironment(for: route)
+        )
+        _ = try? await runner.run(pipeline: "oneshot/ghost-text", input: .dict([
+            "prefix": .string("let parsed = "), "suffix": .string(""), "language": .string("swift"), "path": .string(""),
+            "selected_model": .string(model), "selected_provider": .string(route.providerName)
+        ]), timeout: 60)
     }
 
     /// The button that leaves prepared answers only changes the setting. The

@@ -2932,7 +2932,6 @@
 "Skill trust registry" = "Registro de confianza de habilidades";
 "Skills" = "Habilidades";
 "Skip" = "Omitir";
-"Skip / use default" = "Omitir / usar el valor predeterminado";
 "Skip secret sync" = "Omitir la sincronización de secretos";
 "Skip setup" = "Omitir la configuración";
 "Skip the next match" = "Omitir la siguiente coincidencia";
@@ -3971,4 +3970,6 @@
 "The reply being written now will stop." = "La respuesta que se está escribiendo se detendrá.";
 "Stop Reply" = "Detener respuesta";
 "%@ is open with unsaved changes" = "%1$@ está abierto con cambios sin guardar";
+"%@ was not opened" = "%1$@ no se abrió";
+"It is in no open project. Open its folder first with File > Open Folder..." = "No está en ningún proyecto abierto. Abre primero su carpeta con Archivo > Abrir carpeta...";
 "Choose another name or folder, or cancel and save that file first." = "Elige otro nombre u otra carpeta, o cancela y guarda primero ese archivo.";

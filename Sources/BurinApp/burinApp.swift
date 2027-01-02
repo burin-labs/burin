@@ -121,7 +121,9 @@ struct BurinCodeApp: App {
                     .error("Could not open handoff link", detail: error.localizedDescription)
                 )
             }
-        case .open, .file, .openFile, .task, .run, .agent, .conversation:
+        case .file, .openFile:
+            FileLink.open(url)
+        case .open, .task, .run, .agent, .conversation:
             if let action = SystemIntegrationURLRouter.action(for: url) {
                 SystemIntegrationActionDispatcher.dispatch(action)
             }
