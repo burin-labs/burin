@@ -74,6 +74,38 @@ final class EditorViewportTests: XCTestCase {
         }
     }
 
+    /// The line numbers get more room with the line that needs a fifth digit.
+    func testALongFileShowsItsWholeLineNumbers() throws {
+        let gutter = try XCTUnwrap(textView.superview?.subviews.lazy.compactMap { $0 as? GutterView }.first)
+        textView.scrollRangeToVisible(NSRange(location: textView.string.utf16.count, length: 0))
+        settle()
+        let space = try spaceBeforeLineNumbers(in: gutter)
+        XCTAssertGreaterThan(space, 0)
+
+        source.text = (1...9_999).map { "line \($0)" }.joined(separator: "\n")
+        settle()
+        let narrow = gutter.frame.width
+        textView.setSelectedRange(NSRange(location: textView.string.utf16.count, length: 0))
+        textView.insertText("\nx", replacementRange: NSRange(location: NSNotFound, length: 0))
+        settle()
+        textView.scrollRangeToVisible(textView.selectedRange())
+        settle()
+
+        XCTAssertGreaterThan(gutter.frame.width, narrow)
+        XCTAssertEqual(textView.frame.minX, gutter.frame.maxX)
+        XCTAssertEqual(textView.frame.maxX, try XCTUnwrap(textView.enclosingScrollView).contentView.bounds.width)
+        XCTAssertEqual(try spaceBeforeLineNumbers(in: gutter), space, accuracy: 1)
+    }
+
+    /// Points from the left edge to the longest line number on screen.
+    private func spaceBeforeLineNumbers(in gutter: GutterView) throws -> CGFloat {
+        let image = try XCTUnwrap(gutter.bitmapImageRepForCachingDisplay(in: gutter.visibleRect))
+        gutter.cacheDisplay(in: gutter.visibleRect, to: image)
+        let background = image.colorAt(x: 0, y: 0)
+        let column = (0..<image.pixelsWide).first { x in (0..<image.pixelsHigh).contains { image.colorAt(x: x, y: $0) != background } }
+        return CGFloat(try XCTUnwrap(column)) * image.size.width / CGFloat(image.pixelsWide)
+    }
+
     /// An agent or another program rewrites the open file. The new text has no
     /// layout yet, and the line held during the first layout is long out of date.
     func testReloadingTheFileKeepsTheReadersPlace() throws {

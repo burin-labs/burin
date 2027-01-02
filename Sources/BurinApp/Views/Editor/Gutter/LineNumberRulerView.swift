@@ -19,12 +19,16 @@ class GutterView: NSView {
             guard zoom != oldValue else { return }
             regularLineNumberFont = Self.lineNumberFont(.regular, zoom: zoom)
             currentLineNumberFont = Self.lineNumberFont(.medium, zoom: zoom)
-            lineNumberWidthCache.removeAll()
+            digitWidth = Self.digitWidth(regularLineNumberFont)
             symbolCache.removeAll()
             needsDisplay = true
         }
     }
-    var baseGutterWidth: CGFloat { (62 * zoom).rounded() }
+    /// Room for four digits, and for more in a file that has that many lines.
+    var baseGutterWidth: CGFloat {
+        let digits = String(gutterTextView?.burinLineStarts.count ?? 0).count
+        return (62 * zoom + CGFloat(max(0, digits - 4)) * digitWidth).rounded()
+    }
     private var blameColumnWidth: CGFloat { (160 * zoom).rounded() }
     private var leadingActionLaneWidth: CGFloat { 14 * zoom }
     private var gitIndicatorBarWidth: CGFloat { 3 * zoom }
@@ -77,11 +81,15 @@ class GutterView: NSView {
     private var lastPostedVisibleFilePath: String?
     private(set) var regularLineNumberFont = lineNumberFont(.regular, zoom: 1)
     private var currentLineNumberFont = lineNumberFont(.medium, zoom: 1)
-    private var lineNumberWidthCache: [Int: CGFloat] = [:]
+    private lazy var digitWidth = Self.digitWidth(regularLineNumberFont)
     private var symbolCache: [SymbolKey: NSImage] = [:]
 
     private static func lineNumberFont(_ weight: NSFont.Weight, zoom: CGFloat) -> NSFont {
         .monospacedDigitSystemFont(ofSize: BurinFontSize.caption * zoom, weight: weight)
+    }
+
+    private static func digitWidth(_ font: NSFont) -> CGFloat {
+        ("8" as NSString).size(withAttributes: [.font: font]).width
     }
 
     var gutterWidth: CGFloat {
@@ -314,23 +322,11 @@ class GutterView: NSView {
             .font: font,
             .foregroundColor: isCurrent ? currentLineColor : lineNumberColor
         ]
-        let width = cachedLineNumberWidth(for: number, attributes: attrs)
+        let width = ceil(CGFloat(string.length) * digitWidth)
         let textHeight = font.boundingRectForFont.height
         let x = lineNumberRightEdge - width
         let textY = y + (lineHeight - textHeight) / 2
         string.draw(at: NSPoint(x: x, y: textY), withAttributes: attrs)
-    }
-
-    private func cachedLineNumberWidth(for number: Int, attributes: [NSAttributedString.Key: Any]) -> CGFloat {
-        let digitCount = max(1, String(number).count)
-        if let cachedWidth = lineNumberWidthCache[digitCount] {
-            return cachedWidth
-        }
-
-        let sample = String(repeating: "8", count: digitCount) as NSString
-        let width = ceil(sample.size(withAttributes: attributes).width)
-        lineNumberWidthCache[digitCount] = width
-        return width
     }
 
     private func drawGitGutterMark(_ status: GitLineStatus, lineNumber: Int, at y: CGFloat, lineHeight: CGFloat) {
