@@ -447,7 +447,7 @@ final class NativeEditorTextView: NSTextView {
     }
 
     override func insertTab(_ sender: Any?) {
-        if editorCoordinator?.insertText("\t", replacementRange: NSRange(location: NSNotFound, length: 0), in: self) == true { return }
+        if editorCoordinator?.insertTab(in: self) == true { return }
         super.insertTab(sender)
     }
 

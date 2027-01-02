@@ -63,6 +63,17 @@ extension NativeCodeEditorView.Coordinator {
         return (same + effectiveIndent, isBetween ? same : "")
     }
 
+    /// Inside a line's indent, Tab goes to the next step.
+    func insertTab(in textView: NSTextView) -> Bool {
+        guard !textView.hasMarkedText(), let text = textView.textStorage?.mutableString else { return false }
+        let indent = effectiveIndent
+        return replaceSelections(in: textView, replacements: textView.burinSelectedRanges.map { selection in
+            let start = text.lineRange(for: NSRange(location: selection.location, length: 0)).location
+            let before = text.substring(with: NSRange(location: start, length: selection.location - start))
+            return String(indent.dropFirst(before.allSatisfy { $0 == " " } ? before.count % indent.count : 0))
+        })
+    }
+
     @discardableResult
     func pasteAtSelections(in textView: NSTextView, from pasteboard: NSPasteboard = .general) -> Bool {
         let selections = textView.burinSelectedRanges
@@ -243,14 +254,11 @@ extension NativeCodeEditorView.Coordinator {
         let text = textView.string as NSString
         let lineRange = text.lineRange(for: range)
         let selectedText = text.substring(with: lineRange)
+        let indents = [effectiveIndent, FormatterService.shared.usualIndent(of: textView.string), "\t"]
         let outdented = selectedText.components(separatedBy: "\n")
-            .map { line -> String in
-                if line.hasPrefix(effectiveIndent) {
-                    return String(line.dropFirst(effectiveIndent.count))
-                } else if line.hasPrefix("\t") {
-                    return String(line.dropFirst(1))
-                }
-                return line
+            .map { line in
+                let indent = indents.first { line.hasPrefix($0) }
+                return String(line.dropFirst(indent?.count ?? 0))
             }
             .joined(separator: "\n")
 

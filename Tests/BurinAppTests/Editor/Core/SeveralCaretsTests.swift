@@ -21,7 +21,7 @@ final class SeveralCaretsTests: XCTestCase {
     }
 
     func testEveryLetterGoesToEveryPlace() throws {
-        try open("foo one\nfoo two\nfoo three\n")
+        try open("foo one\nfoo two\nfoo three\n", file: "Makefile")
         textView.setSelectedRange(NSRange(location: 1, length: 0))
         perform(.selectAllOccurrences)
         type("bar")
@@ -102,12 +102,44 @@ final class SeveralCaretsTests: XCTestCase {
         }
     }
 
+    func testTabUsesTheIndentOfTheFile() throws {
+        for (file, text, expected, why) in [
+            ("a.swift", "a\n  b\n|c\n", "a\n  b\n  |c\n", "two spaces"),
+            ("a.swift", "a\n    b\na\n    b\n      |c\n", "a\n    b\na\n    b\n        |c\n", "to the next step"),
+            ("a.swift", "a\n  b\nlet c =|\n", "a\n  b\nlet c =  |\n", "after text"),
+            ("a.go", "a\n\tb\n|c\n", "a\n\tb\n\t|c\n", "a file with tabs"),
+            ("Makefile", "all:\n|a\n  b\n", "all:\n\t|a\n  b\n", "a Makefile"),
+            ("a.tsv", "a|\n", "a\t|\n", "a table"),
+            ("a.go", "a\n|b\n", "a\n\t|b\n", "a new Go file")
+        ] {
+            try open(text.replacingOccurrences(of: "|", with: ""), file: file)
+            textView.setSelectedRange(NSRange(location: (text as NSString).range(of: "|").location, length: 0))
+            let before = textView.string
+            textView.doCommand(by: #selector(NSResponder.insertTab(_:)))
+            XCTAssertEqual(textView.string, expected.replacingOccurrences(of: "|", with: ""), why)
+            XCTAssertEqual(carets, [(expected as NSString).range(of: "|").location], why)
+            textView.undo(nil)
+            XCTAssertEqual(textView.string, before, "one step, \(why)")
+        }
+
+        try open("a\n  b\na\n  b\n c\n", file: "a.swift")
+        textView.setBurinSelectedRanges([NSRange(location: 0, length: 0), NSRange(location: 13, length: 0)])
+        textView.doCommand(by: #selector(NSResponder.insertTab(_:)))
+        XCTAssertEqual(textView.string, "  a\n  b\na\n  b\n  c\n", "each caret to its own next step")
+
+        try open("all:\n\ta\n  b\n  c\n", file: "Makefile")
+        textView.selectAll(nil)
+        perform(.outdentLines)
+        XCTAssertEqual(textView.string, "all:\na\nb\nc\n", "spaces go too where Tab adds a tab character")
+    }
+
     func testReturnKeepsTheIndent() throws {
         for (file, text, expected, caret) in [
             ("a.swift", "    let a = 1|", "    let a = 1\n    |", "keeps it"),
             ("a.swift", "  if a {|\n    b\n  }\n", "  if a {\n    |\n    b\n  }\n", "a step further"),
             ("a.swift", "  f {|}\n    b\n", "  f {\n    |\n  }\n    b\n", "between a pair"),
             ("a.go", "\tif a {|}\n\t\tb\n", "\tif a {\n\t\t|\n\t}\n\t\tb\n", "with tabs"),
+            ("a.go", "func a() {|}\n", "func a() {\n\t|\n}\n", "a new Go file"),
             ("a.py", "  if a:|\n    b\n", "  if a:\n    |\n    b\n", "Python"),
             ("a.swift", "  case a:|\n    b\n", "  case a:\n  |\n    b\n", "not Python"),
             ("a.txt", "  one (|)", "  one (\n  |)", "plain text"),
