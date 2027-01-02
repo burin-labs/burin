@@ -51,7 +51,7 @@ final class SystemIntegrationURLRouterTests: XCTestCase {
 
         XCTAssertEqual(
             SystemIntegrationURLRouter.action(for: url),
-            .runAgentTask(prompt: "Run tests", projectPath: "/tmp/demo")
+            .fillMessageBox(text: "Run tests", projectPath: "/tmp/demo")
         )
     }
 

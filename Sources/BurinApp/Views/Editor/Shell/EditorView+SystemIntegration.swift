@@ -110,6 +110,11 @@ extension EditorView {
         case .runAgentTask(let prompt, _, let access):
             performAgentTask(prompt: prompt, access: access)
 
+        case .fillMessageBox(let text, _):
+            showLLMPanel = true
+            layoutPreference.showLLMPanel = true
+            services.fillMessageBox(text)
+
         case .openConversation(let id, _):
             guard conversation.chatHistory.conversation(id: id) != nil else {
                 NotificationManager.shared.addNotification(
