@@ -203,6 +203,7 @@ fn ask(
             "question": format!("{}\n\n{}", question.title, question.detail),
             "type": "approval",
             "options": [question.allow, question.not_now],
+            "yes_options": [question.allow],
         },
     });
     frames.send(frame.to_string()).ok()?;

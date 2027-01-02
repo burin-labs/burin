@@ -76,7 +76,7 @@ final class ProjectSidebarNavigationTests: XCTestCase {
         // A wide panel leaves room for one tab only.
         services.paneSizes.assistant = 320
         let hosting = NSHostingView(rootView: EditorView(
-            initialProjectPath: nil, launchOptions: FirstRunLaunchOptions(arguments: []),
+            launchOptions: FirstRunLaunchOptions(arguments: []),
             services: services, fileSystem: files))
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1280, height: 800),
                               styleMask: [.titled, .resizable], backing: .buffered, defer: true)
