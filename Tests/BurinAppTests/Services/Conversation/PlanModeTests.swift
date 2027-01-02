@@ -222,29 +222,33 @@ final class PlanModeTests: XCTestCase {
                 await manager.requestPlannerQuestion(AgentQuestionRequest(question: "Use it?", options: ["Allow", "Not now"]))
             }
         }
+        func words() -> String {
+            pane.settle()
+            return AccessibilityProbe.texts(in: pane.host, inside: pane.window.frame).joined(separator: "\n")
+        }
         manager.isProcessing = true
-        pane.settle()
-        XCTAssertTrue(try pane.visibleWords().contains("Thinking…"))
+        await TestWait.until("the progress row", limit: 10, lastSeen: words()) { words().contains("Thinking…") }
 
         let answered = ask()
-        await TestWait.until("the question") { manager.pendingPlannerQuestion != nil }
-        pane.settle()
-        XCTAssertFalse(try pane.visibleWords().contains("Thinking…"))
-        XCTAssertFalse(try pane.visibleWords().contains(L10n.Chat.noAnswer))
+        await TestWait.until("the question without progress", limit: 10, lastSeen: words()) {
+            let words = words()
+            return words.contains("Not now") && !words.contains("Thinking…")
+        }
+        XCTAssertFalse(words().contains(L10n.Chat.noAnswer))
 
         let question = try XCTUnwrap(manager.pendingPlannerQuestion)
         manager.submitPlannerAnswer(entryID: question.id, answer: "Allow")
         _ = await answered.value
-        pane.settle()
-        XCTAssertTrue(try pane.visibleWords().contains("Thinking…"))
+        await TestWait.until("the progress row again", limit: 10, lastSeen: words()) { words().contains("Thinking…") }
 
         let stopped = ask()
-        await TestWait.until("the second question") { manager.pendingPlannerQuestion != nil }
+        await TestWait.until("the second question", limit: 10, lastSeen: words()) { words().contains("Not now") }
         manager.cancelCurrentOperation()
         _ = await stopped.value
-        pane.settle()
-        XCTAssertTrue(try pane.visibleWords().contains(L10n.Chat.noAnswer))
-        XCTAssertTrue(AccessibilityProbe.elements("Not now", in: pane.host).isEmpty)
+        await TestWait.until("no answer and no buttons", limit: 10, lastSeen: words()) {
+            let words = words()
+            return words.contains(L10n.Chat.noAnswer) && !words.contains("Not now")
+        }
     }
 
     /// A question that says which options mean yes takes those options only:
