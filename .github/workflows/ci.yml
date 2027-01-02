@@ -11,9 +11,10 @@ on:
   workflow_dispatch:
 
 concurrency:
-  # Each merge gets its own run: GitHub keeps one waiting run per group, so merges
-  # in a row replaced each other and a broken main went unseen.
-  group: public-ci-${{ github.event_name == 'push' && github.sha || github.ref }}
+  # Merges share one group: the run that started finishes, and GitHub keeps only the
+  # newest of those waiting. Canceling the started one could leave main without a
+  # result for as long as merges keep coming.
+  group: public-ci-${{ github.event_name == 'push' && 'merges' || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -194,7 +195,20 @@ jobs:
         run: ./scripts/fetch-harn.sh
       # The quick checks come first, and each step below runs even if an earlier
       # one failed, so one run reports every failure.
+      - name: Check that every Harn file compiled ahead of time
+        # The install above compiles them but carries on when one fails. It leaves
+        # the stamp out then. `harn check` can miss it: it accepts every host call
+        # on Burin's own list, also one that the pinned Harn does not know.
+        run: |
+          status=0
+          for folder in Sources/BurinCore/Resources/pipelines scripts/lib scripts/tests; do
+            [ -f "$folder/.precompile-stamp" ] && continue
+            echo "::error::A file in $folder did not compile. The log of the step before names it under \"type errors\"."
+            status=1
+          done
+          exit "$status"
       - name: Check that the IDE takes its colors and metrics from the design system
+        if: ${{ !cancelled() && steps.harn.outcome == 'success' }}
         run: |
           ./scripts/harnw test scripts/tests/test_check_chrome_colors_harn.harn
           ./scripts/harnw run scripts/check-chrome-colors.harn -- --check

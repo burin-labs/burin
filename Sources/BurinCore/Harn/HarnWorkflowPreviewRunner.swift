@@ -50,9 +50,14 @@ public final class HarnWorkflowPreviewRunner: Sendable {
 
     public typealias Launcher = @Sendable (LaunchInvocation) throws -> LaunchOutcome
 
+    private let requireTrust: @Sendable (String) throws -> Void
     private let launcher: Launcher
 
-    public init(launcher: Launcher? = nil) {
+    public init(
+        requireTrust: @escaping @Sendable (String) throws -> Void = WorkspaceTrustStore.shared.requireProjectPrograms(in:),
+        launcher: Launcher? = nil
+    ) {
+        self.requireTrust = requireTrust
         self.launcher = launcher ?? Self.defaultLauncher
     }
 
@@ -62,6 +67,7 @@ public final class HarnWorkflowPreviewRunner: Sendable {
         config: HarnVMConfig = HarnVMConfig(),
         timeout: TimeInterval = 10
     ) throws -> HarnWorkflowPreview {
+        try requireTrust(projectRoot)
         guard let binaryPath = HarnVMBridge.findHarnBinary(config: config) else {
             throw HarnWorkflowPreviewRunnerError.harnBinaryNotFound
         }

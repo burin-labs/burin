@@ -206,9 +206,6 @@ fn add_unique(values: list<string>, extra: list<string>) -> list<string> {
 fn camel_to_snake(name: string) -> string {
   let out = ""
   for ch in split(name, "") {
-    if ch == "" {
-      continue
-    }
     const lower = lowercase(ch)
     if lower != ch && out != "" {
       out = out + "_"

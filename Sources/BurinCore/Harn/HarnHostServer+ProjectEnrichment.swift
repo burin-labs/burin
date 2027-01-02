@@ -114,7 +114,6 @@ extension HarnHostServer {
         childContext.scanResult = context.scanResult
         childContext.templateLibrary = context.templateLibrary
         childContext.structuralHints = context.structuralHints
-        childContext.preReadFiles = context.preReadFiles
         childContext.directoryMetadata = context.directoryMetadata
         childContext.metadataManager = context.metadataManager
         childContext.config = context.config

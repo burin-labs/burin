@@ -283,7 +283,7 @@ final class EditorKeyboardTests: XCTestCase {
     // MARK: -
 
     private func openWindow(showing names: [String] = ["main.go"]) throws {
-        AccessibilityProbe.enable()
+        AccessibilityProbe.enable(for: self)
         window = try MountedEditorWindow(files: [
             "main.go": "func alpha() {}\n\n\nfunc beta() {}\n", "other.go": "package other\n\n\nfunc gamma() {}\n",
             "third.go": "package third\n"

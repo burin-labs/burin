@@ -59,6 +59,7 @@ struct NativeCodeEditorView: NSViewRepresentable {
     var allowsBreakpointInteraction: Bool = true
     var breakpointSuppressionReason: String?
     var onFoldToggle: ((Int) -> Void)?
+    var onFoldsMoved: (([FoldRange], Set<Int>) -> Void)?
     var onRunTest: ((TestItem) -> Void)?
     var onBreakpointToggle: ((Int) -> Void)?
     var onBreakpointCommand: ((Int) -> Void)?
@@ -149,6 +150,7 @@ struct NativeCodeEditorView: NSViewRepresentable {
         let gutterView = GutterView(textView: textView, scrollView: scrollView)
         gutterView.lineNumberColor = .secondaryLabelColor
         gutterView.currentLineColor = textColor
+        gutterView.zoom = font.pointSize / BurinFontSize.code
 
         let documentView = NativeEditorDocumentView(
             scrollView: scrollView,
@@ -176,6 +178,7 @@ struct NativeCodeEditorView: NSViewRepresentable {
         context.coordinator.editorActionHandler = onEditorAction
         context.coordinator.isFocusedPane = isFocusedPane
         context.coordinator.onFocus = onFocus
+        context.coordinator.onFoldsMoved = onFoldsMoved
         context.coordinator.breakpointCommandHandler = onBreakpointCommand
         context.coordinator.enableGhostText = enableGhostText
         context.coordinator.applyGutterState(GutterStateParams(
@@ -237,11 +240,18 @@ struct NativeCodeEditorView: NSViewRepresentable {
         context.coordinator.editorActionHandler = onEditorAction
         context.coordinator.isFocusedPane = isFocusedPane
         context.coordinator.onFocus = onFocus
+        context.coordinator.onFoldsMoved = onFoldsMoved
         context.coordinator.breakpointCommandHandler = onBreakpointCommand
         context.coordinator.enableGhostText = enableGhostText
 
         // Each of these restyles the whole document, even when nothing changed.
-        if didFontChange { documentView.keepingPlace { textView.font = font; return [] } }
+        if didFontChange {
+            documentView.keepingPlace {
+                textView.font = font
+                documentView.gutterView.zoom = font.pointSize / BurinFontSize.code
+                return []
+            }
+        }
         if didTextColorChange {
             textView.textColor = textColor
             context.coordinator.gutterView?.currentLineColor = textColor
@@ -305,6 +315,7 @@ struct NativeCodeEditorView: NSViewRepresentable {
 
         DispatchQueue.main.async {
             if needsViewportSync {
+                // Not inside `keepingPlace` above: there it loses the reader's place.
                 documentView.syncLayoutToViewport()
             }
             if needsHighlightRefresh {

@@ -117,6 +117,7 @@ struct LocalAgentAttachView: View {
                     .font(.burin(BurinFontSize.body))
                     .frame(minWidth: 220)
                     .onSubmit { manager.connectAndPersist() }
+                    tokenNote
                 }
 
                 Spacer()
@@ -157,6 +158,7 @@ struct LocalAgentAttachView: View {
         }
         .padding(16)
         .background(Color(nsColor: .controlBackgroundColor).opacity(0.5))
+        .asksBeforeReplacingSavedKey(manager.keyGuard)
     }
 
     private func startLocalRuntime() {
@@ -543,5 +545,28 @@ struct LocalAgentAttachView: View {
             return value.displayString
         }
         return text
+    }
+}
+
+extension LocalAgentAttachView {
+    @ViewBuilder fileprivate var tokenNote: some View {
+        switch manager.tokenSource {
+        case .environment:
+            Text(L10n.LocalAgentAttach.tokenFromEnvironment(LocalAgentServerSettings.environmentTokenKey))
+                .font(.burin(BurinFontSize.caption))
+                .foregroundColor(BurinColors.textMuted)
+        case .unknown:
+            Text(L10n.LocalAgentAttach.tokenNotChecked)
+                .font(.burin(BurinFontSize.caption))
+                .foregroundColor(BurinColors.warning)
+        case .saved:
+            Button(L10n.LocalAgentAttach.removeSavedToken) { Task { await manager.removeSavedToken() } }
+                .buttonStyle(.plain)
+                .plainButtonHover()
+                .font(.burin(BurinFontSize.caption))
+                .foregroundColor(BurinColors.textMuted)
+        case .none:
+            EmptyView()
+        }
     }
 }

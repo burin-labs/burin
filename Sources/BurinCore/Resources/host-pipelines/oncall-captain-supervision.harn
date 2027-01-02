@@ -27,9 +27,6 @@ pub fn sanitize_project_name(name: string) -> string {
   let out = ""
   let last_was_separator = true
   for raw in (name ?? "").lower().split("") {
-    if raw == "" {
-      continue
-    }
     if allowed.contains(raw) {
       out = out + raw
       last_was_separator = false

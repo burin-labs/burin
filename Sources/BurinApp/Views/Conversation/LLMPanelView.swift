@@ -585,6 +585,7 @@ struct LLMPanelView: View {
             projectRoot: conversation.projectRoot,
             onRollback: { id in conversation.rollbackTo(entryId: id) },
             onRetry: { conversation.retryLastResponse() },
+            canRetryUnsent: conversation.canRetryUnsent(entry),
             onSwitchBranch: { idx in conversation.switchBranch(nodeId: entry.id, childIndex: idx) },
             onStartSideChat: showsSideChatWorkspace && entry.historyAnchor != nil ? { startSideChat(from: entry.id) } : nil,
             onReplacePendingInject: canSteer ? { id, replacement in
@@ -597,7 +598,7 @@ struct LLMPanelView: View {
             pendingPlannerQuestionID: conversation.pendingPlannerQuestion?.id,
             plannerActionsAllowed: conversation.canChangeAssistantAccess,
             onSubmitPlannerAnswer: { id, answer in conversation.submitPlannerAnswer(entryID: id, answer: answer) },
-            onSkipPlannerQuestion: { id in conversation.submitPlannerAnswer(entryID: id, answer: "whatever you think") },
+            onSkipPlannerQuestion: { id in conversation.submitPlannerAnswer(entryID: id, answer: nil) },
             onApprovePlannerPlan: { id in conversation.approvePlannerPlan(entryID: id) },
             onAskPlannerPlanChanges: { id, changes in conversation.askForPlannerPlanChanges(entryID: id, changeRequest: changes) },
             onDiscardPlannerPlan: { id in conversation.discardPlannerPlan(entryID: id) }

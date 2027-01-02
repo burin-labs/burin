@@ -530,7 +530,7 @@ final class IDEAgentDelegate: AgentDelegate {
     @MainActor
     func agentDidAskQuestion(_ question: AgentQuestionRequest) async -> String? {
         guard ownsTurn, let manager else { return nil }
-        return await manager.requestPlannerQuestion(question.question, type: question.type, options: question.options, multiple: question.multiple)
+        return await manager.requestPlannerQuestion(question)
     }
 
     @MainActor
@@ -762,6 +762,7 @@ extension IDEAgentDelegate {
             // The wire message id is also the turn's file checkpoint id.
             self.tree.updateEntry(id: node.key) {
                 $0.historyAnchor = anchor
+                $0.isUnsent = false
                 $0.callerMessageId = $0.callerMessageId ?? messageId
             }
             self.manager?.representedSessionID = anchor.sessionId

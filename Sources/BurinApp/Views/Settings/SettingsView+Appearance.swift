@@ -282,16 +282,16 @@ extension SettingsView {
 
             // Editor font size
             SettingsControlRow(SettingsRow.editorFontSize.title) {
-                Button(action: { themeManager.editorFontSizeAdjustment -= 1 }, label: {
+                Button(action: { BurinZoom.shared[.editor] -= 1 }, label: {
                     Image(systemName: "minus.circle.fill").font(.burin(BurinFontSize.title))
                 })
                 .buttonStyle(PlainButtonStyle())
 
-                Text("\(Int(themeManager.baseFontSize))pt")
+                Text("\(themeManager.baseFontSize.formatted()) pt")
                     .frame(width: 50, alignment: .center)
                     .font(.burin(BurinFontSize.body))
 
-                Button(action: { themeManager.editorFontSizeAdjustment += 1 }, label: {
+                Button(action: { BurinZoom.shared[.editor] += 1 }, label: {
                     Image(systemName: "plus.circle.fill").font(.burin(BurinFontSize.title))
                 })
                 .buttonStyle(PlainButtonStyle())

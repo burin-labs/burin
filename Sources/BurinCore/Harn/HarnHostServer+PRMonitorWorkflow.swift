@@ -448,6 +448,13 @@ extension HarnHostServer {
         ]
     }
 
+    /// A workflow runs for the folder it names, on behalf of this session's.
+    private func requireTrustedFolders(_ projectRoot: String) throws {
+        for folder in Set([projectRoot, environment.projectRoot]) {
+            try WorkspaceTrustStore.shared.requireProjectPrograms(in: folder)
+        }
+    }
+
     private func handleWorkflowList(params: ACPValue) -> ACPValue {
         let object = params.objectValue ?? [:]
         let projectRoot = object["project_root"]?.stringValue ?? environment.projectRoot
@@ -472,6 +479,7 @@ extension HarnHostServer {
         let path = object["path"]?.stringValue ?? ""
         let projectRoot = object["project_root"]?.stringValue ?? environment.projectRoot
         do {
+            try requireTrustedFolders(projectRoot)
             let preview = try HarnWorkflowPreviewRunner().previewBundle(
                 at: path,
                 projectRoot: projectRoot
@@ -505,6 +513,7 @@ extension HarnHostServer {
         let directory = object["directory"]?.stringValue ?? ""
         let projectRoot = object["project_root"]?.stringValue ?? environment.projectRoot
         do {
+            try requireTrustedFolders(projectRoot)
             let record = try BurinWorkflowProposalImporter.read(
                 directory: directory,
                 projectRoot: projectRoot
@@ -535,6 +544,7 @@ extension HarnHostServer {
             ? Self.defaultReceiptPath(projectRoot: projectRoot, bundlePath: path)
             : receiptOut
         do {
+            try requireTrustedFolders(projectRoot)
             let result = try HarnWorkflowRunReceiptRunner().runBundle(
                 at: path,
                 projectRoot: projectRoot,
@@ -577,6 +587,7 @@ extension HarnHostServer {
         let artifactRoot = object["artifact_root"]?.stringValue ?? ""
         let runner = CrystallizationShadowRunner()
         do {
+            try requireTrustedFolders(projectRoot)
             let formatter = ISO8601DateFormatter()
             formatter.formatOptions = [.withInternetDateTime]
             let stamp = formatter.string(from: Date())
@@ -643,6 +654,7 @@ extension HarnHostServer {
         let reason = object["reason"]?.stringValue ?? ""
         let driver = BurinWorkflowProposalDriver()
         do {
+            try requireTrustedFolders(projectRoot)
             let record = try BurinWorkflowProposalImporter.read(
                 directory: directory,
                 projectRoot: projectRoot

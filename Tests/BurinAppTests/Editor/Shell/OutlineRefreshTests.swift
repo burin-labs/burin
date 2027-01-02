@@ -119,7 +119,7 @@ final class OutlineRefreshTests: XCTestCase {
         files: [String: String] = [:], opens file: String? = "main.go", indexing: Bool = false,
         fileSystem: FileSystemModel = FileSystemModel()
     ) throws {
-        AccessibilityProbe.enable()
+        AccessibilityProbe.enable(for: self)
         let files = files.merging(["main.go": "func alpha() {}\n\n\nfunc beta() {}\n"]) { given, _ in given }
         window = try MountedEditorWindow(files: files, fileSystem: fileSystem) { directory in
             // A trusted project's own `bin` is searched for servers first.
