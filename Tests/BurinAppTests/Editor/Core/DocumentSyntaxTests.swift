@@ -296,6 +296,30 @@ final class DocumentSyntaxTests: XCTestCase {
         XCTAssertNotNil(syntax.spans(for: code, language: "c", in: range, viewer: viewer))
     }
 
+    /// An editor asks again when its colors came too late. It gets those, and the
+    /// asking ends, also when the parser is late every time.
+    func testColorsThatAreAlwaysLateAreShown() {
+        let syntax = DocumentSyntax(longestWait: 0)
+        let code = large("int", lines: 6_000)
+        let range = NSRange(location: 100_000, length: 4_000)
+        var questions = 0
+        var colors: [SyntaxSpan]?
+        func ask() {
+            questions += 1
+            colors = syntax.spans(for: code, language: "c", in: range, viewer: viewer)
+        }
+        let updates = syntax.didCatchUp.sink { ask() }
+        defer { updates.cancel() }
+        ask()
+        XCTAssertNil(colors, "a parse this long finished in no time")
+        TestWait.until("a second question") { questions == 2 }
+        XCTAssertEqual(colors, MultiLanguageHighlighter().spans(for: code, language: "c", in: range))
+        // Another answer under way would be there after this.
+        XCTAssertTrue(hasTree(syntax))
+        TestWait.oneTurn()
+        XCTAssertEqual(questions, 2)
+    }
+
     /// The minimap reads far more text than an editor and must let it go first.
     func testTheMinimapDoesNotHoldUpTheEditor() async {
         let syntax = DocumentSyntax(longestWait: 30)

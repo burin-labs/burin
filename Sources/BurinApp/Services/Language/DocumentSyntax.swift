@@ -77,7 +77,9 @@ final class DocumentSyntax {
         // Without a tree, an editor has just opened the file, and some colors are better than none.
         let isNew = answered.isEmpty
         let kept = remembered?.spans(for: text, language: language, in: range, needsAll: !isNew)
-        guard !isBehind else { return kept }
+        // Editors ask again after a late answer. They get that one, not another late one.
+        let isKnown = answered.contains(range, of: text)
+        guard !isBehind, !isKnown || kept == nil else { return kept }
         let answer = MutexBox<[SyntaxSpan]>(initialState: [])
         let time = MutexBox<TimeInterval>(initialState: 0)
         let job: @Sendable () -> Void = { [worker] in
@@ -89,9 +91,6 @@ final class DocumentSyntax {
         // Waiting for a work item lends it the main thread's priority.
         let work = DispatchWorkItem(block: job)
         worker.queue.async(execute: work)
-        // Waiting is pointless with colors kept from before the tree was dropped,
-        // and when the last answer took too long, unless this one is known.
-        let isKnown = answered.contains(range, of: text)
         let take: @MainActor (DocumentSyntax) -> [SyntaxSpan] = { syntax in
             let spans = answer.withLock { $0 }
             if !isKnown { syntax.lastTime = time.withLock { $0 } }
@@ -99,6 +98,8 @@ final class DocumentSyntax {
             syntax.remembered = Remembered(text: text, language: language, parts: [(range, spans)])
             return spans
         }
+        // Waiting is pointless with colors kept from before the tree was dropped,
+        // and when the last answer took too long, unless this one is known.
         if !isNew || kept == nil, isKnown || lastTime <= longestWait, work.wait(timeout: .now() + longestWait) == .success {
             return take(self)
         }
@@ -166,6 +167,7 @@ final class DocumentSyntax {
             // Another parse is under way, or an edit came in between.
             try? await Task.sleep(for: .milliseconds(5))
         }
+        remembered = nil
     }
 
     // MARK: - Memory
