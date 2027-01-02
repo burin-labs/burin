@@ -1,55 +1,10 @@
 import { with_capability_fixtures, with_temp_dir } from "std/testing"
-import { ProjectFileIndexEntry, host_project_file_index } from "../../pipelines/lib/host/context"
 import {
   WorkspaceDirectoryEntry,
   host_fs_cache_invalidate_all,
   host_list_entries,
   host_project_root_reset_cache,
 } from "../../pipelines/lib/host/workspace"
-
-pipeline test_project_file_index_normalizes_to_typed_entries(harness: Harness) {
-  with_capability_fixtures(
-    harness.testing,
-    [
-      {
-        capability: "project",
-        method: "file_index",
-        unregistered_ok: true,
-        result: [{path: "src/main.swift"}, {file_path: "src/lib.swift"}],
-      },
-    ],
-    { _ ->
-      const entries: list<ProjectFileIndexEntry> = host_project_file_index()
-      assert_eq(entries.count, 2, "both valid project-file rows must be normalized")
-      assert_eq(entries[0]?.path, "src/main.swift", "canonical path field must be exposed")
-      assert_eq(
-        entries[1]?.path,
-        "src/lib.swift",
-        "legacy host alias is normalized at the boundary",
-      )
-      return nil
-    },
-  )
-  with_capability_fixtures(
-    harness.testing,
-    [
-      {
-        capability: "project",
-        method: "file_index",
-        unregistered_ok: true,
-        result: [{path: "src/main.swift"}, {path: 9}],
-      },
-    ],
-    { _ ->
-      assert_eq(
-        host_project_file_index().count,
-        0,
-        "one malformed host row rejects the whole project-file fact",
-      )
-      return nil
-    },
-  )
-}
 
 pipeline test_workspace_entries_are_typed_facts_across_cache_reads(harness: Harness) {
   with_temp_dir(

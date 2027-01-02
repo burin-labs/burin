@@ -29,8 +29,8 @@ use tokio::time::timeout;
 const HOST_FACTS_PIPELINE: &str = r#"
 pipeline default(harness: Harness) {
   let answer = harness.interaction.ask({question: "Which output format should I use?"})
-  let files = harness.project.file_index({})
-  let result = {answer: answer, files: files}
+  let skills = harness.project.skills({})
+  let result = {answer: answer, skills: skills}
   // The typed output capability streams this host-facts result through ACP.
   harness.stdio.println(json_stringify(result))
   return result
@@ -79,19 +79,14 @@ fn probe(url: &str) -> Option<String> {
 async fn project_facts_round_trip_through_burin_host_responder() {
     let project = tempfile::TempDir::new().expect("temp project");
     let project_root = project.path().to_string_lossy().into_owned();
-    std::fs::create_dir_all(project.path().join("src")).expect("create src");
-    std::fs::create_dir_all(project.path().join("ignored")).expect("create ignored");
+    let skill_dir = project.path().join(".burin/skills/boundary-probe");
+    std::fs::create_dir_all(&skill_dir).expect("create skill folder");
     std::fs::write(
-        project.path().join("src/root.zig"),
-        "pub const value = 1;\n",
+        skill_dir.join("SKILL.md"),
+        "---\nname: boundary-probe\ndescription: Crosses the host boundary.\n---\n# Probe\n",
     )
-    .expect("write indexed source");
-    std::fs::write(
-        project.path().join("ignored/generated.zig"),
-        "unreachable\n",
-    )
-    .expect("write ignored source");
-    std::fs::write(project.path().join(".gitignore"), "ignored/\n").expect("write gitignore");
+    .expect("write project skill");
+    burin_tui_util::workspace_trust::declare_trusted_for_run(&project_root);
     std::env::set_var("HARN_PROJECT_ROOT", &project_root);
     std::env::set_var("HARN_STATE_DIR", format!("{project_root}/.harn"));
 
@@ -217,8 +212,8 @@ async fn project_facts_round_trip_through_burin_host_responder() {
     assert!(
         host_requests
             .iter()
-            .any(|request| request == "host/call:project.file_index"),
-        "probe must exercise the project file-index ACP path, got {host_requests:?}",
+            .any(|request| request == "host/call:project.skills"),
+        "probe must exercise the project skills ACP path, got {host_requests:?}",
     );
     assert!(
         !host_requests
@@ -231,12 +226,8 @@ async fn project_facts_round_trip_through_burin_host_responder() {
         "headless host-call probe should emit the best-effort sentinel, got {assistant:?}",
     );
     assert!(
-        assistant.contains("src/root.zig") && !assistant.contains("ignored/generated.zig"),
-        "file index must expose relative non-ignored paths, got {assistant:?}",
-    );
-    assert!(
-        !assistant.contains(&project_root),
-        "file index must not leak absolute project paths, got {assistant:?}",
+        assistant.contains("Crosses the host boundary."),
+        "the project's own skill must reach the pipeline, got {assistant:?}",
     );
 }
 
