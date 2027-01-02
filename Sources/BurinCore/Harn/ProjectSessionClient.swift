@@ -1,5 +1,5 @@
 //
-//  LocalAgentServerClient.swift
+//  ProjectSessionClient.swift
 //  BurinCore
 //
 //  REST client for the private server that saved chats are read and edited
@@ -11,7 +11,7 @@ import Foundation
 import FoundationNetworking
 #endif
 
-public enum LocalAgentServerError: Error, LocalizedError, Equatable {
+public enum ProjectSessionError: Error, LocalizedError, Equatable {
     case requestFailed(statusCode: Int, body: String)
     case transport(String)
     case decode(String)
@@ -31,31 +31,21 @@ public enum LocalAgentServerError: Error, LocalizedError, Equatable {
     }
 }
 
-/// Product-facing names for Harn's generated semantic timeline contract.
-/// The wire shape and forward-compatible node vocabulary remain Harn-owned.
-public typealias LocalAgentSessionTimelineSnapshot = HarnSessionTimelineSnapshot
-public typealias LocalAgentSessionTimelineNode = HarnSessionTimelineNode
-
-public struct LocalAgentServerClient: Sendable {
+public struct ProjectSessionClient: Sendable {
     public let baseURL: URL
     public let apiKey: String?
     public let httpClient: HarnAgentsHTTPClient
-    public let protocolVersion: String
 
     private let decoder: JSONDecoder
     private let encoder: JSONEncoder
 
-    public static let defaultProtocolVersion = HarnAgentsProtocol.version
-
     public init(
         baseURL: URL,
         apiKey: String? = nil,
-        protocolVersion: String = LocalAgentServerClient.defaultProtocolVersion,
         httpClient: HarnAgentsHTTPClient = URLSessionHarnAgentsHTTPClient()
     ) {
         self.baseURL = baseURL
         self.apiKey = apiKey?.trimmedNonEmpty
-        self.protocolVersion = protocolVersion
         self.httpClient = httpClient
         self.decoder = JSONDecoder()
         self.encoder = JSONEncoder()
@@ -108,7 +98,7 @@ public struct LocalAgentServerClient: Sendable {
                 path: "/v1/session-store/sessions/\(Self.pathComponent(sessionID))/hard_delete",
                 body: nil
             )
-        } catch LocalAgentServerError.requestFailed(statusCode: 404, _) {
+        } catch ProjectSessionError.requestFailed(statusCode: 404, _) {
             return
         }
     }
@@ -118,16 +108,16 @@ public struct LocalAgentServerClient: Sendable {
     public func fetchCanonicalSessionTimeline(
         sessionID: String,
         limit: Int = 100_000
-    ) async throws -> LocalAgentSessionTimelineSnapshot {
+    ) async throws -> HarnSessionTimelineSnapshot {
         let data = try await sendRaw(
             method: "GET",
             path: "/v1/session-store/sessions/\(Self.pathComponent(sessionID))/timeline?limit=\(max(1, min(limit, 100_000)))",
             body: nil
         )
         do {
-            return try decoder.decode(LocalAgentSessionTimelineSnapshot.self, from: data)
+            return try decoder.decode(HarnSessionTimelineSnapshot.self, from: data)
         } catch {
-            throw LocalAgentServerError.decode(error.localizedDescription)
+            throw ProjectSessionError.decode(error.localizedDescription)
         }
     }
 
@@ -137,7 +127,7 @@ public struct LocalAgentServerClient: Sendable {
             path: "/v1/session-store/sessions/\(Self.pathComponent(sessionID))/recap?limit=\(max(1, min(limit, 32768)))",
             body: nil
         )
-        do { return try decoder.decode(HarnSessionRecapAvailability.self, from: data) } catch { throw LocalAgentServerError.decode(error.localizedDescription) }
+        do { return try decoder.decode(HarnSessionRecapAvailability.self, from: data) } catch { throw ProjectSessionError.decode(error.localizedDescription) }
     }
 
     /// Append a product annotation without inventing a second persistence
@@ -164,7 +154,7 @@ public struct LocalAgentServerClient: Sendable {
         )
         let value = try decodeJSON(data)
         guard let eventID = value.objectValue?["event_id"]?.intValue else {
-            throw LocalAgentServerError.missingField("event_id")
+            throw ProjectSessionError.missingField("event_id")
         }
         return eventID
     }
@@ -181,7 +171,7 @@ public struct LocalAgentServerClient: Sendable {
         var request = URLRequest(url: endpoint(path))
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue(protocolVersion, forHTTPHeaderField: "Harn-Agents-Protocol-Version")
+        request.setValue(HarnAgentsProtocol.version, forHTTPHeaderField: "Harn-Agents-Protocol-Version")
         if let key = apiKey {
             request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         }
@@ -194,10 +184,10 @@ public struct LocalAgentServerClient: Sendable {
         do {
             (data, response) = try await httpClient.data(for: request)
         } catch {
-            throw LocalAgentServerError.transport(error.localizedDescription)
+            throw ProjectSessionError.transport(error.localizedDescription)
         }
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-            throw LocalAgentServerError.requestFailed(
+            throw ProjectSessionError.requestFailed(
                 statusCode: http.statusCode,
                 body: String(data: data, encoding: .utf8) ?? ""
             )
@@ -210,7 +200,7 @@ public struct LocalAgentServerClient: Sendable {
         do {
             return try decoder.decode(ACPValue.self, from: data)
         } catch {
-            throw LocalAgentServerError.decode(String(describing: error))
+            throw ProjectSessionError.decode(String(describing: error))
         }
     }
 

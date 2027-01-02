@@ -213,7 +213,7 @@ final class ChatHistoryReloadTests: XCTestCase {
     private func checkUnreadMessages(thenSends next: String?) async throws {
         try await open()
         try await chat("Say hello")
-        try await relaunch { _ in throw LocalAgentServerError.transport("no server") }
+        try await relaunch { _ in throw ProjectSessionError.transport("no server") }
         let chat = try XCTUnwrap(history.activeConversationId)
         try await waitUntil("the read to fail") { self.history.unreadChats[chat] == .failed }
         try await waitUntil("the pane to say so") {
@@ -270,7 +270,7 @@ final class ChatHistoryReloadTests: XCTestCase {
 
     /// Everything a new process starts without: the server and the list.
     private func relaunch(
-        server: @escaping @MainActor (String) async throws -> LocalAgentServerClient = CompanionWorkspaces.canonicalClient
+        server: @escaping @MainActor (String) async throws -> ProjectSessionClient = CompanionWorkspaces.canonicalClient
     ) async throws {
         await ProjectSessionServer.shared.stopAll()
         close()
