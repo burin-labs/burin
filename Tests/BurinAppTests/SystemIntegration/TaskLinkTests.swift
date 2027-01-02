@@ -215,7 +215,7 @@ final class TaskLinkTests: XCTestCase {
         window = try MountedEditorWindow(files: ["notes.txt": "notes"])
         trace = [
             NotificationCenter.default.addObserver(forName: NSTextView.didChangeSelectionNotification, object: nil, queue: nil) { note in
-                nonisolated(unsafe) let view = note.object as? NSTextView
+                let view = note.object as? NSTextView
                 let from = Thread.callStackSymbols.dropFirst(2).prefix(22)
                     .map { $0.split(separator: " ", omittingEmptySubsequences: true).dropFirst().filter { !$0.hasPrefix("0x") }.joined(separator: " ").prefix(110) }
                     .joined(separator: " | ")
