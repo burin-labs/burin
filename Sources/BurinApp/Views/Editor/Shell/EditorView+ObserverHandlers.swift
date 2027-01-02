@@ -54,7 +54,6 @@ extension EditorView {
             let left = await CrashCopies.shared.left(in: newRoot)
             guard isStill(opening, newRoot) else { return }
             recoverableFiles = left
-            showRecoveryPrompt = !left.isEmpty
         }
 
         finishProjectBinding(newWorkspace)

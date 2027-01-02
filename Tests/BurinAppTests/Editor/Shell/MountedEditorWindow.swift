@@ -56,8 +56,15 @@ final class MountedEditorWindow {
         window.contentView = nil
     }
 
+    /// A sheet left open would take the next test's presses, and a draft left
+    /// behind its question about unsaved files.
     func close() {
+        if let sheet {
+            window.endSheet(sheet)
+            sheet.orderOut(nil)
+        }
         closeKeepingFiles()
+        services.documents.closeAll()
         for (key, value) in savedEnvironment {
             if let value { setenv(key, value, 1) } else { unsetenv(key) }
         }
@@ -66,9 +73,15 @@ final class MountedEditorWindow {
 
     /// Call this before sending the mouse's events to the window.
     func takePresses() {
-        window.takePresses()
-        XCTAssertNil(window.attachedSheet, "a window with a sheet ignores presses")
+        show()
+        XCTAssertNil(sheet, "a window with a sheet ignores presses")
     }
+
+    func show() { window.takePresses() }
+
+    /// Only a window that is shown has one. On a Mac without a screen,
+    /// `attachedSheet` is nil although the sheet is there.
+    var sheet: NSWindow? { NSApplication.shared.windows.first { $0.isVisible && $0.sheetParent === window } }
 
     func path(_ name: String) -> String { directory.appendingPathComponent(name).path }
 
