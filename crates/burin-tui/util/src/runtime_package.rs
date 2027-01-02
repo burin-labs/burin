@@ -979,7 +979,7 @@ mod tests {
     fn lease_managed_packages_do_not_adopt_paths_used_by_legacy_binaries() {
         let temp = tempfile::tempdir().unwrap();
         let (root, pipeline) = projection_fixture(temp.path());
-        let store = temp.path().join("store");
+        let store = temp.path().canonicalize().unwrap().join("store");
         let resources = root.parent().unwrap();
         let files = vec![
             ("harn.toml", resources.join("harn-runtime.toml")),

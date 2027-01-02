@@ -87,10 +87,10 @@ extension EditorView {
             saveWorkspaceState()
             publishAutomationSnapshot()
         }
-        .onWindowCommand(.splitEditorRight) { _ in
+        .onWindowCommand(.splitEditorRight, when: selectedFilePath != nil) { _ in
             splitState.split(direction: .horizontal)
         }
-        .onWindowCommand(.splitEditorDown) { _ in
+        .onWindowCommand(.splitEditorDown, when: selectedFilePath != nil) { _ in
             splitState.split(direction: .vertical)
         }
     }
@@ -185,20 +185,6 @@ extension EditorView {
 
     private var bodyWithSavePresentation: some View {
         bodyWithSetupPresentation
-        .sheet(isPresented: $showFirstSavePrompt) {
-            FirstSavePromptView(
-                fileName: $firstSaveFileName,
-                onCancel: {
-                    cancelTabClosures()
-                    showFirstSavePrompt = false
-                    firstSaveDraftPath = nil
-                    firstSaveShouldCloseAfter = false
-                },
-                onSubmit: {
-                    Task { await completeFirstSavePrompt() }
-                }
-            )
-        }
         .sheet(isPresented: $showGitCommit) {
             GitCommitView(gitService: gitService)
         }

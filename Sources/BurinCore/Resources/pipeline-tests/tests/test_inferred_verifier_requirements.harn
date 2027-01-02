@@ -328,7 +328,6 @@ pipeline test_recommended_check_fallback_requires_observed_workspace_scope(
           declared_command: "",
           project_command: "make test",
           host_run_verification: true,
-          max_change_credit: 0,
         }
         const fact = observation(harness, record, rules, "callback", 1)
         if fact == nil || fact.command == nil {

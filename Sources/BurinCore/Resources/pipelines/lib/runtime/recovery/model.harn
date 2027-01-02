@@ -1,20 +1,8 @@
 import { as_dict } from "../../types/coerce"
-import { EscalationReceipt } from "../escalation-receipt-contract"
 
-pub type TurnAction = "continue" | "guide" | "retry_check" | "change_model" | "stop"
+pub type TurnAction = "continue" | "guide" | "stop"
 
-pub type TurnKind = "agent" | "workflow" | "terminal" | "self_verifying"
-
-pub type ModelChange = {
-  provider?: string,
-  model?: string,
-  tool_format?: string,
-  thinking?: bool,
-  reasoning_effort?: string,
-  reasoning_policy?: string,
-  reasoning_scale?: string,
-  reasoning_task?: string,
-}
+pub type TurnKind = "agent" | "workflow" | "self_verifying"
 
 type ToolClaim = {tool_name: string}
 
@@ -45,9 +33,7 @@ pub type TurnReply = {
   prefill?: string,
   tool_choice?: string,
   llm_options?: {tool_choice?: string?},
-  next_options?: ModelChange,
   next_tool_claim?: ToolClaim,
-  receipt?: EscalationReceipt,
   verification?: VerificationFeedback,
   tool_name?: string,
   repeat_count?: int,
@@ -112,8 +98,6 @@ pub fn read_next_action(
   let action: TurnAction = hint
   if reply.stop ?? false {
     action = "stop"
-  } else if reply.next_options != nil {
-    action = "change_model"
   } else if len(keys(reply)) == 0 {
     action = "continue"
   }

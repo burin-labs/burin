@@ -1,7 +1,6 @@
 import { AgentCompletionTurn } from "std/agent/completion_signal"
 import { agent_session_messages } from "std/agent/state"
-import { verify_fail_churn_credit_cap } from "../../host/feature-flags"
-/** Final arbitration: the capped status, escalation attribution, and the verification gate. */
+/** Final arbitration: the capped status and the verification gate. */
 import {
   RequiredCheckEvidence,
   completion_gate_confirmation,
@@ -10,6 +9,7 @@ import {
 } from "../../types/verifier-evidence"
 import { instructed_steps_receipt_fields } from "../completion-instructed-steps"
 import {
+  CompletionReceipt,
   build_completion_receipt,
   completion_receipt_contract_for_session,
   publish_completion_receipt,
@@ -20,16 +20,9 @@ import { SessionEvidence, VerificationRules } from "../evidence/model"
 import { session_evidence } from "../evidence/session"
 import { adopt_session_workspace_baseline, capture_workspace_baseline } from "../evidence/writes"
 import {
-  verification_escalation_route_identity,
-  verification_escalation_target_for_session,
-  verification_escalation_target_store_key,
-} from "../verification-escalation-state"
-import {
-  COMPLETION_GATE_MAX_VETOES,
   completion_gate_record_veto,
   completion_gate_session_id,
   completion_gate_veto_budget_exhausted_for_status,
-  completion_gate_veto_budget_used_for_status,
 } from "./gate-budgets"
 import { completion_gate_status_from_state } from "./gate-decision"
 import { host_run_verify_command } from "./project-verify-command"
@@ -57,7 +50,6 @@ fn read_completion_evidence(
       session_id,
     ) : "",
     host_run_verification: host_verify,
-    max_change_credit: verify_fail_churn_credit_cap(harness),
   }
   return session_evidence(harness, payload, rules, session_id)
 }
@@ -121,46 +113,6 @@ fn completion_gate_payload_for_messages(
   return payload
 }
 
-pub fn completion_gate_veto_budget_spent_for_messages(
-  harness: Harness,
-  messages: list,
-  text: string = "",
-  stop_reason: string = "post_turn",
-  session_id: string = "",
-  turn: dict? = nil,
-) -> bool {
-  const payload = completion_gate_payload_for_messages(
-    messages,
-    text,
-    stop_reason,
-    session_id,
-    turn,
-  )
-  const status = completion_gate_assessment(harness, payload).status
-  if status?.protocol_refusal?.retry_state != "allowed" {
-    return false
-  }
-  return completion_gate_veto_budget_used_for_status(harness.runtime, payload, status)
-    >= COMPLETION_GATE_MAX_VETOES
-}
-
-pub fn completion_gate_veto_budget_spent_for_session(
-  harness: Harness,
-  session_id: string,
-  text: string = "",
-  stop_reason: string = "post_turn",
-  turn: dict? = nil,
-) -> bool {
-  return completion_gate_veto_budget_spent_for_messages(
-    harness,
-    agent_session_messages(harness.agent, session_id),
-    text,
-    stop_reason,
-    session_id,
-    turn,
-  )
-}
-
 /** Apply the protocol retry budget to the current completion assessment. */
 fn completion_gate_status_for_assessment(
   runtime: HarnessRuntime,
@@ -178,8 +130,6 @@ fn completion_gate_status_for_assessment(
         reason: "veto_budget_exhausted",
         protocol_refusal: status.protocol_refusal + {retry_state: "exhausted"},
         feedback: nil,
-        escalation_recommended: false,
-        escalation_reason: nil,
       }
   } else {
     status
@@ -191,7 +141,7 @@ fn completion_gate_status_for_assessment(
 /**
  * Return the verification status for a coding completion, computed the same way
  * every time (no model call). This is the shared, structured fact that the
- * completion check, the model-escalation logic, and the receipts all read. Keep
+ * completion check and the receipts both read. Keep
  * it language-agnostic: it works off the normalized record of writes and runs,
  * not the raw stderr of any one command.
  */
@@ -246,6 +196,44 @@ pub fn burin_completion_verification_status_for_session(
 }
 
 /**
+ * The receipt of a run that a limit ended, where the gate never decided.
+ *
+ * A check that is still red gets a receipt naming it. A run with no red check
+ * gets none: the limit already says everything known about it. A receipt the
+ * gate wrote earlier this turn stops naming a check that no longer stands.
+ */
+pub fn completion_receipt_at_limit(
+  harness: Harness,
+  session_id: string,
+  earlier: CompletionReceipt?,
+) -> CompletionReceipt? {
+  const assessment = completion_gate_assessment(
+    harness,
+    completion_gate_payload_for_messages(
+      agent_session_messages(harness.agent, session_id),
+      "",
+      "terminal",
+      session_id,
+      nil,
+    ),
+  )
+  if assessment.state.failed_check == "" {
+    return earlier == nil ? nil : earlier + {failed_check: ""}
+  }
+  const receipt = build_completion_receipt(
+    session_id,
+    false,
+    to_string(assessment.status?.reason ?? ""),
+    assessment.declared_verify_command,
+    completion_receipt_contract_for_session(harness.runtime, session_id),
+    assessment.state,
+  )
+  record_completion_receipt(harness.runtime, session_id, receipt)
+  publish_completion_receipt(pick(harness, ["agent", "runtime"]), session_id, receipt)
+  return receipt
+}
+
+/**
  * Deterministic completion gate for coding runs. LLM judging can decide
  * whether the final answer is semantically complete; this closure enforces
  * the mechanical invariant that any successful workspace write must be
@@ -254,106 +242,8 @@ pub fn burin_completion_verification_status_for_session(
  * Each veto this closure actually returns is charged against the session's
  * COMPLETION_GATE_MAX_VETOES budget (the status function stops vetoing once
  * it is spent). Only the gate increments the counter — read-only status
- * calls (receipts, escalation routing) never burn budget.
+ * calls never burn budget.
  */
-/** Persist the escalation target route the moment a model switch fires. */
-pub fn record_verification_escalation_target(
-  runtime: HarnessRuntime,
-  session_id: string,
-  target: dict,
-) -> nil {
-  const sid = to_string(session_id ?? "").trim()
-  if !sid {
-    return nil
-  }
-  runtime.store_set(
-    verification_escalation_target_store_key(sid),
-    {provider: target?.provider, model: target?.model, resolved_model: target?.resolved_model},
-  )
-  return nil
-}
-
-/**
- * C13 masquerade guard (#1857 guard 2; the retro's "no masquerade" rung).
- *
- * Once a verification escalation has FIRED for a session, the run promised to
- * converge on the escalation TARGET. This answers: did the model that actually
- * served the completing turn come from that target?
- *
- *   - `escalated: false` — no escalation fired, so attribution is vacuously fine
- *     (a cheap-only run is allowed to complete on the cheap model).
- *   - `escalated: true` + served route MATCHES the target — `attributed_ok:
- *     true`, the escalated slice genuinely converged on the stronger model.
- *   - `escalated: true` + served route is the CHEAP primary (or any non-target,
- *     or empty/unknown) — `masquerade: true`. The caller MUST NOT record this as
- *     an escalated success: an escalated `llm_call` that failed pre-dispatch
- *     leaves the loop on the cheap model, and reusing the cheap model's text as a
- *     completed escalated slice is the exact C13 fake.
- *
- * Pure read over the recorded target + the supplied served route; no side
- * effects. `served_model` is the `{provider, model}` of the turn the completion
- * is attributed to (the runtime reports it; tests pass it explicitly).
- */
-pub fn burin_verification_escalation_attribution(
-  runtime: HarnessRuntime,
-  session_id: string,
-  served_model: dict?,
-) -> dict {
-  const sid = to_string(session_id ?? "").trim()
-  const target = verification_escalation_target_for_session(runtime, sid)
-  const escalated = type_of(target) == "dict" && len(keys(target ?? {})) > 0
-  if !escalated {
-    return {
-      escalated: false,
-      attributed_ok: true,
-      masquerade: false,
-      target: nil,
-      served: served_model,
-    }
-  }
-  const target_identity = verification_escalation_route_identity(target)
-  const served_identity = verification_escalation_route_identity(served_model)
-  const resolved_identity = verification_escalation_route_identity(
-    {provider: target?.provider, model: target?.resolved_model},
-  )
-  const attributed_ok = served_identity != ""
-    && (served_identity == target_identity
-      || (target?.resolved_model != nil && served_identity == resolved_identity))
-  return {
-    escalated: true,
-    attributed_ok: attributed_ok,
-    masquerade: !attributed_ok,
-    target: target,
-    served: served_model,
-  }
-}
-
-/**
- * Resolve the C13 masquerade veto for a completion payload, or nil when there is
- * nothing to guard. Reads the escalation attribution against the served model the
- * runtime reports on the payload (`served_model`, else the top-level
- * `{provider, model}` of the completing turn). When no escalation fired, or the
- * served route is unreported, returns nil — the guard never invents a veto.
- */
-fn escalation_masquerade_feedback(runtime: HarnessRuntime, payload: dict) -> string? {
-  const session_id = completion_gate_session_id(payload)
-  if !session_id {
-    return nil
-  }
-  const served = payload?.served_model
-    ?? {provider: payload?.provider, model: payload?.model}
-  // No served route reported -> cannot judge attribution; stay a no-op.
-  if !to_string(served.provider ?? "").trim() && !to_string(served.model ?? "").trim() {
-    return nil
-  }
-  const attribution = burin_verification_escalation_attribution(runtime, session_id, served)
-  if !(attribution?.masquerade ?? false) {
-    return nil
-  }
-  const target = attribution?.target ?? {}
-  return "Completion rejected: this slice escalated to ${to_string(target?.provider ?? "")}/${to_string(target?.model ?? "")} after repeated verify failures, but the completing turn was served by the cheaper primary model — the escalated dispatch did not take effect. Do not report success on the cheaper model's output; re-issue the work so the escalation target produces the converged result."
-}
-
 /**
  * The completion gate records and publishes the verification decision.
  *
@@ -464,20 +354,6 @@ fn burin_completion_verification_gate_core(
   required_checks: list<RequiredCheckEvidence> = [],
 ) -> dict | string | nil {
   const runtime = harness.runtime
-  // C13 masquerade guard (#1857 guard 2): if a verification escalation FIRED for
-  // this session, a completion may only be attributed to the run when the model
-  // that served the completing turn came from the escalation TARGET. When the
-  // payload reports a served route that is still the cheap primary (escalated
-  // `llm_call` failed pre-dispatch, loop fell back), VETO the completion so the
-  // cheap model's text is never recorded as an escalated success. The guard is a
-  // strict no-op whenever no escalation fired OR the runtime did not report a
-  // served route (`escalation_masquerade_feedback` returns nil), so it can never
-  // produce a false veto on an ordinary cheap-only run.
-  const masquerade = escalation_masquerade_feedback(runtime, payload)
-  if masquerade != nil {
-    completion_gate_record_veto(runtime, payload)
-    return masquerade
-  }
   const refusal = status?.protocol_refusal
   const blocked = required_checks_block_reason(required_checks)
   const streak = if len(required_checks) == 0 {

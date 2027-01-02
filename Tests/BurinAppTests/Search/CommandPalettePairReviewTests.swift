@@ -94,8 +94,8 @@ final class CommandPalettePairReviewTests: XCTestCase {
         let before = (debugger.isDebugging, debugger.isPaused)
         defer { (debugger.isDebugging, debugger.isPaused) = before }
         func shown() -> Set<String> {
-            let commands = PaletteAction.availableDebugCommands(in: debugger)
-            return Set(buildCommandPaletteActions(debugCommands: commands).map(\.id).filter { $0.hasPrefix("debug") })
+            let commands = PaletteAction.availableCommands(in: debugger)
+            return Set(buildCommandPaletteActions(available: commands).map(\.id).filter { $0.hasPrefix("debug") })
         }
         (debugger.isDebugging, debugger.isPaused) = (false, false)
         XCTAssertEqual(shown(), [])
@@ -185,7 +185,7 @@ final class CommandPalettePairReviewTests: XCTestCase {
             source: .repo
         )
 
-        let actions = buildCommandPaletteActions(agentManifests: [manifest])
+        let actions = buildCommandPaletteActions(agentManifests: [manifest], available: [])
         let action = actions.first { $0.id == "agent.repo-agent-reviewer" }
         XCTAssertEqual(action?.title, "AI: Run Reviewer")
         XCTAssertEqual(action?.persona?.id, manifest.id)

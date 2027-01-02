@@ -615,8 +615,8 @@ pub fn review_readers_block(
  * Run one read-only sub-agent per task at the same time and return each
  * envelope in task order, `{ok, result, error}`.
  *
- * Foreground `sub_agent_run` under `parallel settle`, the shape research mode
- * uses. `agent_fanout` spawns background workers, and a background worker's
+ * Foreground `sub_agent_run` under `parallel settle`.
+ * `agent_fanout` spawns background workers, and a background worker's
  * own loop observes the worker registry, which a read-only role may not do, so
  * every child was refused before its first call.
  */

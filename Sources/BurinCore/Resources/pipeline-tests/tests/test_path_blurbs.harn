@@ -1441,3 +1441,73 @@ pipeline test_a_pass_sends_only_while_trusted_and_ignore_rules_are_known(harness
   assert_eq(requests_of_a_pass(harness, always, 128, nil, caption), 0, "the host didn't say")
   assert_eq(requests_of_a_pass(harness, always, 1, true, caption), 3, "control: Git answers")
 }
+
+pipeline test_one_pass_asks_git_once_what_is_ignored(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      assert_eq(host_process_run(harness, ["git", "init", "-q"], root).exit_code, 0)
+      for name in ["a.txt", "b.txt", "c.txt"] {
+        harness.fs.write_text(path_join(root, name), "fixture ${harness.random.uuid()}\n")
+      }
+      host_project_root_reset_cache()
+      host_fs_cache_invalidate_all()
+      with_scenario(
+        harness,
+        {
+          capabilities: [
+            {capability: "workspace", method: "project_root", result: root, repeat: true},
+            {
+              capability: "process",
+              method: "exec",
+              repeat: true,
+              result: {exit_code: 1, success: false, stdout: "", stderr: ""},
+            },
+            FOLDER_TRUSTED,
+          ],
+          llm: [],
+        },
+        { _ ->
+          const caption = llm_text("{\"blurb\":\"A plain file of the made-up fixture.\"}")
+          with_llm_script(
+            harness.llm,
+            [caption, caption],
+            { _ ->
+              const files = ["a.txt", "b.txt"].map({ name -> {path: name, kind: "file"} })
+              const report = fill_model_path_blurbs_with_route(
+                harness,
+                mock_model_caption_input(files.to_list()),
+                AutoModelRoute {provider: "mock", model: "mock-model", is_local: true},
+              )
+              assert_eq(report.attempted, 2, "control: the pass asked the model")
+              const questions = harness.testing.calls().filter(
+                { call -> json_stringify(call).contains("check-ignore") },
+              )
+              assert_eq(len(questions), 1, json_stringify(questions))
+            },
+          )
+        },
+      )
+      host_project_root_reset_cache()
+      host_fs_cache_invalidate_all()
+    },
+  )
+}
+
+pipeline test_a_reused_ignore_answer_covers_only_its_own_names(harness: Harness) {
+  with_temp_dir(
+    harness.fs,
+    { root ->
+      assert_eq(host_process_run(harness, ["git", "init", "-q"], root).exit_code, 0)
+      harness.fs.write_text(path_join(root, ".gitignore"), "left-out.txt\nalso-out.txt\n")
+      const first = ignored_paths(harness, root, ["left-out.txt"])
+      assert(first.ok && first.ignored["left-out.txt"], json_stringify(first))
+      const both = ignored_paths(harness, root, ["left-out.txt", "also-out.txt"], false, first)
+      assert(both.ok && both.ignored["left-out.txt"], "the earlier name stays ignored")
+      assert(both.ignored["also-out.txt"], "a new name is asked about")
+      const failed = {ok: false, source: "git_failed", ignored: {}, unanswered: {}, names: {}}
+      const after = ignored_paths(harness, root, ["also-out.txt"], false, failed)
+      assert_eq(after.ok, false, "a failed answer is not repaired by a later one")
+    },
+  )
+}

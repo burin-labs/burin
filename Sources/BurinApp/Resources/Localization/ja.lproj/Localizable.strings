@@ -1,6 +1,10 @@
 "Trust this folder to use Git here." = "ここで Git を使うには、このフォルダを信頼してください。";
 "Trust this folder to run its code." = "コードを実行するには、このフォルダを信頼してください。";
+"Burin stopped debugging because the folder is no longer trusted." = "フォルダが信頼されなくなったため、Burinはデバッグを停止しました。";
 "Burin stopped this reply because the folder is no longer trusted." = "フォルダが信頼済みではなくなったため、Burin はこの返信を停止しました。";
+"The model returned no code for %@. Nothing was changed." = "モデルは %@ のコードを返しませんでした。何も変更されていません。";
+"Burin could not edit %@. Nothing was changed." = "Burin は %@ を編集できませんでした。何も変更されていません。";
+"Burin stopped this edit because the folder is no longer trusted." = "フォルダが信頼済みではなくなったため、Burin はこの編集を停止しました。";
 "The code in %@ changed while Burin was working. Nothing was replaced." = "Burin の処理中に %@ のコードが変更されました。何も置き換えられていません。";
 "Open %@ to accept this edit. Nothing was replaced." = "この編集を受け入れるには %@ を開いてください。何も置き換えられていません。";
 "A server it started in the background may still be running." = "バックグラウンドで起動したサーバーがまだ動作している可能性があります。";
@@ -512,7 +516,6 @@
 "Automatically insert closing ), ], }, \", ', ` when typing opening characters." = "開き文字を入力すると、閉じる ), ], }, \", ', ` を自動で挿入します。";
 "Automatically open each file and line the agent touches" = "エージェントが触れた各ファイルと行を自動で開く";
 "Automatically run the configured formatter when you save a file (Cmd+S)." = "ファイルを保存すると（Cmd+S）、設定済みのフォーマッターを自動で実行します。";
-"Automatically use cheaper models for simple tasks like explanations and summaries." = "説明や要約などの簡単なタスクでは、より安価なモデルを自動的に使用します。";
 "Autonomy ceiling" = "自律性の上限";
 "Autonomy tier" = "自律性ティア";
 "Available guidance" = "利用可能なガイダンス";
@@ -664,7 +667,6 @@
 "Choose a model" = "モデルを選択";
 "Choose a model size and how much time it spends reasoning." = "モデルサイズと、推論に費やす時間を選択します。";
 "Choose a model to continue." = "続行するモデルを選択してください。";
-"Choose a name before creating this file on disk." = "このファイルをディスク上に作成する前に名前を選んでください。";
 "Choose a preset that controls which editor features are visible by default. You can override individual features below." = "既定で表示されるエディター機能を制御するプリセットを選択してください。下で個々の機能を上書きできます。";
 "Choose a project folder to start browsing files" = "ファイルの閲覧を始めるためのプロジェクトフォルダを選択してください";
 "Choose a task to inspect its timeline, result summary, and produced artifacts." = "タイムライン、結果の要約、生成された成果物を確認するには、タスクを選択してください。";
@@ -863,7 +865,6 @@
 "Copy message only" = "メッセージのみコピー";
 "Copy receipt id" = "レシート ID をコピー";
 "Copy request ID %@" = "リクエスト ID %1$@ をコピー";
-"Copy request JSON for this call" = "この呼び出しのリクエスト JSON をコピー";
 "Copy row" = "行をコピー";
 "Copy run as JSON Lines" = "実行結果を JSON Lines としてコピー";
 "Copy session ID" = "セッション ID をコピー";
@@ -897,6 +898,8 @@
 "Could not save privacy choices. Check that your Burin settings file is writable." = "プライバシー設定を保存できませんでした。Burin の設定ファイルが書き込み可能か確認してください。";
 "Could not save your note: no session is running." = "メモを保存できませんでした: 実行中のセッションがありません。";
 "Could not save your note: this agent does not support audit notes." = "メモを保存できませんでした: このエージェントは監査メモをサポートしていません。";
+"Burin can't save its data for this project" = "Burin はこのプロジェクトのデータを保存できません";
+"%@ is a link. Replace it with a real folder." = "%1$@ はリンクです。実際のフォルダーに置き換えてください。";
 "Could not write theme file: %@" = "テーマファイルを書き込めませんでした: %1$@";
 "Couldn't load the marketplace" = "マーケットプレイスを読み込めませんでした";
 "Craft what you love." = "好きなものを、思いどおりに作ろう。";
@@ -1118,7 +1121,6 @@
 "Edit jumps" = "編集ジャンプ";
 "Edit keybindings.json" = "keybindings.json を編集";
 "Edit source code. Multi-cursor selections are announced as they change." = "ソースコードを編集します。マルチカーソルの選択は、変更されるたびに通知されます。";
-"Edit the file name before the first save" = "最初の保存前にファイル名を編集";
 "Edit with Assistant..." = "アシスタントで編集...";
 "Edit with the assistant" = "アシスタントで編集";
 "Edited" = "編集済み";
@@ -1812,6 +1814,7 @@
 "New Folder..." = "新規フォルダ...";
 "New Project..." = "新規プロジェクト...";
 "New Terminal Tab" = "新規ターミナルタブ";
+"New Window" = "新規ウィンドウ";
 "New approval requests will appear here." = "新しい承認リクエストはここに表示されます。";
 "New chat" = "新しいチャット";
 "Outline" = "アウトライン";
@@ -2299,7 +2302,6 @@
 "Previous match" = "前の一致箇所";
 "Previous response variant" = "前の応答バリアント";
 "Previous tab" = "前のタブ";
-"Print or Save as PDF…" = "印刷または PDF として保存…";
 "Priority" = "優先度";
 "Privacy" = "プライバシー";
 "Privacy is allowed; this does not confirm that the model is reachable." = "プライバシーは許可されています。これはモデルに到達可能であることを確認するものではありません。";
@@ -2734,8 +2736,6 @@
 "Sandboxed" = "サンドボックス化済み";
 "Save" = "保存";
 "Save All" = "すべて保存";
-"Save File" = "ファイルを保存";
-"Save New File" = "新規ファイルを保存";
 "Save all" = "すべて保存";
 "Save changes" = "変更を保存";
 "Save edit" = "編集を保存";
@@ -2903,7 +2903,6 @@
 "Show or hide replace controls" = "置換コントロールを表示または非表示";
 "Show or hide replace options" = "置換オプションを表示または非表示";
 "Show or hide the assistant" = "アシスタントを表示または非表示";
-"Show or hide the debug bar" = "デバッグバーを表示または非表示";
 "Show or hide the diff" = "差分を表示または非表示";
 "Show or hide the document symbol outline" = "ドキュメントのシンボルアウトラインを表示または非表示";
 "Show or hide the performance overlay" = "パフォーマンスオーバーレイを表示または非表示";
@@ -2968,7 +2967,6 @@
 "Slice review" = "スライスレビュー";
 "Slices" = "スライス";
 "Slowest step" = "最も遅いステップ";
-"Smart model routing" = "スマートなモデルルーティング";
 "Snapshot" = "スナップショット";
 "Snapshot taken %@" = "スナップショット取得済み %1$@";
 "Snapshot taken — never" = "スナップショット取得時刻 — なし";
@@ -3889,7 +3887,7 @@
 "You stopped the recording." = "記録を停止しました。";
 "Check command, such as make test" = "チェックコマンド（例: make test）";
 "The run passes when this command exits 0 in the agent's copy of the project." = "エージェントのプロジェクトのコピーでこのコマンドが 0 で終了すると合格です。";
-"Record a run above. Runs saved in this project's .harn-runs folder also appear here." = "上で実行を記録してください。このプロジェクトの .harn-runs フォルダーに保存された実行もここに表示されます。";
+"Record a run above. Older runs in this project's .harn-runs folder are no longer listed." = "上で実行を記録してください。このプロジェクトの .harn-runs フォルダーにある以前の実行は表示されなくなりました。";
 "This project isn't trusted, so the agent can read it but can't change its files." = "このプロジェクトは信頼されていないため、エージェントは読み取れますがファイルを変更できません。";
 "Looking up how this project is checked…" = "このプロジェクトのチェック方法を調べています…";
 "Your command. Leave it empty to record with no check." = "あなたのコマンドです。空にするとチェックなしで記録します。";
@@ -3999,3 +3997,9 @@
 "Stop Reply" = "返信を停止";
 "%@ is open with unsaved changes" = "%1$@ は未保存の変更がある状態で開いています";
 "Choose another name or folder, or cancel and save that file first." = "別の名前またはフォルダを選ぶか、キャンセルして先にそのファイルを保存してください。";
+"Burin could not tell whether the goal was met." = "目標を達成できたかどうか、Burin は判断できませんでした。";
+"Goal met." = "目標を達成しました。";
+"Goal not met." = "目標は未達成です。";
+"Goal not met: %lld of %lld requirements." = "目標は未達成です: 要件 %2$lld 件中 %1$lld 件。";
+"Goal partly met." = "目標を一部達成しました。";
+"Goal partly met: %lld of %lld requirements." = "目標を一部達成しました: 要件 %2$lld 件中 %1$lld 件。";

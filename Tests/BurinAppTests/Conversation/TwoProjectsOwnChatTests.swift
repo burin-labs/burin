@@ -303,6 +303,8 @@ extension TwoProjectsTests {
                      { (pane: Pane) in pane.manager.handleGoalCommand("/goal show") }] {
             let pane = try await open("older-\(panes.count)")
             _ = try await chat("The first chat", in: pane)
+            // Without a goal nobody is asked.
+            try await setGoal(in: pane.manager, to: "Keep this")
             await settle(3)
             let run = pane.manager.sessionGoalRun
             holdsGoal = true
@@ -321,6 +323,35 @@ extension TwoProjectsTests {
             holdsGoal = false
             await settle(3)
             XCTAssertEqual(pane.manager.activeSessionGoal?.objective, "Ship it")
+        }
+    }
+
+    /// Every showing of the pane asks for the goal. The terminal app or another
+    /// window may have set or cleared one since.
+    func testHarnStartsOnlyForAChatWithAGoal() async throws {
+        let pane = try await open("alpha")
+        _ = try await chat("The first chat", in: pane)
+        await settle(1)
+        let session = try XCTUnwrap(pane.manager.representedSessionID)
+        var starts = 0
+        pane.manager.sessionGoalRun = { _, _, _ in
+            starts += 1
+            return #"{"action": "show", "goal": {"objective": "Ship it"}}"#
+        }
+        for (event, spec) in [(0, nil), (1_001, #"{"objective": "Ship it"}"#), (1_002, "null")] {
+            if let spec {
+                _ = try sessions("""
+                    INSERT INTO session_events (session_id, event_id, kind, custom_kind, payload_json, ts_ms, ts, record_hash)
+                    VALUES ('\(session)', \(event), 'custom', 'agent_goal',
+                            '{"transcript_event": {"metadata": {"state": {"spec": \(spec)}}}}', 1, '', '')
+                    """, in: pane)
+            }
+            starts = 0
+            pane.manager.refreshSessionGoalBanner()
+            await settle(1)
+            let hasGoal = event == 1_001
+            XCTAssertEqual(starts, hasGoal ? 1 : 0, "after event \(event)")
+            XCTAssertEqual(pane.manager.activeSessionGoal?.objective, hasGoal ? "Ship it" : nil, "after event \(event)")
         }
     }
 

@@ -128,8 +128,8 @@ public struct DaemonPaths {
 
     /// Clean up daemon state files.
     public func cleanup() {
-        try? FileManager.default.removeItem(atPath: stateFile)
+        try? ProjectHousekeeping.removeFile(".burin/daemon/state.json", in: projectRoot)
         try? FileManager.default.removeItem(atPath: socketPath)
-        try? FileManager.default.removeItem(atPath: lockFile)
+        try? ProjectHousekeeping.removeFile(".burin/daemon/daemon.lock", in: projectRoot)
     }
 }

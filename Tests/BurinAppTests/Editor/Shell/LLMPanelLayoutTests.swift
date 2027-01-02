@@ -75,11 +75,6 @@ final class LLMPanelLayoutTests: XCTestCase {
         }
     }
 
-    func testVisibleChatModesCombineAskAndResearch() {
-        XCTAssertEqual(ChatMode.visibleCases, [.agent, .plan, .architect, .ask])
-        XCTAssertFalse(ChatMode.visibleCases.contains(.research))
-    }
-
     func testChatModeIconsAreUnique() {
         let icons = ChatMode.allCases.map(\.icon)
         XCTAssertEqual(Set(icons).count, icons.count, "Each ChatMode should have a unique icon")

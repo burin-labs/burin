@@ -62,7 +62,7 @@ extension EditorView {
             let language = notification.userInfo?["language"] as? String ?? ""
             createNewFileWithContent(code, language: language)
         }
-        .onWindowCommand(.restartCurrentLSP) { _ in
+        .onWindowCommand(.restartCurrentLSP, when: selectedFilePath != nil) { _ in
             handleRestartCurrentLSP()
         }
         .onWindowCommand(.restartAllLSP) { _ in
@@ -78,10 +78,10 @@ extension EditorView {
 
     private var bodyWithNavigationNotifications: some View {
         bodyWithKeyboardShortcuts
-        .onWindowCommand(.gitCommit) { _ in
+        .onWindowCommand(.gitCommit, when: fileSystem.rootPath != nil) { _ in
             showGitCommit = true
         }
-        .onWindowCommand(.toggleDiffView) { _ in
+        .onWindowCommand(.toggleDiffView, when: selectedFilePath != nil) { _ in
             if selectedFilePath != nil {
                 showDiffView.toggle()
             }
@@ -92,16 +92,16 @@ extension EditorView {
         .onWindowCommand(.navigateForward) { _ in
             navigateForward()
         }
-        .onWindowCommand(.nextTab) { _ in
+        .onWindowCommand(.nextTab, when: !openTabPaths.isEmpty) { _ in
             switchToAdjacentTab(offset: 1)
         }
-        .onWindowCommand(.previousTab) { _ in
+        .onWindowCommand(.previousTab, when: !openTabPaths.isEmpty) { _ in
             switchToAdjacentTab(offset: -1)
         }
-        .onWindowCommand(.gitPush) { _ in
+        .onWindowCommand(.gitPush, when: fileSystem.rootPath != nil) { _ in
             handleGitPush()
         }
-        .onWindowCommand(.gitPull) { _ in
+        .onWindowCommand(.gitPull, when: fileSystem.rootPath != nil) { _ in
             handleGitPull()
         }
         .onWindowCommand(.openHomeDashboard) { _ in
@@ -112,6 +112,11 @@ extension EditorView {
         }
         .onWindowCommand(.openTrustRecords) { _ in
             openSidebar(.trust)
+        }
+        .onWindowCommand(.attachLocalAgentSessionToConversation) { notification in
+            guard let request = LocalAgentConversationAttachRequest(notification: notification) else { return }
+            showLLMPanel = true
+            Task { await conversation.attachLocalAgentSession(request) }
         }
     }
 
@@ -232,17 +237,17 @@ extension EditorView {
                 }
             }
         }
-        .onWindowCommand(.reviewBranch) { _ in
+        .onWindowCommand(.reviewBranch, when: fileSystem.rootPath != nil) { _ in
             codeReviewService.startReview(gitService: gitService)
         }
-        .onWindowCommand(.pairReview) { _ in
+        .onWindowCommand(.pairReview, when: fileSystem.rootPath != nil) { _ in
             pairReviewService.startReview(gitService: gitService)
         }
     }
 
     private var withAICommandHandlers: some View {
         withReviewHandlers
-        .onWindowCommand(.loadSkillFromPalette) { _ in
+        .onWindowCommand(.loadSkillFromPalette, when: fileSystem.rootPath != nil) { _ in
             guard fileSystem.rootPath != nil else {
                 NotificationManager.shared.addNotification(
                     .error("Open a project before loading a skill")
@@ -258,10 +263,10 @@ extension EditorView {
             showLLMPanel = true
             NotificationCenter.default.post(name: .focusAIChatInput, object: services)
         }
-        .onWindowCommand(.sendSelectionToAI) { _ in
+        .onWindowCommand(.sendSelectionToAI, when: selectedFilePath != nil) { _ in
             NotificationCenter.default.post(name: .getEditorSelection, object: nil)
         }
-        .onWindowCommand(.runLastBuildCommand) { _ in
+        .onWindowCommand(.runLastBuildCommand, when: fileSystem.rootPath != nil) { _ in
             if fileSystem.rootPath != nil, canLaunchProjectCommand() {
                 conversation.sendMessage("Run the build command for this project and report any errors.")
             }

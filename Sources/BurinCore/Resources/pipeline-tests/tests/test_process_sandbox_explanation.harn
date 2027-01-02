@@ -131,14 +131,7 @@ pipeline test_process_retains_sandbox_refusal_before_rendering(harness: Harness)
  * A linked `.venv` fails as a Python crash, so the note names the file. Any
  * program can print such a line, so the path never lands in a command to run.
  */
-@test(
-  cases: [
-    {name: "environment", args: ["/out side/env/pyvenv.cfg", true]},
-    {name: "made_up", args: ["/home/someone/.ssh/pyvenv.cfg", true]},
-    {name: "backtick", args: ["/tmp/a`b/pyvenv.cfg", false]},
-    {name: "control", args: ["/tmp/aBELL/pyvenv.cfg", false]},
-  ],
-)
+@test(cases: [{name: "environment", args: ["/out side/env/pyvenv.cfg", true]}, {name: "made_up", args: ["/home/someone/.ssh/pyvenv.cfg", true]}, {name: "backtick", args: ["/tmp/a`b/pyvenv.cfg", false]}, {name: "control", args: ["/tmp/aBELL/pyvenv.cfg", false]}])
 pipeline test_a_path_from_command_output_is_named_but_never_offered_as_a_command(
   harness: Harness,
   spelled: string,

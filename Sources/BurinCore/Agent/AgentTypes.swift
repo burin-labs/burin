@@ -18,8 +18,6 @@ import Foundation
 public enum AgentMode: String, CaseIterable, Codable {
     /// Full agent with tool use
     case agent = "Agent"
-    /// Research mode — grounded read-only investigation with a DFS queue
-    case research = "Research"
     /// Planning mode — analyzes and creates plans without executing changes
     case plan = "Plan"
     /// Ask questions — no tools, just conversation

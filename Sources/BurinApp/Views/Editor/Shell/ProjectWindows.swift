@@ -8,8 +8,9 @@ import SwiftUI
 /// What a project does by itself, such as showing the file its assistant
 /// edits, names its window instead: see `EditorServices.takes(_:)`.
 @MainActor
-final class ProjectWindows {
+final class ProjectWindows: ObservableObject {
     static let shared = ProjectWindows()
+    static let sceneID = "burin.project"
 
     private struct Entry {
         weak var window: NSWindow?
@@ -18,7 +19,12 @@ final class ProjectWindows {
     /// The one in front is last. Settings or a panel can have the keyboard
     /// without changing that. A closed window is not here, though macOS can
     /// keep it, and everything in it, for a while.
-    private var entries: [Entry] = []
+    private var entries: [Entry] = [] { didSet { updateCommands() } }
+
+    /// What the window in front can do now, for the menus and the palette.
+    /// Published only when that changes, because the whole menu bar is redrawn.
+    @Published private(set) var commands: Set<Notification.Name> = []
+    private var isUpdatingCommands = false
 
     var open: [EditorServices] { entries.compactMap { $0.window == nil ? nil : $0.services } }
 
@@ -26,6 +32,19 @@ final class ProjectWindows {
     var front: NSWindow? {
         let windows = entries.compactMap(\.window)
         return windows.last { !$0.isMiniaturized } ?? windows.last
+    }
+
+    /// Waits for the views that come and go together, as when a file opens.
+    func updateCommands() {
+        guard !isUpdatingCommands else { return }
+        isUpdatingCommands = true
+        DispatchQueue.main.async { [self] in
+            isUpdatingCommands = false
+            let inFront = front
+            let services = entries.last { $0.window != nil && $0.window === inFront }?.services
+            let now = Set((services?.commandViews ?? [:]).keys)
+            if now != commands { commands = now }
+        }
     }
 
     func add(_ window: NSWindow, _ services: EditorServices) {
@@ -59,13 +78,24 @@ extension EnvironmentValues {
 
 private struct WindowCommandModifier: ViewModifier {
     let name: Notification.Name
+    let isAvailable: Bool
     let perform: (Notification) -> Void
     @Environment(\.projectWindowServices) private var services
+    @State private var isCounted = false
 
     func body(content: Content) -> some View {
         content.onReceive(NotificationCenter.default.publisher(for: name)) { notification in
             if services?.takes(notification) != false { perform(notification) }
         }
+        .onAppear { count(isAvailable) }
+        .onChange(of: isAvailable) { count(isAvailable) }
+        .onDisappear { count(false) }
+    }
+
+    private func count(_ takes: Bool) {
+        guard takes != isCounted, let services else { return }
+        isCounted = takes
+        services.countView(taking: name, by: takes ? 1 : -1)
     }
 }
 
@@ -73,7 +103,11 @@ extension View {
     /// Handles something the user asked for, in the front project window or in
     /// the one the sender names.
     /// For news that every window should hear, use `onReceive`.
-    func onWindowCommand(_ name: Notification.Name, perform: @escaping (Notification) -> Void) -> some View {
-        modifier(WindowCommandModifier(name: name, perform: perform))
+    /// While no view takes a command, or `when` is false, it is dim in the
+    /// menus, its key does nothing and the palette leaves it out.
+    func onWindowCommand(
+        _ name: Notification.Name, when isAvailable: Bool = true, perform: @escaping (Notification) -> Void
+    ) -> some View {
+        modifier(WindowCommandModifier(name: name, isAvailable: isAvailable, perform: perform))
     }
 }

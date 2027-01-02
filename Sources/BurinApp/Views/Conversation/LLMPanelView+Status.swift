@@ -255,7 +255,6 @@ extension LLMPanelView {
         }
         switch conversation.chatMode {
         case .agent: return L10n.LLMPanelExt.placeholderAgent
-        case .research: return L10n.LLMPanelExt.placeholderResearch
         case .plan: return L10n.LLMPanelExt.placeholderPlan
         case .architect: return L10n.LLMPanelExt.placeholderArchitect
         case .ask: return L10n.LLMPanelExt.placeholderAsk

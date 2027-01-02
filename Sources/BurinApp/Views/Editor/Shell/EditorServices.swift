@@ -50,11 +50,37 @@ final class EditorServices: ObservableObject {
         }
     }
 
+    /// The commands this window can carry out now, with how many views take each.
+    private(set) var commandViews: [Notification.Name: Int] = [:]
+
+    func countView(taking name: Notification.Name, by change: Int) {
+        let count = commandViews[name, default: 0] + change
+        commandViews[name] = count > 0 ? count : nil
+        ProjectWindows.shared.updateCommands()
+    }
+
     let documents = OpenDocuments()
     let selection = SelectedFile()
     let caret = EditorCaret()
     let paneSizes = WorkbenchPaneSizes(LayoutPreference.load())
     let windowButtonSpace = WindowButtonSpace()
+
+    private var heldRunConfigurations: RunConfigurationManager?
+    /// A test can hold the search, and with it the opening of a project.
+    var detectRunConfigurations: RunConfigurationManager.ConfigurationDetector = { RunConfigurationDetector().detect(in: $0) }
+
+    /// The run configurations of a project, which all windows on it share. Two
+    /// lists would save over each other. A window opens its project only after
+    /// it appears, so it is among the open ones by then. Asking for another
+    /// project's list lets go of this window's hold on the last, no other's.
+    func runConfigurations(in projectRoot: String) -> RunConfigurationManager {
+        let path = (projectRoot as NSString).standardizingPath
+        let held = [heldRunConfigurations] + ProjectWindows.shared.open.map(\.heldRunConfigurations)
+        let manager = held.lazy.compactMap { $0 }.first { $0.projectPath == path }
+            ?? RunConfigurationManager(projectRoot: path, detectConfigurations: detectRunConfigurations)
+        heldRunConfigurations = manager
+        return manager
+    }
 
     private var isWindowClosed = false
     /// The user was asked about this window's unsaved files.
@@ -79,6 +105,7 @@ final class EditorServices: ObservableObject {
         if let window { ProjectWindows.shared.remove(window) }
         // Nobody can follow or stop a reply whose window is gone.
         if conversation.isProcessing { conversation.cancelCurrentOperation() }
+        terminalTabManager.endAll()
         // Quitting must not ask again about edits just given up, but has to
         // about those nobody was asked about.
         if didAnswerForEdits {
@@ -110,6 +137,7 @@ extension EditorView {
     var harnNotebook: HarnNotebook { services.harnNotebook }
     var harnNotebookRunner: HarnNotebookRunner { services.harnNotebookRunner }
     var caret: EditorCaret { services.caret }
+    var runConfigurations: RunConfigurationManager? { fileSystem.rootPath.map { services.runConfigurations(in: $0) } }
     var openDocuments: OpenDocuments { services.documents }
     var selectedFilePath: String? {
         get { services.selection.path }

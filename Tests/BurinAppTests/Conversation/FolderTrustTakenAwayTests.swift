@@ -283,7 +283,7 @@ final class FolderTrustTakenAwayTests: XCTestCase {
         let (manager, standIn) = try await startableConversation()
         let (waiting, goOn) = (standIn.folder.appendingPathComponent("waiting"), standIn.folder.appendingPathComponent("go-on"))
         let hook = standIn.folder.appendingPathComponent("hook.sh")
-        try "#!/bin/sh\ntouch '\(waiting.path)'\nwhile [ ! -e '\(goOn.path)' ]; do sleep 0.05; done\n"
+        try "#!/bin/sh\ntrap '' TERM HUP INT\necho $$ > '\(waiting.path)'\nwhile [ ! -e '\(goOn.path)' ]; do sleep 0.05; done\n"
             .write(to: hook, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hook.path)
         let settings = project("one").appendingPathComponent(".burin/settings.json")
@@ -295,10 +295,15 @@ final class FolderTrustTakenAwayTests: XCTestCase {
         addTeardownBlock { @MainActor in HooksService.shared.loadHooks(projectRoot: "", workspaceTrust: .untrusted) }
 
         XCTAssertTrue(manager.startTurn("test", images: [], contentBlocks: []))
-        await expect("the hook runs", of: manager) { FileManager.default.fileExists(atPath: waiting.path) }
+        var running: Int32?
+        await expect("the hook runs", of: manager) {
+            running = (try? String(contentsOf: waiting, encoding: .utf8)).flatMap { Int32($0.dropLast()) }
+            return running != nil
+        }
         terminal.setTrustLevel(.untrusted, forProjectRoot: project("one").path)
         await expect("the reply stops") { !manager.isProcessing && !manager.admittingTurn }
         XCTAssertTrue(manager.isToldWhy)
+        if let running { await expect("the hook ends", within: 2) { kill(running, 0) != 0 } }
         try Data().write(to: goOn)
         try await Task.sleep(for: .seconds(2))
         XCTAssertEqual(standIn.requests, [], "a program ran for a reply that was stopped")

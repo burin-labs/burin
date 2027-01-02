@@ -123,5 +123,8 @@
   "Time limit reached": "Límite de tiempo alcanzado",
   "{provider} rejected your API key. Replace it using {keyLocation}, or {modelAction}, then resend the message.": "{provider} rechazó tu clave de API. Puedes reemplazarla en {keyLocation} o {modelAction}; después vuelve a enviar el mensaje.",
   "{provider} rejected your API key. Replace it or change models.": "{provider} rechazó tu clave de API. Reemplázala o cambia de modelo.",
-  "The model provider": "El proveedor del modelo"
+  "The model provider": "El proveedor del modelo",
+  "Stopped at the step limit.": "Se detuvo al alcanzar el límite de pasos.",
+  "The run ended, but its checks did not pass.": "La ejecución terminó, pero sus comprobaciones no pasaron.",
+  " `{command}` still fails.": " `{command}` sigue fallando."
 }

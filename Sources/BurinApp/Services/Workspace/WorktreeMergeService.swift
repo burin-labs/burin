@@ -37,7 +37,7 @@ enum WorktreeMergeService {
         guard fm.fileExists(atPath: sourceDir) else { return 0 }
 
         do {
-            try fm.createDirectory(atPath: destDir, withIntermediateDirectories: true)
+            try ProjectHousekeeping.makeFolder(".burin/experience-bank", in: mainProjectRoot)
         } catch {
             AppLogger.shared.warn("worktree_merge_eb_create_dir_failed", data: [
                 "dir": destDir,
@@ -65,7 +65,8 @@ enum WorktreeMergeService {
             guard !fm.fileExists(atPath: destPath) else { continue }
 
             do {
-                try fm.copyItem(atPath: sourcePath, toPath: destPath)
+                let trajectory = try Data(contentsOf: URL(fileURLWithPath: sourcePath))
+                try ProjectHousekeeping.write(trajectory, to: ".burin/experience-bank/\(file)", in: mainProjectRoot)
                 copied += 1
             } catch {
                 AppLogger.shared.warn("worktree_merge_eb_failed", data: [

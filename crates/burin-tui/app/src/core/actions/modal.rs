@@ -623,6 +623,20 @@ fn apply_model_picker_choice(
     Ok(())
 }
 
+/// Page the open list. A model family's small grid has no pages.
+pub(super) fn page_list(app: &mut App, down: bool) {
+    let list = match app.model_picker.as_mut() {
+        Some(models) if models.is_family_open() => None,
+        Some(models) => Some(models.landing_mut()),
+        None => app.picker.as_mut(),
+    };
+    match list {
+        Some(list) if down => list.page_down(),
+        Some(list) => list.page_up(),
+        None => {}
+    }
+}
+
 /// Dismiss the active modal/overlay (Esc). An approval dismissal sends the
 /// canonical `cancelled` permission outcome so the engine's blocked waiter
 /// unblocks (a dropped modal must never hang the turn); an overlay just closes.

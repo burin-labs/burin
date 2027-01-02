@@ -147,6 +147,14 @@ public struct ContextDigestManifest: Codable, Equatable, Sendable {
             }
     }
 
+    static let folder = ".burin/context-digests"
+
+    /// The listed digests. A downloaded project can bring its own list, so only
+    /// plain names count, which cannot lead out of the folder.
+    var ownFiles: [String] {
+        files.filter { $0.hasSuffix(".md") && !$0.contains("/") && !$0.contains("..") }
+    }
+
     public static func path(projectRoot: String) -> String {
         (projectRoot as NSString)
             .appendingPathComponent(".burin/context-digests/\(fileName)")
@@ -163,15 +171,11 @@ public struct ContextDigestManifest: Codable, Equatable, Sendable {
     }
 
     public func save(projectRoot: String) throws {
-        let path = Self.path(projectRoot: projectRoot)
-        let dir = (path as NSString).deletingLastPathComponent
-        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
         let data = try encoder.encode(self)
-        try data.write(to: URL(fileURLWithPath: path), options: [.atomic])
+        try ProjectHousekeeping.write(data, to: "\(Self.folder)/\(Self.fileName)", in: projectRoot)
     }
 
     public func currentArtifactFiles(

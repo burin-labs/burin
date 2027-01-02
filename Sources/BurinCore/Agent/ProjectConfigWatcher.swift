@@ -278,7 +278,7 @@ public final class ProjectConfigWatcher: @unchecked Sendable {
             // in the person's project, and it is what failed on a hosted
             // Linux runner.
             let outcome = self.runLivenessProbe(writing: probeFile)
-            try? FileManager.default.removeItem(at: probeFile)
+            try? ProjectHousekeeping.removeFile(".burin/watch-probe", in: self.projectRoot)
             // Clean up regardless, publish only if the session is still live.
             // The probe file must not survive a stop; the verdict must not.
             guard !self.stopped.withLock({ $0 }) else { return }
@@ -316,6 +316,8 @@ public final class ProjectConfigWatcher: @unchecked Sendable {
             // supposed to be measuring, and a Linux negative control proved
             // exactly that: the liveness check passed with the
             // probe-directory watch removed.
+            // For the same reason this is a plain write, after a look for a link.
+            if let link = ProjectHousekeeping.link(on: ".burin/watch-probe", in: projectRoot) { throw link }
             try Data(UUID().uuidString.utf8).write(to: probeFile)
         } catch {
             // Cannot probe, so cannot claim liveness. A read-only or missing

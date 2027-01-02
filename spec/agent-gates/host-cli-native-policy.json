@@ -17,27 +17,6 @@
     "verdict": "KEEP-with-expiry"
   },
   {
-    "default": "unset/false; explicit smart_model also arms target condition",
-    "evidence": "STATIC ONLY. Literal producer/consumer trace in immutable source; not an observed execution. Defaults and reads refer to immutable 9aa0d76e88c75b289815ff6fafe71c661bcaa1b5. No runtime firing or efficacy observation. Additional reviewed source: [{'file': 'Sources/BurinCore/Resources/pipelines/lib/host/feature-flags.harn', 'line': 1969, 'reader': 'pub fn escalation_target_configured'}]",
-    "expiry": "2026-09-20",
-    "kind": "environment",
-    "layer": "runner",
-    "name": "BURIN_SMART_ESCALATION",
-    "reachability": "unknown",
-    "readers": [
-      {
-        "file": "Sources/BurinCore/Resources/pipelines/lib/runtime/smart-escalation.harn",
-        "reader": "get"
-      },
-      {
-        "file": "Sources/BurinCore/Resources/pipelines/lib/host/feature-flags.harn",
-        "reader": "get"
-      }
-    ],
-    "reason": "Replace duplicate arming vocabulary with one typed routing policy after callers migrate; current active behavior cannot be removed as an alias alone.",
-    "verdict": "KEEP-with-expiry"
-  },
-  {
     "default": "unified_loop_auto_compact_policy(harness, mode)",
     "evidence": "STATIC ONLY: actual structural capture at the production CLI declaration or pipeline/host assembly below. No runtime activation was measured.",
     "expiry": "2026-09-20",

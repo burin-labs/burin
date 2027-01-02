@@ -15,8 +15,6 @@ import LSPClient
 @main
 struct BurinCodeApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
-    @StateObject private var recentProjects = RecentProjectsManager.shared
-    @StateObject private var transcriptDensity = TranscriptDensityStore.shared
     @ObservedObject private var appUpdater = NativeAppUpdater.shared
     private let launchOptions = FirstRunLaunchOptions.current
 
@@ -28,7 +26,7 @@ struct BurinCodeApp: App {
         // macOS 14 — they wait for state restoration or an explicit open.
         // After `pkill -KILL` (no graceful save), restoration silently no-ops
         // and the app sits in its run loop with no window or Dock icon.
-        WindowGroup(for: String?.self) { $projectPath in
+        WindowGroup(id: ProjectWindows.sceneID, for: String?.self) { $projectPath in
             EditorView(initialProjectPath: projectPath ?? nil, launchOptions: launchOptions)
                 // (`projectPath ?? nil` is intentional — the binding is
                 // `String??`, the outer optional comes from the binding
@@ -57,69 +55,8 @@ struct BurinCodeApp: App {
 
         .commands {
             // File menu
-            CommandGroup(after: .newItem) {
-                menuItem(notification: .openFolder, shortcut: "o")
-                Button(L10n.Worktrees.addWorkspaceRoot) {
-                    NotificationCenter.default.post(name: .addRootToWorkspace, object: nil)
-                }
-                Button(L10n.Worktrees.reanchorWorkspace) {
-                    NotificationCenter.default.post(name: .reanchorWorkspace, object: nil)
-                }
-                Button(L10n.Menu.openRepoWithHandoff) {
-                    NotificationCenter.default.post(name: .openRepoWithHandoff, object: nil)
-                }
-
-                Menu(L10n.Menu.recentProjects) {
-                    if recentProjects.recentProjects.isEmpty {
-                        Text(L10n.Menu.noRecentProjects)
-                            .foregroundColor(.secondary)
-                    } else {
-                        ForEach(recentProjects.recentProjects.prefix(10)) { project in
-                            Button(action: {
-                                NotificationCenter.default.post(
-                                    name: .openRecentProject,
-                                    object: nil,
-                                    userInfo: ["path": project.path]
-                                )
-                            }, label: {
-                                Text(project.name)
-                            })
-                        }
-
-                        Divider()
-
-                        Button(L10n.Menu.clearRecentProjects) {
-                            recentProjects.clearAll()
-                        }
-                    }
-                }
-
-                Divider()
-
-                menuItem(notification: .newProject, shortcut: "n", modifiers: [.command, .shift])
-                menuItem(notification: .newFile, shortcut: "n")
-
-                Divider()
-
-                menuItem(notification: .closeTab, shortcut: "w")
-
-                Divider()
-
-                menuItem(notification: .saveFile, shortcut: "s")
-                menuItem(notification: .saveAllFiles, shortcut: "s", modifiers: [.command, .shift])
-                Button(L10n.Menu.revealProjectInFinder) {
-                    NotificationCenter.default.post(name: .revealProjectInFinder, object: nil)
-                }
-
-                Divider()
-
-                // Import Pack — surfaces the `.harnpack` import flow (#909).
-                // No keyboard shortcut by default; users invoke via the
-                // menu. Chat-driven `/import-pack` uses the Rust TUI command
-                // surface and the same Harn preview/run contract.
-                Button(L10n.Menu.importPack) {
-                    NotificationCenter.default.post(name: .openImportPackPicker, object: nil)
-                }
+            CommandGroup(replacing: .newItem) {
+                FileMenuItems()
             }
 
             // Edit menu additions
@@ -132,94 +69,17 @@ struct BurinCodeApp: App {
 
             // View menu
             CommandGroup(after: .toolbar) {
-                menuItem(notification: .toggleFileSidebar, shortcut: "s", modifiers: [.command, .control])
-                menuItem(notification: .toggleTerminal, shortcut: "`")
-                menuItem(notification: .newTerminalTab, shortcut: "t", modifiers: [.command, .shift])
-                menuItem(notification: .toggleSidebar, shortcut: "b")
-                menuItem(notification: .toggleBlame, shortcut: "b", modifiers: [.command, .option])
-                menuItem(notification: .toggleDiffView, shortcut: "d", modifiers: [.command, .shift])
-
-                Divider()
-
-                transcriptDensityMenu
-
-                Divider()
-
-                menuItem(notification: .toggleDebugBar, shortcut: "d", modifiers: [.command, .option])
-                menuItem(notification: .toggleSessionPane, shortcut: "s", modifiers: [.command, .option])
-                menuItem(notification: .showHarnLogs, shortcut: "l", modifiers: [.command, .option])
-                menuItem(notification: .togglePerformanceOverlay, shortcut: "p", modifiers: [.command, .option])
-
-                Divider()
-
-                menuItem(notification: .zoomIn, shortcut: "+")
-                menuItem(notification: .zoomOut, shortcut: "-")
-                menuItem(notification: .zoomReset, shortcut: "0")
-
-                Divider()
-
-                menuItem(notification: .splitEditorRight, shortcut: "\\")
-                menuItem(notification: .splitEditorDown, shortcut: "\\", modifiers: [.command, .shift])
+                ViewMenuItems()
             }
 
             // Source Control menu
             CommandMenu("Source Control") {
-                menuItem(notification: .gitCommit, shortcut: "c", modifiers: [.command, .shift])
-                menuItem(notification: .gitPush, shortcut: "u", modifiers: [.command, .shift])
-
-                Button(L10n.Menu.pull) {
-                    NotificationCenter.default.post(name: .gitPull, object: nil)
-                }
-
-                Divider()
-
-                // Cmd+Shift+D belongs to View > Toggle diff view, for the same
-                // reason as Send selection to AI above (#6246).
-                menuItem(notification: .projectDiff, shortcut: "d", modifiers: [.command, .shift, .option])
-                Button(L10n.Menu.reviewAgentChanges) {
-                    NotificationCenter.default.post(name: .openAgentReview, object: nil)
-                }
-
-                Divider()
-
-                Button(L10n.Menu.manageWorktrees) {
-                    NotificationCenter.default.post(name: .manageWorktrees, object: nil)
-                }
+                SourceControlMenuItems()
             }
 
             // AI menu
             CommandMenu("AI") {
-                menuItem(notification: .focusAIChat, shortcut: "l")
-                // Cmd+Option+L belongs to View > Show output. AppKit delivers a
-                // duplicated key equivalent to one menu item, so sharing the chord
-                // left this one advertising a shortcut that never fired (#6246).
-                menuItem(notification: .sendSelectionToAI, shortcut: "l", modifiers: [.command, .control])
-                menuItem(notification: .inlineAIEdit, shortcut: "k")
-                menuItem(notification: .exportConversation, shortcut: "e", modifiers: [.command, .shift])
-
-                Divider()
-
-                menuItem(notification: .focusAgentPane1, shortcut: "1")
-                menuItem(notification: .focusAgentPane2, shortcut: "2")
-                menuItem(notification: .focusAgentPane3, shortcut: "3")
-                menuItem(notification: .focusAgentPane4, shortcut: "4")
-
-                Divider()
-
-                Button(L10n.Menu.analyzeProjectConventions) {
-                    NotificationCenter.default.post(name: .analyzeProjectConventions, object: nil)
-                }
-
-                Button(L10n.Menu.planMode) {
-                    NotificationCenter.default.post(name: .startPlanMode, object: nil)
-                }
-
-                Divider()
-
-                LocalAgentAttachMenuButton()
-                if FeatureFlags.shared.isVisible(.ipadCompanion) {
-                    CompanionMenuButton()
-                }
+                AIMenuItems()
             }
 
             CommandMenu("Debug") { DebugMenuItems() }
@@ -227,16 +87,12 @@ struct BurinCodeApp: App {
             // Settings
             CommandGroup(replacing: .appSettings) {
                 menuItem(notification: .openSettings, shortcut: ",")
-                Button(L10n.Menu.browseExtensions) {
-                    NotificationCenter.default.post(name: .extensionBrowser, object: nil)
-                }
+                commandItem(L10n.Menu.browseExtensions, notification: .extensionBrowser)
             }
         }
         .commands {
             CommandGroup(replacing: .appInfo) {
-                Button(L10n.StatusBar.about) {
-                    NotificationCenter.default.post(name: .showAbout, object: nil)
-                }
+                commandItem(L10n.StatusBar.about, notification: .showAbout)
                 if appUpdater.isConfigured {
                     Button(L10n.Menu.checkForUpdates, action: appUpdater.checkForUpdates)
                         .disabled(!appUpdater.canCheckForUpdates)
@@ -244,33 +100,14 @@ struct BurinCodeApp: App {
             }
 
             CommandMenu("Run") {
-                menuItem(notification: .runSelectedConfiguration, shortcut: "r")
-                menuItem(notification: .runLastBuildCommand, shortcut: "b", modifiers: [.command, .shift])
-                Button(L10n.Menu.editRunConfigurations) {
-                    NotificationCenter.default.post(name: .editRunConfigurations, object: nil)
-                }
+                RunMenuItems()
             }
 
             // Help (here because the first `.commands` block is at SwiftUI's
             // ten-item builder limit)
             CommandGroup(after: .help) {
-                Button(L10n.ReportProblem.menuItem) {
-                    NotificationCenter.default.post(name: .reportProblem, object: nil)
-                }
+                commandItem(L10n.ReportProblem.menuItem, notification: .reportProblem)
             }
-        }
-    }
-
-    /// View → Transcript Density: the three levels as radio items, plus the
-    /// cycling command that carries the shortcut. The radio items read the live
-    /// store so the check mark follows a change made from the toolbar or the
-    /// TUI. `⌘⌥T` rather than the design document's `⌘⇧D`: that chord is
-    /// Toggle Diff View, and T echoes the terminal app's `ctrl+t`.
-    private var transcriptDensityMenu: some View {
-        Menu(L10n.TranscriptDensity.title) {
-            TranscriptDensityMenuItems(store: transcriptDensity)
-            Divider()
-            menuItem(notification: .cycleTranscriptDensity, shortcut: "t", modifiers: [.command, .option])
         }
     }
 
@@ -355,6 +192,188 @@ func menuItem(
     CommandMenuItem(name: name, defaultKey: CommandKey(key: key, modifiers: modifiers))
 }
 
+/// A menu item without a key, which the catalog does not name.
+@MainActor
+func commandItem(_ title: String, notification name: Notification.Name) -> CommandMenuItem {
+    CommandMenuItem(title: title, name: name, defaultKey: nil)
+}
+
+/// The File menu down to Import. The system's New Window would take Command-N.
+struct FileMenuItems: View {
+    @ObservedObject private var recentProjects = RecentProjectsManager.shared
+    @ObservedObject private var windows = ProjectWindows.shared
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Button(L10n.Menu.newWindow) { openWindow(id: ProjectWindows.sceneID) }
+        menuItem(notification: .openFolder, shortcut: "o")
+        commandItem(L10n.Worktrees.addWorkspaceRoot, notification: .addRootToWorkspace)
+        commandItem(L10n.Worktrees.reanchorWorkspace, notification: .reanchorWorkspace)
+        commandItem(L10n.Menu.openRepoWithHandoff, notification: .openRepoWithHandoff)
+
+        Menu(L10n.Menu.recentProjects) {
+            if recentProjects.recentProjects.isEmpty {
+                Text(L10n.Menu.noRecentProjects)
+                    .foregroundColor(.secondary)
+            } else {
+                ForEach(recentProjects.recentProjects.prefix(10)) { project in
+                    Button(action: {
+                        NotificationCenter.default.post(
+                            name: .openRecentProject,
+                            object: nil,
+                            userInfo: ["path": project.path]
+                        )
+                    }, label: {
+                        Text(project.name)
+                    })
+                }
+                .disabled(!MenuCommand.isTaken(.openRecentProject))
+
+                Divider()
+
+                Button(L10n.Menu.clearRecentProjects) {
+                    recentProjects.clearAll()
+                }
+            }
+        }
+
+        Divider()
+
+        menuItem(notification: .newProject, shortcut: "n", modifiers: [.command, .shift])
+        menuItem(notification: .newFile, shortcut: "n")
+
+        Divider()
+
+        menuItem(notification: .closeTab, shortcut: "w")
+
+        Divider()
+
+        menuItem(notification: .saveFile, shortcut: "s")
+        menuItem(notification: .saveAllFiles, shortcut: "s", modifiers: [.command, .shift])
+        commandItem(L10n.Menu.revealProjectInFinder, notification: .revealProjectInFinder)
+
+        Divider()
+
+        // Import Pack — surfaces the `.harnpack` import flow (#909).
+        // No keyboard shortcut by default; users invoke via the
+        // menu. Chat-driven `/import-pack` uses the Rust TUI command
+        // surface and the same Harn preview/run contract.
+        commandItem(L10n.Menu.importPack, notification: .openImportPackPicker)
+    }
+}
+
+/// Burin's part of the View menu.
+struct ViewMenuItems: View {
+    @ObservedObject private var transcriptDensity = TranscriptDensityStore.shared
+
+    var body: some View {
+        menuItem(notification: .toggleFileSidebar, shortcut: "s", modifiers: [.command, .control])
+        menuItem(notification: .toggleTerminal, shortcut: "`", modifiers: .control)
+        menuItem(notification: .newTerminalTab, shortcut: "t", modifiers: [.command, .shift])
+        menuItem(notification: .toggleSidebar, shortcut: "b")
+        menuItem(notification: .toggleBlame, shortcut: "b", modifiers: [.command, .option])
+        menuItem(notification: .toggleDiffView, shortcut: "d", modifiers: [.command, .shift])
+
+        Divider()
+
+        transcriptDensityMenu
+
+        Divider()
+
+        commandItem(L10n.Menu.showDebugBar, notification: .toggleDebugBar)
+        menuItem(notification: .toggleSessionPane, shortcut: "s", modifiers: [.command, .option])
+        menuItem(notification: .showHarnLogs, shortcut: "l", modifiers: [.command, .option])
+        menuItem(notification: .togglePerformanceOverlay, shortcut: "p", modifiers: [.command, .option])
+
+        Divider()
+
+        menuItem(notification: .zoomIn, shortcut: "+")
+        menuItem(notification: .zoomOut, shortcut: "-")
+        menuItem(notification: .zoomReset, shortcut: "0")
+
+        Divider()
+
+        menuItem(notification: .splitEditorRight, shortcut: "\\")
+        menuItem(notification: .splitEditorDown, shortcut: "\\", modifiers: [.command, .shift])
+    }
+
+    /// View → Transcript Density: the three levels as radio items, plus the
+    /// cycling command that carries the shortcut. The radio items read the live
+    /// store so the check mark follows a change made from the toolbar or the
+    /// TUI. `⌘⌥T` rather than the design document's `⌘⇧D`: that chord is
+    /// Toggle Diff View, and T echoes the terminal app's `ctrl+t`.
+    private var transcriptDensityMenu: some View {
+        Menu(L10n.TranscriptDensity.title) {
+            TranscriptDensityMenuItems(store: transcriptDensity)
+            Divider()
+            menuItem(notification: .cycleTranscriptDensity, shortcut: "t", modifiers: [.command, .option])
+        }
+    }
+}
+
+/// Commits, pushes and compares.
+struct SourceControlMenuItems: View {
+    var body: some View {
+        menuItem(notification: .gitCommit, shortcut: "c", modifiers: [.command, .shift])
+        menuItem(notification: .gitPush, shortcut: "u", modifiers: [.command, .shift])
+
+        commandItem(L10n.Menu.pull, notification: .gitPull)
+
+        Divider()
+
+        // Cmd+Shift+D belongs to View > Toggle diff view, for the same
+        // reason as Send selection to AI above (#6246).
+        menuItem(notification: .projectDiff, shortcut: "d", modifiers: [.command, .shift, .option])
+        commandItem(L10n.Menu.reviewAgentChanges, notification: .openAgentReview)
+
+        Divider()
+
+        commandItem(L10n.Menu.manageWorktrees, notification: .manageWorktrees)
+    }
+}
+
+/// The assistant and its chats.
+struct AIMenuItems: View {
+    var body: some View {
+        menuItem(notification: .focusAIChat, shortcut: "l")
+        // Cmd+Option+L belongs to View > Show output. AppKit delivers a
+        // duplicated key equivalent to one menu item, so sharing the chord
+        // left this one advertising a shortcut that never fired (#6246).
+        menuItem(notification: .sendSelectionToAI, shortcut: "l", modifiers: [.command, .control])
+        menuItem(notification: .inlineAIEdit, shortcut: "k")
+        menuItem(notification: .exportConversation, shortcut: "e", modifiers: [.command, .shift])
+
+        Divider()
+
+        menuItem(notification: .focusAgentPane1, shortcut: "1")
+        menuItem(notification: .focusAgentPane2, shortcut: "2")
+        menuItem(notification: .focusAgentPane3, shortcut: "3")
+        menuItem(notification: .focusAgentPane4, shortcut: "4")
+
+        Divider()
+
+        commandItem(L10n.Menu.analyzeProjectConventions, notification: .analyzeProjectConventions)
+
+        commandItem(L10n.Menu.planMode, notification: .startPlanMode)
+
+        Divider()
+
+        LocalAgentAttachMenuButton()
+        if FeatureFlags.shared.isVisible(.ipadCompanion) {
+            CompanionMenuButton()
+        }
+    }
+}
+
+/// Runs and builds the project.
+struct RunMenuItems: View {
+    var body: some View {
+        menuItem(notification: .runSelectedConfiguration, shortcut: "r")
+        menuItem(notification: .runLastBuildCommand, shortcut: "b", modifiers: [.command, .shift])
+        commandItem(L10n.Menu.editRunConfigurations, notification: .editRunConfigurations)
+    }
+}
+
 /// Burin's part of the Edit menu, below Paste.
 struct EditMenuItems: View {
     var body: some View {
@@ -409,9 +428,7 @@ struct GoMenuItems: View {
 
         Divider()
 
-        Button(L10n.Menu.burinHome) {
-            NotificationCenter.default.post(name: .openHomeDashboard, object: nil)
-        }
+        commandItem(L10n.Menu.burinHome, notification: .openHomeDashboard)
         if FeatureFlags.shared.isVisible(.workbenchPortal) {
             Button("Open Workbench Portal") {
                 BurinWorkbenchPortalLauncher.openInBrowser()
@@ -426,10 +443,8 @@ struct DebugMenuItems: View {
     @ObservedObject var debugger: DebugManager = .shared
 
     var body: some View {
-        Button(L10n.Menu.debugCurrentFile) {
-            NotificationCenter.default.post(name: .debugPlayCurrent, object: nil)
-        }
-        .disabled(debugger.isDebugging)
+        commandItem(L10n.Menu.debugCurrentFile, notification: .debugPlayCurrent)
+            .disabled(debugger.isDebugging)
 
         Divider()
 
@@ -455,9 +470,7 @@ struct DebugMenuItems: View {
         if FeatureFlags.shared.isVisible(.debugMenu) {
             Divider()
             menuItem(notification: .openHarnNotebook, shortcut: "h", modifiers: [.command, .shift])
-            Button(L10n.Menu.showEngineVersion) {
-                NotificationCenter.default.post(name: .showEngineVersion, object: nil)
-            }
+            commandItem(L10n.Menu.showEngineVersion, notification: .showEngineVersion)
         }
     }
 }
@@ -723,6 +736,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
     func applicationWillFinishLaunching(_ notification: Notification) {
         ProcessSignalSupport.ignoreSIGPIPE()
 
+        // Every program the app starts inherits this: chats, language servers,
+        // debuggers and git.
+        setenv("PATH", ExecutableResolver.completedPath(), 1)
+
         // Apply the persisted conversation-language preference before
         // SwiftUI initializes any view — Foundation reads AppleLanguages
         // exactly once when bundles resolve their first localized string,
@@ -768,6 +785,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
                 )
             }
         }
+
+        NotificationManager.shared.reportLinkedFolders()
 
         // Register bundled fonts (e.g. JetBrains Mono Nerd Font)
         FontManager.shared.registerBundledFonts()

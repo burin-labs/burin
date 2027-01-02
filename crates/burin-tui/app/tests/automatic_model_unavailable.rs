@@ -16,9 +16,9 @@ fn no_eligible_hosted_or_installed_local_model_is_a_typed_refusal() {
         variant["automatic_eligibility"] = Value::Null;
     }
     let canary = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    canary.set_nonblocking(true).unwrap();
     let probe = std::net::TcpStream::connect(canary.local_addr().unwrap()).unwrap();
     let (accepted, _) = canary.accept().unwrap();
+    canary.set_nonblocking(true).unwrap();
     drop((probe, accepted));
     let endpoint = format!("http://{}", canary.local_addr().unwrap());
     for provider in catalog["providers"].as_array_mut().unwrap() {

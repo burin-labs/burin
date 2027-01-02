@@ -123,5 +123,8 @@
   "Time limit reached": "已达到时间上限",
   "{provider} rejected your API key. Replace it using {keyLocation}, or {modelAction}, then resend the message.": "{provider} 拒绝了你的 API 密钥。请通过{keyLocation}替换密钥，或{modelAction}，然后重新发送消息。",
   "{provider} rejected your API key. Replace it or change models.": "{provider} 拒绝了你的 API 密钥。请替换密钥或更换模型。",
-  "The model provider": "模型提供商"
+  "The model provider": "模型提供商",
+  "Stopped at the step limit.": "已达到步骤上限并停止。",
+  "The run ended, but its checks did not pass.": "运行已结束，但检查未通过。",
+  " `{command}` still fails.": " `{command}` 仍然失败。"
 }

@@ -364,7 +364,6 @@ final class NativeEditorTextView: NSTextView {
     /// the reader away from what is on screen.
     var isSizingToViewport = false
     private var focusTransitionVersion: UInt = 0
-    private var additionalInsertionPointRects: [NSRect] = []
     private var lastAccessibilitySelectionSummary: String?
     override var isFlipped: Bool { true }
 
@@ -519,41 +518,6 @@ final class NativeEditorTextView: NSTextView {
             pulse.color.withAlphaComponent(0.18).setFill()
             band.fill()
         }
-    }
-
-    override func drawInsertionPoint(in rect: NSRect, color: NSColor, turnedOn flag: Bool) {
-        super.drawInsertionPoint(in: rect, color: color, turnedOn: flag)
-        guard flag else {
-            for rect in additionalInsertionPointRects {
-                setNeedsDisplay(rect.insetBy(dx: -2, dy: -2))
-            }
-            additionalInsertionPointRects = []
-            return
-        }
-
-        let primary = selectedRange()
-        let extraCaretRanges = burinSelectedRanges
-            .filter { $0.length == 0 && $0 != primary }
-            .prefix(NativeEditorSelectionEngine.maximumSelectionCount)
-        guard !extraCaretRanges.isEmpty else { return }
-
-        color.setFill()
-        additionalInsertionPointRects = extraCaretRanges.compactMap { caretRange in
-            guard let caretRect = insertionPointRect(for: caretRange) else { return nil }
-            caretRect.fill()
-            return caretRect
-        }
-    }
-
-    private func insertionPointRect(for range: NSRange) -> NSRect? {
-        guard let window else { return nil }
-        var actualRange = NSRange(location: 0, length: 0)
-        let screenRect = firstRect(forCharacterRange: range, actualRange: &actualRange)
-        guard !screenRect.isEmpty else { return nil }
-        let windowRect = window.convertFromScreen(screenRect)
-        var localRect = convert(windowRect, from: nil)
-        localRect.size.width = max(1.5, localRect.size.width)
-        return localRect
     }
 
     /// Compute the full-row rect for a 1-based line number, in text-view

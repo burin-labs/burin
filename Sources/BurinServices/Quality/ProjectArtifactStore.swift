@@ -90,42 +90,11 @@ public enum ProjectArtifactStore {
     /// failure (logged, never throws).
     @discardableResult
     static func appendJSONLine(_ line: String, fileName: String, projectRoot: String) -> Bool {
-        let directory = BurinGitignoreManager.projectBurinDirectoryURL(projectRoot: projectRoot)
         do {
-            try BurinGitignoreManager.ensureProjectBurinDirectory(projectRoot: projectRoot)
-        } catch {
-            projectArtifactLog.error("Failed to create artifact directory (code \((error as NSError).code))")
-            return false
-        }
-        return appendLine(line, to: directory.appendingPathComponent(fileName))
-    }
-
-    @discardableResult
-    private static func appendLine(_ line: String, to url: URL) -> Bool {
-        let text = line + "\n"
-        if FileManager.default.fileExists(atPath: url.path) {
-            do {
-                let handle = try FileHandle(forWritingTo: url)
-                defer {
-                    do {
-                        try handle.close()
-                    } catch {
-                        projectArtifactLog.error("Failed to close artifact handle (code \((error as NSError).code))")
-                    }
-                }
-                _ = try handle.seekToEnd()
-                try handle.write(contentsOf: Data(text.utf8))
-                return true
-            } catch {
-                projectArtifactLog.error("Failed to append artifact record (code \((error as NSError).code))")
-                return false
-            }
-        }
-        do {
-            try text.write(to: url, atomically: true, encoding: .utf8)
+            try ProjectHousekeeping.append(Data((line + "\n").utf8), to: ".burin/\(fileName)", in: projectRoot)
             return true
         } catch {
-            projectArtifactLog.error("Failed to write initial artifact record (code \((error as NSError).code))")
+            projectArtifactLog.error("Failed to append artifact record (code \((error as NSError).code))")
             return false
         }
     }
