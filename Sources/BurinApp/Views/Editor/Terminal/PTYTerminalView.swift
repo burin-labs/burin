@@ -136,15 +136,17 @@ final class TerminalContainerView: NSView {
 
     override var mouseDownCanMoveWindow: Bool { false }
 
-    /// The one in front gets the keyboard when it is shown.
+    /// The one in front gets the keyboard when it is shown, and so does one
+    /// that replaces a terminal with the keyboard.
     func show(_ terminal: ShellTerminalView, isInFront: Bool = true, didLayOut: @escaping () -> Void) {
         self.didLayOut = didLayOut
         guard terminal.superview !== self else { return }
+        let takesKeyboard = isInFront || (self.terminal.map { window?.firstResponder === $0 } ?? false)
         if let old = self.terminal, old.superview === self { old.removeFromSuperview() }
         self.terminal = terminal
         addSubview(terminal)
         needsLayout = true
-        if isInFront { terminal.takeKeyboard() }
+        if takesKeyboard { terminal.takeKeyboard() }
     }
 
     override func setFrameSize(_ newSize: NSSize) {
