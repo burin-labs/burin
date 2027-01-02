@@ -48,9 +48,7 @@ final class OutsideRequestTests: XCTestCase {
     }
 
     func testAProjectOpensInItsWindowOrAnEmptyOneOrANewOne() throws {
-        let one = try open()
-        one.open("notes.txt")
-        one.services.documents.all[one.path("notes.txt")]?.change(to: "edited", basedOn: "text")
+        let one = try openWithUnsavedText()
         one.services.conversation.runtimeState.isProcessing = true
         defer { one.services.conversation.runtimeState.isProcessing = false }
         let question = LeaveProjectQuestion.ask
@@ -76,6 +74,40 @@ final class OutsideRequestTests: XCTestCase {
         }
         XCTAssertEqual(one.services.documents.all[one.path("notes.txt")]?.content, "edited")
         XCTAssertTrue(one.services.conversation.isProcessing, "its reply was stopped")
+        one.services.documents.all[one.path("notes.txt")]?.discardEdits()
+    }
+
+    /// The new project stays "opening", so that no task starts.
+    func testAFileAndATaskOfAnotherProjectLeaveUnsavedTextAlone() throws {
+        let one = try openWithUnsavedText()
+        let question = LeaveProjectQuestion.ask
+        defer { LeaveProjectQuestion.ask = question }
+        LeaveProjectQuestion.ask = { files, _ in
+            XCTFail("asked to leave the first project with \(files)")
+            return .cancel
+        }
+        let requests: [(name: String, action: (String) -> SystemIntegrationAction)] = [
+            ("a file", { .openFile(path: $0 + "/notes.txt", projectPath: $0) }),
+            ("a Shortcuts task", { .runAgentTask(prompt: "Go", projectPath: $0, access: .readOnly) }),
+            ("a task link", { .fillMessageBox(text: "Go", projectPath: $0) })
+        ]
+        var expected = [one.directory]
+        for request in requests {
+            let gate = OpeningGate()
+            defer { gate.letGo() }
+            ProjectWindows.shared.openNew = { [unowned self] in openEmpty(heldBy: gate) }
+            let two = try makeFolder()
+            expected.append(two)
+            SystemIntegrationActionHandler.shared.handle(request.action(two.path))
+            expectProjects(expected, front: two, request.name)
+            let conversation = try XCTUnwrap(windows.last).services.conversation
+            XCTAssertEqual(conversation.pendingSystemIntegrationAction?.action, request.action(two.path), request.name)
+            XCTAssertNil(one.services.conversation.pendingSystemIntegrationAction, request.name)
+            XCTAssertEqual(one.fileSystem.rootPath, one.directory.path, request.name)
+            XCTAssertEqual(one.services.documents.all[one.path("notes.txt")]?.content, "edited", request.name)
+            conversation.pendingSystemIntegrationAction = nil
+            conversation.deferredProjectPromptID = nil
+        }
         one.services.documents.all[one.path("notes.txt")]?.discardEdits()
     }
 
@@ -314,14 +346,24 @@ final class OutsideRequestTests: XCTestCase {
 
     // MARK: -
 
+    private func openWithUnsavedText() throws -> MountedEditorWindow {
+        let window = try open()
+        window.open("notes.txt")
+        window.services.documents.all[window.path("notes.txt")]?.change(to: "edited", basedOn: "text")
+        return window
+    }
+
     /// A held project stays "opening" until the gate lets it go on.
-    private func open(beside other: MountedEditorWindow? = nil, isHeld: Bool = false) throws -> MountedEditorWindow {
-        let files = FileSystemModel(preferredLandingScanner: { [gate] _ in
-            if isHeld { gate.pass() }
+    private func folder(heldBy gate: OpeningGate?) -> FileSystemModel {
+        FileSystemModel(preferredLandingScanner: { _ in
+            gate?.pass()
             return nil
         })
+    }
+
+    private func open(beside other: MountedEditorWindow? = nil, isHeld: Bool = false) throws -> MountedEditorWindow {
         let window = try MountedEditorWindow(
-            files: other == nil ? ["notes.txt": "text", "more.txt": "text"] : [:], beside: other, fileSystem: files
+            files: other == nil ? ["notes.txt": "text", "more.txt": "text"] : [:], beside: other, fileSystem: folder(heldBy: isHeld ? gate : nil)
         )
         windows.append(window)
         XCTAssertTrue(window.wait(60) {
@@ -332,12 +374,12 @@ final class OutsideRequestTests: XCTestCase {
     }
 
     /// As macOS makes one, with the start page.
-    private func openEmpty() {
+    private func openEmpty(heldBy gate: OpeningGate? = nil) {
         let files = prompt.isUsed
             ? FileSystemModel(workspaceTrustPrompt: prompt, firstRunHost: FirstRunHost(
                 hostedCredential: { false }, destinationSaved: { false }, saveDestination: { _ in }
             ))
-            : FileSystemModel()
+            : gate == nil ? FileSystemModel() : folder(heldBy: gate)
         XCTAssertNoThrow(windows.append(try MountedEditorWindow(opensProject: false, fileSystem: files)))
     }
 
