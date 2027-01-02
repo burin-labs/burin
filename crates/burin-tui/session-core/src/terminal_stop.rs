@@ -17,9 +17,10 @@
 //! the checkpoint and machine reason, where diagnostic tokens stay searchable.
 
 use crate::{
-    connection_failure_notice, key_rejected_notice, turn_stop_notice, KeyRejectionProvider,
+    connection_failure_notice, key_rejected_notice, turn_stop_notice, with_other_model,
+    KeyRejectionProvider,
 };
-use burin_tui_protocol::{HarnAgentTerminalClass, HarnLlmErrorReason};
+use burin_tui_protocol::{HarnAgentTerminalClass, HarnAgentTerminalKind, HarnLlmErrorReason};
 use serde_json::Value;
 
 use crate::stop_class::{incomplete_reason_summary, StopEvidence};
@@ -131,7 +132,19 @@ impl TerminalStop {
         model_selector: Option<&str>,
     ) -> String {
         self.recovery_advice(model_selector).unwrap_or_else(|| {
-            incomplete_reason_summary(&format!("agent_terminal_{}", self.kind), evidence)
+            let summary =
+                incomplete_reason_summary(&format!("agent_terminal_{}", self.kind), evidence);
+            let model_may_help = matches!(
+                HarnAgentTerminalKind::from_wire(&self.kind),
+                HarnAgentTerminalKind::PolicyNoProgress
+                    | HarnAgentTerminalKind::PolicyThrash
+                    | HarnAgentTerminalKind::ProviderError
+            );
+            if model_selector.is_some() && model_may_help {
+                with_other_model(&summary)
+            } else {
+                summary
+            }
         })
     }
 
