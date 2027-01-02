@@ -143,7 +143,8 @@ extension NativeCodeEditorView.Coordinator {
         ]
         if changesOnePlace.contains(action) { collapseExtraSelections(in: textView) }
         let pos = textView.lspPosition(at: textView.selectedRange.location)
-        let cursorLine = max(0, currentLine(in: textView) - 1)
+        // Counted from 0, as folds are.
+        let cursorLine = MainActor.assumeIsolated { lineIndex.line(at: textView.selectedRange().location) }
 
         switch action {
         case .gotoDefinition:

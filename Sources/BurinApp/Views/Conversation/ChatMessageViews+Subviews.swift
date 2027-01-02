@@ -621,3 +621,22 @@ struct InternalStepView: View {
         }
     }
 }
+
+/// What happened to the person's message instead of a reply, and a way to send it again.
+struct MessageRetryLine: View {
+    let text: String
+    var onRetry: (() -> Void)?
+
+    var body: some View {
+        HStack(spacing: BurinSpacing.sm) {
+            Text(text)
+                .foregroundColor(BurinColors.danger)
+            if let onRetry {
+                Button(L10n.Chat.sendAgain, action: onRetry)
+                    .buttonStyle(.plain)
+                    .plainButtonHover()
+            }
+        }
+        .font(.burin(BurinFontSize.caption))
+    }
+}

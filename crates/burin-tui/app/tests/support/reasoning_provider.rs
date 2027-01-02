@@ -113,8 +113,16 @@ impl Provider {
     /// Decide from the actual request history, including any served prefix.
     #[allow(dead_code)]
     pub fn start_with_run(command: &str) -> Self {
-        assert!(!command.is_empty());
-        Self::start_with_tools(vec![("run", json!({"command": command}))])
+        Self::start_with_runs(&[command])
+    }
+
+    /// One command after the other. Asked to review a command, it approves only
+    /// the first.
+    #[allow(dead_code)]
+    pub fn start_with_runs(commands: &[&str]) -> Self {
+        assert!(commands.iter().all(|command| !command.is_empty()));
+        let run = |command: &&str| ("run", json!({"command": command}));
+        Self::start_with_tools(commands.iter().map(run).collect())
     }
 
     /// Ask for these tools, one per reply, then answer.
@@ -299,6 +307,19 @@ fn reply(
             verdict["goal_assessment"] = json!({"kind":"unknown", "evidence_refs":[]});
         }
         verdict.to_string()
+    } else if properties.is_some_and(|properties| properties.get("risk").is_some()) {
+        let asked = request["messages"].to_string();
+        let refused = calls
+            .iter()
+            .skip(1)
+            .filter_map(|(_, arguments)| arguments["command"].as_str())
+            .any(|later| asked.contains(later));
+        let (risk, authorization) = if refused {
+            ("high", "low")
+        } else {
+            ("low", "high")
+        };
+        json!({"risk":risk, "authorization":authorization, "rationale":"fixture"}).to_string()
     } else {
         "<user_response>ready</user_response><done>##DONE##</done>".to_string()
     };

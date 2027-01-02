@@ -6,7 +6,6 @@
 "Burin could not edit %@. Nothing was changed." = "O Burin não conseguiu editar %@. Nada foi alterado.";
 "Burin stopped this edit because the folder is no longer trusted." = "O Burin interrompeu esta edição porque a pasta não é mais confiável.";
 "The code in %@ changed while Burin was working. Nothing was replaced." = "O código em %@ mudou enquanto o Burin trabalhava. Nada foi substituído.";
-"Open %@ to accept this edit. Nothing was replaced." = "Abra %@ para aceitar esta edição. Nada foi substituído.";
 "A server it started in the background may still be running." = "Um servidor iniciado em segundo plano ainda pode estar em execução.";
 "Code intelligence is off until you trust it." = "A assistência de código fica desativada até você confiar nela.";
 "local agent server" = "servidor de agente local";
@@ -44,8 +43,9 @@
 "See what agents were allowed to do in this project." = "Veja o que os agentes puderam fazer neste projeto.";
 "Show in sidebar" = "Mostrar na barra lateral";
 "Show which files a rewind restores and ask first, or rewind straight away. A rewind that would keep a file or cannot undo something still asks." = "Mostra quais arquivos o retrocesso restaura e pergunta antes, ou retrocede direto. Se o retrocesso mantiver um arquivo ou não puder desfazer algo, ele ainda pergunta.";
+"GitHub access used your gh login" = "O acesso ao GitHub usou seu login do gh";
 "Use your GitHub login for gh commands" = "Usar seu login do GitHub nos comandos gh";
-"Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats." = "Comandos gh somente leitura, como listar issues, poderão ver seus repositórios privados. Somente em pastas confiáveis. Ao ativar, vale a partir da sua próxima mensagem. Ao desativar, termina na hora, também nos chats abertos.";
+"Read-only gh commands, like listing issues, can then see your private repositories. Only in trusted folders. Turning it on counts from your next message. Turning it off ends it at once, also in open chats. With the sandbox off, gh uses its own login whatever you choose here." = "Comandos gh somente leitura, como listar issues, poderão ver seus repositórios privados. Somente em pastas confiáveis. Ao ativar, vale a partir da sua próxima mensagem. Ao desativar, termina na hora, também nos chats abertos. Com o sandbox desativado, o gh usa o próprio login, seja qual for sua escolha aqui.";
 "When you rewind to a message" = "Ao retroceder para uma mensagem";
 "\"Hello, \\(name)!\"" = "\"Olá, \\(name)!\"";
 "#%lld" = "#%1$lld";
@@ -2007,6 +2007,7 @@
 "Not reported" = "Não reportado";
 "Not selected" = "Não selecionado";
 "Not selected for restore" = "Não selecionado para restauração";
+"Not sent" = "Não enviado";
 "Not set" = "Não definido";
 "Notebook cell" = "Célula do notebook";
 "Notes" = "Notas";
@@ -3207,6 +3208,7 @@
 "Third-party extension — review its requested permissions before enabling." = "Extensão de terceiros — revise as permissões solicitadas antes de ativá-la.";
 "This call's prompts have staged edits. The recording itself is unchanged." = "Os prompts desta chamada têm edições preparadas. A gravação em si não foi alterada.";
 "This candidate was mined from repeated Code Mode composition runs." = "Este candidato foi extraído de execuções repetidas de composição no Modo Code.";
+"This chat was deleted in another window or app, so your message wasn't sent. Retry sends it in a new chat." = "Este chat foi excluído em outra janela ou aplicativo, então sua mensagem não foi enviada. “Tentar novamente” a envia em um novo chat.";
 "This clears all messages in the current conversation. This can't be undone." = "Isso limpa todas as mensagens na conversa atual. Isso não pode ser desfeito.";
 "This clears the whole transcript and any open artifacts. This can't be undone." = "Isso limpa toda a transcrição e quaisquer artefatos abertos. Isso não pode ser desfeito.";
 "This combination is unavailable" = "Essa combinação não está disponível";
