@@ -14,6 +14,7 @@ struct CodeEditorView: View {
     @ObservedObject var document: DocumentModel
     @ObservedObject var themeManager: ThemeManager
     let filePath: String
+    let pane: EditorPane
     /// Set for the pane that files open in.
     var selection: SelectedFile?
 
@@ -42,7 +43,7 @@ struct CodeEditorView: View {
     @State var showMinimap = EditorFeatureSettings.shared.isEnabled(.minimap)
     @State var showReferencesPanel = false
     @State var referencesResults: [LSPLocation] = []
-    @StateObject var foldingState = CodeFoldingState()
+    @StateObject var foldingState: CodeFoldingState
     @ObservedObject var blameService = GitBlameService.shared
     @ObservedObject var debugManager = DebugManager.shared
     @State var showBlame = false
