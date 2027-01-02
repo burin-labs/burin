@@ -61,6 +61,11 @@ public struct LocalAgentServerClient: Sendable {
         self.encoder = JSONEncoder()
     }
 
+    /// Asks for one chat, so that the server answers and the project's store exists.
+    public func openStore() async throws {
+        _ = try await sendRaw(method: "GET", path: "/v1/sessions?limit=1", body: nil)
+    }
+
     /// Update metadata through Harn's canonical session-store adapter.
     ///
     /// `titlePinned` carries the caller's INTENT about the name, and omitting

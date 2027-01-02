@@ -448,7 +448,7 @@ struct WindowOpener: View {
     var body: some View {
         Color.clear
             .frame(width: 0, height: 0)
-            .onAppear { ProjectWindows.shared.openWindow = openWindow }
+            .onAppear { ProjectWindows.shared.openNew = { openWindow(id: ProjectWindows.sceneID) } }
     }
 }
 

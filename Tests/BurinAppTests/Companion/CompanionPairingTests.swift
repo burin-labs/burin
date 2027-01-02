@@ -9,7 +9,7 @@ import XCTest
 /// handshake. Only the iPad's screen and the key store are stand-ins.
 @MainActor
 final class CompanionPairingTests: XCTestCase {
-    func testAnIPadPairsFollowsAChatStopsItAndComesBackWithItsSecret() async throws {
+    func testAnIPadPairsStopsAChatSendsADrawingAndComesBackWithItsSecret() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("companion-\(UUID())").resolvingSymlinksInPath()
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let flags = root.appendingPathComponent("flags.local.json")
@@ -57,6 +57,23 @@ final class CompanionPairingTests: XCTestCase {
         XCTAssertEqual(first.stopped, CompanionStopReceipt(controlID: stop.id, target: stop.target, status: .requested))
         XCTAssertFalse(chat.isProcessing)
 
+        // Send a drawing into a project that has no chat store yet. The Mac checks
+        // there whether it already has the drawing, so the store is made first. An
+        // exploring drawing goes through all of that and then starts no turn.
+        let store = HarnCanonicalSessionStore(projectRoot: root)
+        XCTAssertFalse(store.exists)
+        let page = SketchPage(index: 0, width: 4, height: 4, png: Data([1]), strokes: [], recognizedText: [])
+        let drawing = Submission(
+            id: UUID().uuidString, note: "a box", target: chat.companionTarget,
+            attachments: [.sketch(Sketch(pages: [page])), .workIntent(WorkIntent(regionID: UUID(), revision: 1, mode: .explore))]
+        )
+        try first.send(.submit(drawing))
+        await TestWait.until("the answer to the drawing", lastSeen: first.seen) { first.receipt != nil }
+        await CompanionWorkspaces.stopServer(projectRoot: root.path)
+        XCTAssertEqual(first.receipt?.submissionID, drawing.id)
+        XCTAssertEqual(first.notice, "Exploring ink does not start work. Use Start task when the request is ready.")
+        XCTAssertTrue(store.exists)
+
         // Come back: the secret alone is enough, and a wrong one is refused.
         first.close()
         await TestWait.until("the iPad gone") { bridge.connectedDeviceIDs.isEmpty }
@@ -87,6 +104,8 @@ private final class TestIPad {
     private(set) var welcome: Welcome?
     private(set) var transcript: TranscriptSnapshot?
     private(set) var stopped: CompanionStopReceipt?
+    private(set) var receipt: SubmissionReceipt?
+    private(set) var notice: String?
     private(set) var refusal: Rejection.Reason?
     private(set) var seen = "nothing"
     private let connection: CompanionConnection
@@ -133,6 +152,8 @@ private final class TestIPad {
             case .welcome(let value): welcome = value
             case .transcript(let value): transcript = value
             case .stopReceipt(let value): stopped = value
+            case .submissionAccepted(let value): receipt = value
+            case .notice(let value): notice = value.text
             default: break
             }
             seen = "a sealed message"

@@ -59,11 +59,9 @@ final class ProjectWindows: ObservableObject {
     /// Until the first window is there, which macOS makes.
     var isStarting = true
 
-    /// Set by the first window.
-    var openWindow: OpenWindowAction?
-
-    /// Makes a window with the start page. It asks for its request itself.
-    var openNew: () -> Void = { ProjectWindows.shared.openWindow?(id: ProjectWindows.sceneID) }
+    /// Makes a window with the start page. It asks for its request itself. Set by
+    /// every window, because only a view can ask SwiftUI for another one.
+    var openNew: () -> Void = {}
 
     /// The window a request is for: the one with its project, for a file also
     /// one with a folder around it, or else one without a project. A request

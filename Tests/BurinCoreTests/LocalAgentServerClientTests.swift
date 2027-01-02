@@ -7,7 +7,7 @@ import FoundationNetworking
 final class LocalAgentServerClientTests: XCTestCase {
     func testNon2xxResponseSurfacesAsRequestFailed() async {
         let stub = StubLocalAgentHTTPClient(
-            routes: ["/health": #"{"error":"unauthorized"}"#],
+            routes: ["/v1/sessions": #"{"error":"unauthorized"}"#],
             statusCode: 401
         )
         do {
@@ -16,8 +16,8 @@ final class LocalAgentServerClientTests: XCTestCase {
                 apiKey: "wrong",
                 httpClient: stub
             )
-            _ = try await client.fetchHealth()
-            XCTFail("expected fetchHealth to throw")
+            try await client.openStore()
+            XCTFail("expected the refused request to throw")
         } catch let error as LocalAgentServerError {
             guard case LocalAgentServerError.requestFailed(let statusCode, _) = error else {
                 XCTFail("expected requestFailed, got \(error)")
