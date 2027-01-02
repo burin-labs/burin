@@ -10,7 +10,6 @@
 "Burin stopped this review because the folder is no longer trusted." = "Burin ha interrotto questa revisione perché la cartella non è più attendibile.";
 "Burin stopped this edit because the folder is no longer trusted." = "Burin ha interrotto questa modifica perché la cartella non è più attendibile.";
 "The code in %@ changed while Burin was working. Nothing was replaced." = "Il codice in %@ è cambiato mentre Burin lavorava. Non è stato sostituito nulla.";
-"Open %@ to accept this edit. Nothing was replaced." = "Apri %@ per accettare questa modifica. Non è stato sostituito nulla.";
 "A server it started in the background may still be running." = "Un server avviato in background potrebbe essere ancora in esecuzione.";
 "Code intelligence is off until you trust it." = "L'assistenza al codice è disattivata finché non la autorizzi.";
 "local agent server" = "server agente locale";

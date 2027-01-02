@@ -10,7 +10,6 @@
 "Burin stopped this review because the folder is no longer trusted." = "由于此文件夹不再受信任，Burin 已停止此次审查。";
 "Burin stopped this edit because the folder is no longer trusted." = "由于此文件夹不再受信任，Burin 已停止此次编辑。";
 "The code in %@ changed while Burin was working. Nothing was replaced." = "Burin 工作期间，%@ 中的代码发生了变化。未替换任何内容。";
-"Open %@ to accept this edit. Nothing was replaced." = "打开 %@ 以接受此编辑。未替换任何内容。";
 "A server it started in the background may still be running." = "在后台启动的服务器可能仍在运行。";
 "Code intelligence is off until you trust it." = "信任此文件夹之前，代码智能处于关闭状态。";
 "local agent server" = "本地智能体服务器";

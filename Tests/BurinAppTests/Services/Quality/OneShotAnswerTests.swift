@@ -244,15 +244,22 @@ final class OneShotAnswerTests: XCTestCase {
             XCTAssertEqual(service.showReviewPanel, service.reviewResult != nil)
             shown = service.reviewResult
         case .inlineEdit:
-            let service = InlineEditService.shared
-            service.requestEdit(
-                instruction: "Change it", selectedCode: "marker-changed",
-                filePath: file ?? project.appendingPathComponent("open.txt").path,
-                selectionRange: NSRange(location: 0, length: 14), openProject: (opened ?? project).path
+            let documents = OpenDocuments(), split = EditorSplitState(), folder = (opened ?? project).path
+            let document = try documents.open(file ?? project.appendingPathComponent("open.txt").path)
+            defer { documents.closeAll() }
+            let service = InlineEditService(documents: documents, split: split) {
+                try await InlineEditService.askModel($0, filePath: $1, openProject: folder)
+            }
+            service.request(
+                .init(instruction: "Change it", code: "marker-changed", range: NSRange(location: 0, length: 14)),
+                in: split.focusedPane, of: document
             )
-            await TestWait.until("the edit's end") { !service.isProcessing }
-            shown = service.pendingResult?.editedCode
-            service.rejectResult()
+            await TestWait.until("the edit's end") { service.state(in: split.focusedPane, of: document) != .writing }
+            if case .ready(let result) = service.state(in: split.focusedPane, of: document) {
+                shown = result.editedCode
+            } else {
+                shown = nil
+            }
         }
         return (shown, NotificationManager.shared.notifications.filter { !before.contains($0.id) })
     }

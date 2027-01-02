@@ -91,23 +91,35 @@ final class FrontWindowCommandTests: XCTestCase {
         XCTAssertFalse(mayOpen(one, "one.txt"), "a link reached a project with no window open")
     }
 
-    /// Explain and Edit with Assistant ask the editors for their selection.
-    func testOnlyTheEditorInFrontAnswersForItsSelection() throws {
+    /// Explain and Edit with Assistant are about what is selected in one window,
+    /// also while Settings has the keyboard.
+    func testOnlyTheWindowUsedLastTakesUpItsSelection() throws {
         for name in ["one", "two"] {
             let window = try openProject(name)
             window.open("\(name).txt")
             try XCTUnwrap(window.textView).selectAll(nil)
         }
-        for answer in [Notification.Name.editorSelectionResult, .editorSelectionForInlineEdit] {
-            let request: Notification.Name = answer == .editorSelectionResult ? .getEditorSelection : .getEditorSelectionForInlineEdit
-            for (window, name) in zip(windows, ["one", "two"]) {
-                window.bringToFront()
-                // The window would send an answer to the assistant.
-                let observed = Answers(to: answer)
-                NotificationCenter.default.post(name: request, object: nil)
-                window.settle(0.2)
-                XCTAssertEqual(observed.texts, ["text of \(name)"])
-            }
+        func fields(_ view: NSView) -> Int {
+            ((view as? NSTextField)?.isEditable == true ? 1 : 0) + view.subviews.map(fields).reduce(0, +)
+        }
+        let settings = NSWindow()
+        settings.isReleasedWhenClosed = false
+        for (index, window) in windows.enumerated() {
+            window.bringToFront()
+            NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: settings)
+            // Takes what would be sent to the assistant.
+            var sent: [String] = []
+            for window in windows { window.services.conversation.pendingChatDebugLaunch = { sent.append($0) } }
+            NotificationCenter.default.post(name: .sendSelectionToAI, object: nil)
+            window.settle(0.5)
+            XCTAssertEqual(sent.count, 1)
+            XCTAssertTrue(sent.first?.contains("text of \(["one", "two"][index])") == true, "\(sent)")
+
+            let before = windows.map { fields($0.hosting) }
+            NotificationCenter.default.post(name: .inlineAIEdit, object: nil)
+            window.settle(0.5)
+            let asking = zip(windows, before).map { fields($0.hosting) - $1 }
+            XCTAssertEqual(asking, index == 0 ? [1, 0] : [0, 1], "the field that asks what to change")
         }
     }
 
@@ -157,20 +169,6 @@ final class FrontWindowCommandTests: XCTestCase {
         XCTAssertEqual(two.fileSystem.rootPath, frontProject, "the project in front was switched")
     }
 
-    /// Insert at Cursor, in a reply, changes a file.
-    func testCodeFromAReplyGoesIntoTheEditorInFront() throws {
-        let one = try openProject("one")
-        let two = try openProject("two")
-        one.open("one.txt")
-        two.open("two.txt")
-        NotificationCenter.default.post(name: .applyCodeInsertAtCursor, object: nil, userInfo: ["code": "new "])
-        two.settle(0.5)
-        let texts = try [one, two].map { try XCTUnwrap($0.textView).string }
-        for window in [one, two] { window.services.documents.all.values.forEach { $0.discardEdits() } }
-        XCTAssertEqual(texts[0], "text of one", "the file behind was changed")
-        XCTAssertTrue(texts[1].contains("new "), "the file in front was not changed")
-    }
-
     /// Attach Agent has a window of its own. It used to attach to the project
     /// opened last, wherever that was. No server answers here.
     func testAnAgentSessionIsAttachedToTheProjectInFront() throws {
@@ -203,7 +201,7 @@ final class FrontWindowCommandTests: XCTestCase {
         let left = try XCTUnwrap(window.textViews.first)
         XCTAssertTrue(left.window?.makeFirstResponder(left) == true)
         window.settle(0.5)
-        NotificationCenter.default.post(name: .applyCodeInsertAtCursor, object: nil, userInfo: ["code": "new "])
+        XCTAssertTrue(window.services.codeDestination.insert("new "))
         window.settle(0.5)
         let texts = window.textViews.map(\.string)
         window.services.documents.all.values.forEach { $0.discardEdits() }
@@ -233,19 +231,6 @@ final class FrontWindowCommandTests: XCTestCase {
         windows.append(window)
         window.settle(1)
         return window
-    }
-
-    private final class Answers: NSObject {
-        private(set) var texts: [String] = []
-
-        init(to name: Notification.Name) {
-            super.init()
-            NotificationCenter.default.addObserver(self, selector: #selector(take), name: name, object: nil)
-        }
-
-        @objc private func take(_ notification: Notification) {
-            texts.append(notification.userInfo?["selection"] as? String ?? "")
-        }
     }
 
     private func openRepository(_ name: String) throws -> MountedEditorWindow {
