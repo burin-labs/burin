@@ -102,6 +102,7 @@ class DebugManager: ObservableObject {
     // MARK: - Published state
 
     @Published var isDebugging = false
+    @Published private(set) var isUnresponsive = false
     @Published var isPaused = false
     @Published var currentFile: String?
     @Published var currentLine: Int?  // 1-based, the line where execution is paused
@@ -176,12 +177,20 @@ class DebugManager: ObservableObject {
 
     struct DebugBreakpoint: Identifiable {
         let id = UUID()
+        /// The adapter can move this breakpoint by ID later in the same session.
+        var adapterID: Int?
         var line: Int  // 1-based
         var verified: Bool = false
         var condition: String?
         var hitCondition: String?
         var logMessage: String?
         var enabled: Bool = true
+
+        mutating func apply(_ reply: DAPBreakpoint) {
+            adapterID = reply.id
+            verified = reply.verified
+            if let line = reply.line, line > 0 { self.line = line }
+        }
     }
 
     struct WatchExpression: Identifiable {
@@ -194,7 +203,8 @@ class DebugManager: ObservableObject {
     // MARK: - Session lifecycle
 
     func startSession(
-        config: DebugAdapterConfig, projectRoot: String, launchArgs: DebugLaunchConfig, in window: EditorServices? = nil
+        config: DebugAdapterConfig, projectRoot: String, launchArgs: DebugLaunchConfig, in window: EditorServices? = nil,
+        client newClient: DebugAdapterClient = DebugAdapterClient()
     ) async {
         guard ProjectPrograms.mayRun(in: projectRoot) else { return }
         trustCancellable = FolderTrustWatcher.shared.changes.sink { [weak self] in MainActor.assumeIsolated { self?.stopIfTrustWasTakenAway() } }
@@ -202,45 +212,15 @@ class DebugManager: ObservableObject {
         self.window = window
         self.lastAdapterConfig = config
         self.lastLaunchConfig = launchArgs
-        let newClient = DebugAdapterClient()
         self.client = newClient
+        isUnresponsive = false
+        for (path, points) in breakpoints where points.contains(where: { $0.adapterID != nil }) {
+            var fresh = points
+            for index in fresh.indices { fresh[index].adapterID = nil }
+            breakpoints[path] = fresh
+        }
 
-        // Set up event handlers
-        await newClient.setStoppedHandler { [weak self] event in
-            Task { @MainActor in
-                self?.handleStopped(event)
-            }
-        }
-        await newClient.setOutputHandler { [weak self] event in
-            Task { @MainActor in
-                self?.handleOutput(event)
-            }
-        }
-        await newClient.setTerminatedHandler { [weak self] in
-            Task { @MainActor in
-                self?.handleTerminated()
-            }
-        }
-        await newClient.setExitedHandler { [weak self] code in
-            Task { @MainActor in
-                self?.handleExited(code)
-            }
-        }
-        await newClient.setInitializedHandler { [weak self] in
-            Task { @MainActor in
-                await self?.handleInitialized(launchArgs: launchArgs)
-            }
-        }
-        await newClient.setThreadHandler { [weak self] event in
-            Task { @MainActor in
-                self?.handleThreadEvent(event)
-            }
-        }
-        await newClient.setContinuedHandler { [weak self] event in
-            Task { @MainActor in
-                self?.handleContinued(event)
-            }
-        }
+        await installHandlers(for: newClient, launchArgs: launchArgs)
 
         if let hook = preLaunchHook {
             await hook(newClient)
@@ -285,43 +265,39 @@ class DebugManager: ObservableObject {
         }
     }
 
+    private func installHandlers(for adapter: DebugAdapterClient, launchArgs: DebugLaunchConfig) async {
+        // A callback can arrive after Stop, when another session owns the window.
+        let deliver: @Sendable (@escaping @MainActor (DebugManager) async -> Void) -> Void = { [weak self, weak adapter] action in
+            Task { @MainActor in
+                guard let self, let adapter, self.client === adapter else { return }
+                await action(self)
+            }
+        }
+        await adapter.setStoppedHandler { event in deliver { $0.handleStopped(event) } }
+        await adapter.setOutputHandler { event in deliver { $0.handleOutput(event) } }
+        await adapter.setTerminatedHandler { deliver { $0.handleTerminated() } }
+        await adapter.setExitedHandler { code in deliver { $0.handleExited(code) } }
+        await adapter.setInitializedHandler { deliver { await $0.handleInitialized(launchArgs: launchArgs) } }
+        await adapter.setThreadHandler { event in deliver { $0.handleThreadEvent(event) } }
+        await adapter.setContinuedHandler { event in deliver { $0.handleContinued(event) } }
+        await adapter.setBreakpointHandler { event in deliver { $0.handleBreakpoint(event) } }
+        await adapter.setUnresponsiveHandler {
+            deliver { manager in
+                manager.isUnresponsive = true
+                manager.statusMessage = Self.unresponsiveMessage
+                manager.appendOutput(category: "console", text: Self.unresponsiveMessage)
+            }
+        }
+    }
+
     // After initialized event, send breakpoints and launch
     private func handleInitialized(launchArgs: DebugLaunchConfig) async {
         guard let client = client else { return }
 
         // Send all breakpoints
-        for (filePath, bps) in breakpoints {
-            let eligibility = BreakpointSupportPolicy.eligibility(
-                forFilePath: filePath,
-                languageId: ProjectStateManager.shared.effectiveLanguageId(forPath: filePath),
-                displayName: ProjectStateManager.shared.effectiveDisplayName(forPath: filePath)
-            )
-            guard eligibility.isAllowed else { continue }
-            let enabledBps = bps.filter(\.enabled)
-            let lines = enabledBps.map(\.line)
-            let conditions = enabledBps.map { $0.condition }
-            if !lines.isEmpty {
-                do {
-                    let verified = try await client.setBreakpoints(
-                        source: DAPSource(
-                            name: URL(fileURLWithPath: filePath).lastPathComponent,
-                            path: filePath
-                        ),
-                        lines: lines,
-                        conditions: conditions
-                    )
-                    // Update verification status
-                    for (i, bp) in verified.enumerated()
-                        where i < breakpoints[filePath]?.count ?? 0 {
-                        breakpoints[filePath]?[i].verified = bp.verified
-                        if let newLine = bp.line {
-                            breakpoints[filePath]?[i].line = newLine
-                        }
-                    }
-                } catch {
-                    appendOutput(category: "console", text: "Failed to set breakpoints for \(filePath): \(error)")
-                }
-            }
+        for (path, points) in breakpoints where points.contains(where: \.enabled) {
+            guard self.client === client else { return }
+            await syncBreakpoints(filePath: path)
         }
 
         // Push Harn-lifecycle breakpoint filters (B-06 / #959). Safe
@@ -356,13 +332,14 @@ class DebugManager: ObservableObject {
     }
 
     static let stoppedWithoutTrust = String(localized: "Burin stopped debugging because the folder is no longer trusted.")
+    static let unresponsiveMessage = String(localized: "The debugger stopped responding. Stop to end this session.")
 
     func stopSession(failureReason: String? = nil) async {
         guard let client = client else { return }
-        do {
-            try await client.disconnect()
-        } catch {
-            // best effort
+        if isUnresponsive, let runningProgram {
+            RunningProjectPrograms.shared.endIfRunning(runningProgram)
+        } else {
+            try? await client.disconnect()
         }
         await client.stop()
         // The folder can lose its trust, or another session start, meanwhile.
@@ -375,6 +352,7 @@ class DebugManager: ObservableObject {
         if let runningProgram { RunningProjectPrograms.shared.remove(runningProgram) }
         runningProgram = nil
         isDebugging = false
+        isUnresponsive = false
         isPaused = false
         currentFile = nil
         currentLine = nil

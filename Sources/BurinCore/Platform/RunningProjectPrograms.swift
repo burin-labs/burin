@@ -59,8 +59,9 @@ public final class RunningProjectPrograms: Sendable {
         return running.filter { lost.contains($0.value.folder) }
     }
 
+    /// End a program and its children when a normal stop cannot reach them.
     @discardableResult
-    private func endIfRunning(_ id: UUID) -> Bool {
+    public func endIfRunning(_ id: UUID) -> Bool {
         guard let program = programs.withLock({ $0.removeValue(forKey: id) }) else { return false }
         program.end()
         return true

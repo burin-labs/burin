@@ -115,17 +115,21 @@ extension DebugAdapterClient {
     }
 
     private func handleBreakpointEvent(_ body: [String: Any]) {
-        guard let bpDict = body["breakpoint"] as? [String: Any] else { return }
-        let bp = DAPBreakpoint(
-            id: bpDict["id"] as? Int,
-            verified: bpDict["verified"] as? Bool ?? false,
-            line: bpDict["line"] as? Int,
-            message: bpDict["message"] as? String
-        )
+        guard let bp = body["breakpoint"] as? [String: Any] else { return }
         breakpointHandler?(DAPBreakpointEvent(
             reason: body["reason"] as? String ?? "changed",
-            breakpoint: bp
+            breakpoint: parseBreakpoint(bp)
         ))
+    }
+
+    func parseBreakpoint(_ fields: [String: Any]) -> DAPBreakpoint {
+        DAPBreakpoint(
+            id: fields["id"] as? Int,
+            source: parseSource(fields["source"]),
+            verified: fields["verified"] as? Bool ?? false,
+            line: fields["line"] as? Int,
+            message: fields["message"] as? String
+        )
     }
 
     private func handleThreadEvent(_ body: [String: Any]) {
