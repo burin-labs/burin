@@ -365,6 +365,14 @@ fn recording_refusal_child() {
             return;
         }
         "retained-branch" => {
+            // An older Burin recorded flags that are gone since. They are skipped.
+            let run_file = run_dir.join(super::RUN_FILE_NAME);
+            let mut recorded: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&run_file).unwrap()).unwrap();
+            for gone in ["smart_model", "smart_provider", "smart_tool_format"] {
+                recorded["flags"][gone] = "old".into();
+            }
+            std::fs::write(&run_file, recorded.to_string()).unwrap();
             let baseline = super::StudioRunFile::load(&run_dir).unwrap();
             let baseline_root = baseline.workspace.storage_path().join("workspace");
             for record in [true, false] {

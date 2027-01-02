@@ -440,8 +440,8 @@ fn runtime_set_feature_audit_is_captured() {
     assert_eq!(r.feature_audit(), None);
     let source = json!({
         "schema": "burin.feature_audit.v1",
-        "records": [{ "flag": "agent.stop_policy", "resolved_value": "off" }],
-        "expected": { "escalation_ladder": true },
+        "records": [{ "flag": "agent.peer_coordination", "resolved_value": "off" }],
+        "expected": { "peer_coordination": true },
     });
     let ack = host_call(&r, "runtime.set_feature_audit", json!({ "source": source }));
     assert_eq!(ack, json!(true));

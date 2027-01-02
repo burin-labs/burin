@@ -58,10 +58,6 @@ struct EditorView: View {
     // Unsaved changes confirmation for tab close
     @State var activeEditorAlert: EditorAlert?
     @State var tabCloseRequest: TabCloseRequest?
-    @State var showFirstSavePrompt = false
-    @State var firstSaveDraftPath: String?
-    @State var firstSaveFileName: String = ""
-    @State var firstSaveShouldCloseAfter = false
 
     // Crash recovery
     @State var showRecoveryPrompt = false
@@ -211,7 +207,10 @@ struct EditorView: View {
             if alert == .saveChanges {
                 Button(L10n.Dialog.save) {
                     if let closingPath {
-                        Task { await saveDocument(at: closingPath, closeAfterSave: true) }
+                        // Once this alert is gone, because a save panel may open.
+                        RunLoop.main.perform {
+                            MainActor.assumeIsolated { saveDocument(at: closingPath, closeAfterSave: true) }
+                        }
                     }
                 }
                 Button(L10n.Dialog.dontSave, role: .destructive, action: discardTabAndContinue)

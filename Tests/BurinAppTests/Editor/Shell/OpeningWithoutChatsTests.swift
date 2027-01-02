@@ -23,18 +23,9 @@ final class OpeningWithoutChatsTests: XCTestCase {
     private var held: [Held] = []
     private var projects: [ProjectServices] = []
     private var folders: [URL] = []
-    private var savedDetector: RunConfigurationManager.ConfigurationDetector?
-
-    override func setUp() async throws {
-        try await super.setUp()
-        savedDetector = RunConfigurationManager.shared.detectConfigurations
-        let commands = hold()
-        RunConfigurationManager.shared.detectConfigurations = { _ in commands.pass(); return [] }
-    }
 
     override func tearDown() async throws {
         held.forEach { $0.letGo() }
-        if let savedDetector { RunConfigurationManager.shared.detectConfigurations = savedDetector }
         window?.close()
         window = nil
         projects = []
@@ -96,9 +87,8 @@ final class OpeningWithoutChatsTests: XCTestCase {
     func testAnAnswerForTheProjectLeftStaysOutOfTheNext() throws {
         // Only the first chats are held. Each held search keeps one of the
         // worker threads, and a Mac with three has none left for the second chats.
-        held.forEach { $0.letGo() }
         let chats = hold()
-        try openWindow { _ in chats.pass(); return [Self.session("first")] }
+        try openWindow(holdsCommands: false) { _ in chats.pass(); return [Self.session("first")] }
         TestWait.until("the first project's chats asked for") { chats.isAsked }
         let first = history
         let second = try folder()
@@ -132,8 +122,11 @@ final class OpeningWithoutChatsTests: XCTestCase {
         return folder
     }
 
-    private func openWindow(chats: @escaping ChatHistoryService.CanonicalSessionLoader) throws {
-        window = try MountedEditorWindow(files: ["a.txt": "one"]) { folder in
+    private func openWindow(holdsCommands: Bool = true, chats: @escaping ChatHistoryService.CanonicalSessionLoader) throws {
+        let (services, commands) = (EditorServices(), hold())
+        if !holdsCommands { commands.letGo() }
+        services.detectRunConfigurations = { _ in commands.pass(); return [] }
+        window = try MountedEditorWindow(files: ["a.txt": "one"], services: services) { folder in
             let project = ProjectServices.at(folder.path)
             project.chatHistory.canonicalSessionLoader = chats
             projects.append(project)

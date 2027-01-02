@@ -655,6 +655,8 @@ extension TwoProjectsTests {
         let first = try await chat("With a goal", in: pane)
         try await setGoal(in: pane.manager)
         let session = try XCTUnwrap(pane.manager.representedSessionID)
+        let store = HarnCanonicalSessionStore(projectRoot: pane.folder)
+        XCTAssertTrue(try store.hasGoal(sessionID: session), "the app must know the goal Harn wrote")
         let events = "SELECT event_id FROM session_events WHERE session_id = '\(session)'"
         let before = try sessions(events, in: pane)
 
@@ -669,6 +671,19 @@ extension TwoProjectsTests {
         try await waitUntil("the goal") { pane.manager.activeSessionGoal?.objective == "Ship it" }
         pane.manager.handleGoalCommand("/goal clear")
         try await waitUntil("the goal to go") { pane.manager.activeSessionGoal == nil }
+        XCTAssertFalse(try store.hasGoal(sessionID: session))
+
+        // A goal set before the first message moves into the session with it.
+        pane.panel.newChat()
+        await settle()
+        try await setGoal(in: pane.manager)
+        let early = pane.manager.sessionGoalIdentifier(createIfNeeded: false)
+        XCTAssertTrue(try store.hasGoal(sessionID: early))
+        try await send("The first message", in: pane)
+        let moved = try XCTUnwrap(pane.manager.representedSessionID)
+        XCTAssertNotEqual(moved, early)
+        XCTAssertTrue(try store.hasGoal(sessionID: moved))
+        XCTAssertFalse(try store.hasGoal(sessionID: early))
     }
 
     /// What a deleted chat was written back as: a cleared goal and no message.

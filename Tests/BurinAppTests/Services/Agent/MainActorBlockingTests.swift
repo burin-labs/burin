@@ -210,6 +210,7 @@ final class MainActorBlockingTests: XCTestCase {
         )
         let probe = BlockingOperationProbe()
         let manager = RunConfigurationManager(
+            projectRoot: tempDir,
             configDirectory: tempDir,
             detectConfigurations: { path in
                 probe.blockUntilReleased()
@@ -218,7 +219,7 @@ final class MainActorBlockingTests: XCTestCase {
         )
 
         await assertMainActorReleased(by: probe) {
-            await manager.loadForProject(self.tempDir).value
+            await manager.findConfigurations()
         }
 
         XCTAssertFalse(

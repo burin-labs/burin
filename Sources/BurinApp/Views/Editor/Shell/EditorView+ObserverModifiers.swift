@@ -9,19 +9,19 @@ import os
 
 struct RunConfigurationObserverModifier: ViewModifier {
     @Binding var isEditorPresented: Bool
-    let hasProject: Bool
+    let configurations: RunConfigurationManager?
     let runSelectedConfiguration: () -> Void
 
     func body(content: Content) -> some View {
         content
-            .onWindowCommand(.runSelectedConfiguration, when: hasProject) { _ in
+            .onWindowCommand(.runSelectedConfiguration, when: configurations != nil) { _ in
                 runSelectedConfiguration()
             }
-            .onWindowCommand(.editRunConfigurations) { _ in
+            .onWindowCommand(.editRunConfigurations, when: configurations != nil) { _ in
                 isEditorPresented = true
             }
             .sheet(isPresented: $isEditorPresented) {
-                RunConfigEditorView(configManager: RunConfigurationManager.shared)
+                if let configurations { RunConfigEditorView(configManager: configurations) }
             }
     }
 }

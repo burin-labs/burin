@@ -378,15 +378,6 @@ Options:
       --no-web
           Disable web tools
 
-      --smart-model <SMART_MODEL>
-          Smart-escalation target model id/alias. When the cheap->frontier verification-escalation ladder is active for the run (`--flag agent.stop_policy=escalate_single` or `BURIN_SMART_ESCALATION`), the loop switches to this model after repeated failed verifications. Absent, the Harn pipeline derives the target from the provider catalog (the next-stronger keyed model; lib/runtime/smart-escalation.harn). Also settable via `BURIN_SMART_MODEL`
-
-      --smart-provider <SMART_PROVIDER>
-          Provider for `--smart-model` (when the model id is ambiguous across providers). Also settable via `BURIN_SMART_PROVIDER`
-
-      --smart-tool-format <SMART_TOOL_FORMAT>
-          Harn tool-call format for the smart-escalation target. Absent, it is taken from the catalog. Also settable via `BURIN_SMART_TOOL_FORMAT`
-
       --thinking
           Enable extended thinking
 
@@ -1919,8 +1910,8 @@ Options:
 
 | Code | Meaning |
 | ---: | --- |
-| `0` | The command succeeded; for `agent`, it ended normally and its checks did not refuse the work. Read the JSON `goal_outcome` for whether the goal was met. |
-| `1` | The command failed, or the agent stopped before completing the task. Read the JSON `terminal` record to tell a policy stop from a failure. |
+| `0` | The command succeeded; for `agent`, it ended normally and its checks did not refuse the work. A run that a limit stopped also exits `0` if its checks had already passed. A run that changed no files and only reports a failing check also exits `0`. Exit `0` does not say the goal was met. The JSON `goal_outcome` stays `unknown` unless a run declares requirements, which no Burin mode does. Read `completed`, and the check results in `completion_receipt`. |
+| `1` | The command failed, or the agent stopped before completing the task. A run that changed files exits `1` while a check still fails. Read the JSON `terminal` record to tell a policy stop from a failure. |
 | `2` | The arguments were invalid; nothing ran. |
 | `70` | The agent ran but produced no final response. |
 | `129` | The launching terminal hung up (`SIGHUP`). |

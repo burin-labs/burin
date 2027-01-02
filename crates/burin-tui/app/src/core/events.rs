@@ -35,9 +35,9 @@ use super::errors::{
 use super::followups::{generate_follow_up_suggestions, turn_convergence_notice};
 use super::lifecycle::stopped_tool_call_preview;
 use super::turn_notices::{
-    cancelled_turn_edit_recovery_notice, escalation_receipt_notice,
-    failed_turn_edit_recovery_notice, guidance_protection_notice, guidance_resolution_notice,
-    loop_stuck_notice, review_notice, stance_transition_notice, string_path,
+    cancelled_turn_edit_recovery_notice, failed_turn_edit_recovery_notice,
+    guidance_protection_notice, guidance_resolution_notice, loop_stuck_notice, review_notice,
+    stance_transition_notice, string_path,
 };
 use super::{
     App, ApprovalReplyKind, ConversationPersistenceFailureStage, ConversationPersistenceState,
@@ -860,9 +860,6 @@ fn apply_agent_event(app: &mut App, params: &Value) {
                     "{subject} is set to make tool calls a way it is not measured to handle well. Some tool calls may not work."
                 )
             }));
-        }
-        AgentEventInfo::EscalationReceipt { receipt } => {
-            app.set_ui_notice(Some(escalation_receipt_notice(&receipt)));
         }
         AgentEventInfo::SkillState { checkpoint } => {
             app.merge_skill_states(snapshots_from_skill_state_checkpoint(&checkpoint));
