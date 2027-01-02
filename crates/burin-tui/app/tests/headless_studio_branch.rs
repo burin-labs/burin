@@ -294,14 +294,6 @@ fn replay_with_an_edit(trusted_then: bool, trusted_now: bool) {
             replay.to_str().unwrap(),
         ],
     );
-    // Both copies follow the Burin home that is set.
-    let seeds = home.path().join("burin-home/studio/seeds");
-    let seeds = seeds.canonicalize().unwrap();
-    for run in [&baseline, &report] {
-        assert!(workspace(run).starts_with(&seeds), "{run}");
-    }
-    assert!(!home.path().join(".burin/studio").exists());
-
     let studio = &report["studio"];
     if trusted_then && !trusted_now {
         // The limits are back, so a command may no longer match. Then it says why.
@@ -309,20 +301,28 @@ fn replay_with_an_edit(trusted_then: bool, trusted_now: bool) {
             let message = studio["replay_refusal"]["message"].as_str().unwrap();
             assert!(message.contains("isn't now"), "{studio}");
         }
-        return;
+    } else {
+        assert!(studio["branch"]["divergence"].is_null(), "{studio}");
+        assert!(studio["replay_refusal"].is_null(), "{studio}");
+        assert_eq!(studio["branch"]["served_calls"], 1, "{studio}");
+        assert!(studio["branch"]["served_tool_calls"].as_u64().unwrap() > 0);
+        let requests = provider.requests();
+        let (recorded, live) = requests.split_at(recorded_requests);
+        let edited = |request: &Value| request.to_string().contains(EDITED_GUIDANCE);
+        assert!(!recorded.iter().any(edited));
+        assert!(
+            live.iter().any(edited),
+            "no model request carried the edited text: {studio}"
+        );
     }
-    assert!(studio["branch"]["divergence"].is_null(), "{studio}");
-    assert!(studio["replay_refusal"].is_null(), "{studio}");
-    assert_eq!(studio["branch"]["served_calls"], 1, "{studio}");
-    assert!(studio["branch"]["served_tool_calls"].as_u64().unwrap() > 0);
-    let requests = provider.requests();
-    let (recorded, live) = requests.split_at(recorded_requests);
-    let edited = |request: &Value| request.to_string().contains(EDITED_GUIDANCE);
-    assert!(!recorded.iter().any(edited));
-    assert!(
-        live.iter().any(edited),
-        "no model request carried the edited text: {studio}"
-    );
+
+    // Both copies follow the Burin home that is set.
+    let seeds = home.path().join("burin-home/studio/seeds");
+    let seeds = seeds.canonicalize().unwrap();
+    for run in [&baseline, &report] {
+        assert!(workspace(run).starts_with(&seeds), "{run}");
+    }
+    assert!(!home.path().join(".burin/studio").exists());
 }
 
 #[test]
