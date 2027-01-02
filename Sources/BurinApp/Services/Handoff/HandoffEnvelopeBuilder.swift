@@ -25,7 +25,7 @@ enum HandoffEnvelopeBuilder {
         let savedChatID = conversation.savedChatID
         let sourceSessionID = savedChatID.flatMap { conversation.chatHistory.conversation(id: $0)?.history.harnSessionId }
             ?? savedChatID?.uuidString
-            ?? conversation.currentACPSessionId
+            ?? conversation.representedSessionID
             ?? conversation.currentHarnRegistrySessionId?.uuidString
             ?? UUID().uuidString
 

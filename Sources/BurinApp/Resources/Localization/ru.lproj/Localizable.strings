@@ -42,7 +42,6 @@
 "$/run" = "$/run";
 "%@" = "%1$@";
 "%@\n\n%@\n\n%@" = "%1$@\n\n%2$@\n\n%3$@";
-"%@\n\nThis was raw model output, not a confirmed tool execution." = "%1$@\n\nЭто был необработанный вывод модели, а не подтверждённое выполнение инструмента.";
 "%@\n%@" = "%1$@\n%2$@";
 "%@ %@" = "%1$@ %2$@";
 "%@ %@: %@" = "%1$@ %2$@: %3$@";
@@ -86,7 +85,6 @@
 "%@ publishes that it trains on API traffic." = "%1$@ публикует, что обучается на API-трафике.";
 "%@ saved" = "%1$@ сохранено";
 "%@ setup: %@" = "Настройка %1$@: %2$@";
-"%@ streaming" = "%1$@ потоковая передача";
 "%@ token context" = "Контекст токенов %1$@";
 "%@ tokens" = "%1$@ токенов";
 "%@ total" = "Всего %1$@";
@@ -1752,7 +1750,6 @@
 "Model call %lld" = "Вызов модели %1$lld";
 "Model call %lld, %@%@%@" = "Вызов модели %1$lld, %2$@%3$@%4$@";
 "Model calls avoided" = "Избежано вызовов модели";
-"Model draft" = "Черновик модели";
 "Model history projected" = "Прогноз истории модели";
 "Model is pinned by the persona policy." = "Модель закреплена политикой персоны.";
 "Model items per pass: %lld" = "Элементов модели за проход: %1$lld";
@@ -2274,7 +2271,6 @@
 "Plan step count" = "Количество шагов плана";
 "Plan without executing" = "Планировать без выполнения";
 "Plan-only" = "Только план";
-"Planned action" = "Запланированное действие";
 "Play a subtle system sound when an agent run completes, fails, or is cancelled." = "Воспроизводить негромкий системный звук, когда запуск агента завершается, завершается с ошибкой или отменяется.";
 "Play sound" = "Воспроизвести звук";
 "Port" = "Порт";

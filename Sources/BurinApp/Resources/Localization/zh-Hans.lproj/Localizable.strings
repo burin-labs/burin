@@ -36,7 +36,6 @@
 "$/run" = "$/run";
 "%@" = "%1$@";
 "%@\n\n%@\n\n%@" = "%1$@\n\n%2$@\n\n%3$@";
-"%@\n\nThis was raw model output, not a confirmed tool execution." = "%1$@\n\n这只是原始模型输出，不是已确认的工具执行结果。";
 "%@\n%@" = "%1$@\n%2$@";
 "%@ %@" = "%1$@ %2$@";
 "%@ %@: %@" = "%1$@ %2$@: %3$@";
@@ -80,7 +79,6 @@
 "%@ publishes that it trains on API traffic." = "%1$@ 公布其会在 API 流量上训练。";
 "%@ saved" = "%1$@ 已保存";
 "%@ setup: %@" = "%1$@ 设置：%2$@";
-"%@ streaming" = "%1$@ 流式传输";
 "%@ token context" = "%1$@ 令牌上下文";
 "%@ tokens" = "%1$@ token";
 "%@ total" = "%1$@ 总计";
@@ -1752,7 +1750,6 @@
 "Model call %lld" = "模型调用 %1$lld";
 "Model call %lld, %@%@%@" = "模型调用 %1$lld，%2$@%3$@%4$@";
 "Model calls avoided" = "避免的模型调用";
-"Model draft" = "模型草稿";
 "Model history projected" = "模型历史预测";
 "Model is pinned by the persona policy." = "该模型已被 persona 策略固定。";
 "Model items per pass: %lld" = "每轮模型条目数：%1$lld";
@@ -2274,7 +2271,6 @@
 "Plan step count" = "计划步骤数";
 "Plan without executing" = "规划但不执行";
 "Plan-only" = "仅计划";
-"Planned action" = "计划中的操作";
 "Play a subtle system sound when an agent run completes, fails, or is cancelled." = "当代理运行完成、失败或被取消时播放轻微的系统声音。";
 "Play sound" = "播放声音";
 "Port" = "端口";

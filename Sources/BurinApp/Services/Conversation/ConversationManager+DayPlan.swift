@@ -86,9 +86,9 @@ extension ConversationManager {
         // Mutually exclusive with a normal run. ConversationManager is
         // @MainActor, so this is logical reentrancy rather than a memory race:
         // a second runAgentLoop would interleave at every `await` and both
-        // invocations would clobber shared run state (activeVMBridge /
-        // currentACPSessionId), so a hand-off fired while a turn is in flight
-        // is dropped rather than corrupting the active run.
+        // invocations would clobber shared run state (activeVMBridge), so a
+        // hand-off fired while a turn is in flight is dropped rather than
+        // corrupting the active run.
         guard !plan.items.isEmpty, provider != nil, !isProcessing else { return }
 
         let objective = plan.objective.trimmingCharacters(in: .whitespacesAndNewlines)

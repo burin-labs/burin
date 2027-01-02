@@ -36,7 +36,6 @@
 "$/run" = "$/run";
 "%@" = "%1$@";
 "%@\n\n%@\n\n%@" = "%1$@\n\n%2$@\n\n%3$@";
-"%@\n\nThis was raw model output, not a confirmed tool execution." = "%1$@\n\nこれは生のモデル出力であり、確認済みのツール実行ではありません。";
 "%@\n%@" = "%1$@\n%2$@";
 "%@ %@" = "%1$@ %2$@";
 "%@ %@: %@" = "%1$@ %2$@: %3$@";
@@ -80,7 +79,6 @@
 "%@ publishes that it trains on API traffic." = "%1$@ は API トラフィックで学習すると公開しています。";
 "%@ saved" = "%1$@ を保存しました";
 "%@ setup: %@" = "%1$@ のセットアップ: %2$@";
-"%@ streaming" = "%1$@ ストリーミング";
 "%@ token context" = "%1$@ トークンコンテキスト";
 "%@ tokens" = "%1$@ トークン";
 "%@ total" = "%1$@ 合計";
@@ -1752,7 +1750,6 @@
 "Model call %lld" = "モデル呼び出し %1$lld";
 "Model call %lld, %@%@%@" = "モデル呼び出し %1$lld、%2$@%3$@%4$@";
 "Model calls avoided" = "回避したモデル呼び出し";
-"Model draft" = "モデルの下書き";
 "Model history projected" = "モデル履歴の予測";
 "Model is pinned by the persona policy." = "モデルはペルソナポリシーによって固定されています。";
 "Model items per pass: %lld" = "パスごとのモデル項目数: %1$lld";
@@ -2274,7 +2271,6 @@
 "Plan step count" = "計画ステップ数";
 "Plan without executing" = "実行せずに計画する";
 "Plan-only" = "計画のみ";
-"Planned action" = "計画されたアクション";
 "Play a subtle system sound when an agent run completes, fails, or is cancelled." = "エージェントの実行が完了、失敗、またはキャンセルされたときに、控えめなシステムサウンドを再生します。";
 "Play sound" = "サウンドを再生";
 "Port" = "ポート";
