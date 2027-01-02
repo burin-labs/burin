@@ -33,21 +33,58 @@ final class LocalAgentAttachManager: ObservableObject {
     @Published private(set) var supervisedRuntime: ExternalHarnRuntimeState?
     @Published var baseURLInput: String = LocalAgentServerSettings.baseURLString
     @Published var tokenInput: String = ""
+    @Published private(set) var tokenSource: TokenSource = .none
     @Published var focusedSessionID: String?
 
+    /// Where the token comes from when the person types none.
+    enum TokenSource: Equatable {
+        case none, saved, environment
+        /// The key store did not answer, so a saved token may exist.
+        case unknown
+    }
+
+    let keyGuard: SavedKeyGuard
+    private let credentials: BurinCredentialProviding
+    private let environmentToken: String?
+    private var savedToken = ""
+    /// A token a link or a server Burin started put in the field. Nobody typed it.
+    private var suppliedToken: String?
     private let externalRuntime = ExternalHarnRuntime()
     private var pollingTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
     private var refreshSeed: UInt64 = 0
 
-    init() {
-        Task { @MainActor [weak self] in
-            let storedToken = await LocalAgentServerSettings.apiToken() ?? ""
-            if self?.tokenInput.isEmpty == true {
-                self?.tokenInput = storedToken
-            }
+    init(
+        credentials: BurinCredentialProviding? = nil,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) {
+        let credentials = credentials ?? BurinCredentialClient.shared
+        self.credentials = credentials
+        keyGuard = SavedKeyGuard(credentials: credentials)
+        environmentToken = environment[LocalAgentServerSettings.environmentTokenKey]?.trimmedNonEmpty
+        Task { @MainActor [weak self] in await self?.loadSavedToken() }
+    }
+
+    func loadSavedToken() async {
+        let stored = await credentials.get(LocalAgentServerSettings.credentialKey) ?? ""
+        savedToken = stored
+        if environmentToken != nil {
+            tokenSource = .environment
+        } else if credentials.didLastReadTimeOut(for: LocalAgentServerSettings.credentialKey) {
+            tokenSource = .unknown
+        } else {
+            tokenSource = stored.isEmpty ? .none : .saved
+            if tokenInput.isEmpty { tokenInput = stored }
         }
     }
+
+    private func supply(token: String) {
+        tokenInput = token
+        suppliedToken = token.trimmedNonEmpty
+    }
+
+    /// The typed token, or the one from the environment.
+    private var tokenInUse: String? { tokenInput.trimmedNonEmpty ?? environmentToken }
 
     deinit {
         pollingTask?.cancel()
@@ -65,10 +102,34 @@ final class LocalAgentAttachManager: ObservableObject {
     /// Persist the current inputs and re-establish the connection. Safe to
     /// call repeatedly — the manager replaces any in-flight refresh.
     func connectAndPersist() {
-        Task { @MainActor in
-            await LocalAgentServerSettings.save(baseURL: baseURLInput, token: tokenInput)
-            connect(reason: .userInitiated)
+        LocalAgentServerSettings.save(baseURL: baseURLInput)
+        connect(reason: .userInitiated)
+        Task { await saveTypedToken() }
+    }
+
+    /// Saves a token the person typed. An empty field never deletes one.
+    func saveTypedToken() async {
+        guard let typed = tokenInput.trimmedNonEmpty, typed != savedToken, typed != suppliedToken else { return }
+        let account = LocalAgentServerSettings.credentialKey
+        guard await SavedKeyGuard.loss(of: account, whenSaving: typed, in: credentials) != .unknown else {
+            tokenSource = .unknown
+            return
         }
+        await keyGuard.save(typed, account: account, name: L10n.LocalAgentAttach.tokenName) { [weak self] in
+            guard let self else { return }
+            await credentials.set(account, value: typed)
+            savedToken = typed
+            tokenSource = .saved
+        }
+    }
+
+    var canRemoveSavedToken: Bool { tokenSource == .saved }
+
+    func removeSavedToken() async {
+        await credentials.delete(LocalAgentServerSettings.credentialKey)
+        if tokenInput == savedToken { tokenInput = "" }
+        savedToken = ""
+        tokenSource = .none
     }
 
     func connect(reason: ConnectReason = .userInitiated) {
@@ -103,12 +164,10 @@ final class LocalAgentAttachManager: ObservableObject {
             baseURLInput = serverURL.absoluteString
         }
         if let token = locator.apiKey {
-            tokenInput = token
+            supply(token: token)
         }
         if locator.serverURL != nil || locator.apiKey != nil {
-            Task { @MainActor in
-                await LocalAgentServerSettings.save(baseURL: baseURLInput, token: tokenInput)
-            }
+            LocalAgentServerSettings.save(baseURL: baseURLInput)
         }
         focusedSessionID = locator.sessionID
         connect(reason: .userInitiated)
@@ -139,11 +198,10 @@ final class LocalAgentAttachManager: ObservableObject {
             return
         }
         focusedSessionID = session.id
-        let trimmedToken = tokenInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let request = LocalAgentConversationAttachRequest(
             sessionID: session.id,
             baseURL: url,
-            apiKey: trimmedToken.isEmpty ? nil : trimmedToken
+            apiKey: tokenInUse
         ) else {
             state = .error("The selected session has no valid ID.")
             return
@@ -222,9 +280,9 @@ final class LocalAgentAttachManager: ObservableObject {
             supervisedRuntime = handle.state
             baseURLInput = handle.state.baseURL?.absoluteString ?? baseURLInput
             if let key = handle.state.apiKey {
-                tokenInput = key
+                supply(token: key)
             }
-            await LocalAgentServerSettings.save(baseURL: baseURLInput, token: tokenInput)
+            LocalAgentServerSettings.save(baseURL: baseURLInput)
             connect(reason: .userInitiated)
         } catch {
             state = .error(error.localizedDescription)
@@ -263,7 +321,7 @@ final class LocalAgentAttachManager: ObservableObject {
             supervisedRuntime = handle.state
             baseURLInput = handle.state.baseURL?.absoluteString ?? baseURLInput
             if let key = handle.state.apiKey {
-                tokenInput = key
+                supply(token: key)
             }
             connect(reason: .focusReturn)
         } catch {
@@ -273,10 +331,9 @@ final class LocalAgentAttachManager: ObservableObject {
 
     private func buildClient() -> LocalAgentServerClient? {
         guard let url = resolvedBaseURL else { return nil }
-        let trimmedToken = tokenInput.trimmingCharacters(in: .whitespacesAndNewlines)
         return LocalAgentServerClient(
             baseURL: url,
-            apiKey: trimmedToken.isEmpty ? nil : trimmedToken
+            apiKey: tokenInUse
         )
     }
 }

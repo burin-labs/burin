@@ -45,28 +45,29 @@ final class HarnWorkspacePrimitiveTests: XCTestCase {
         return try await server.handleRequest(request)
     }
 
-    func testPrereadReadManyRejectsOutsideWorkspacePath() async throws {
-        let outsidePath = try makeOutsideFixture("secrets.txt", "outside-secret\n")
-
-        let result = try await hostCall(makeServer(), "session.preread_read_many", [
-            "paths": .array([.string(outsidePath)])
-        ])
-
-        let results = result.objectValue ?? [:]
-        XCTAssertNil(results[outsidePath]?.stringValue, "should not preread an absolute path outside the workspace")
+    private func readFile(_ path: String) async throws -> ACPValue {
+        let request = ACPRequest(id: 1, method: "fs/read_text_file", params: .object(["path": .string(path)]))
+        return try await makeServer().handleRequest(request)
     }
 
-    func testPrereadReadManyRejectsSymlinkEscape() async throws {
+    func testReadFileRejectsOutsideWorkspacePath() async throws {
+        let outsidePath = try makeOutsideFixture("secrets.txt", "outside-secret\n")
+
+        let result = try await readFile(outsidePath)
+
+        XCTAssertNil(result["content"]?.stringValue, "should not read an absolute path outside the workspace")
+        XCTAssertEqual(result["is_error"]?.boolValue, true)
+    }
+
+    func testReadFileRejectsSymlinkEscape() async throws {
         let outsidePath = try makeOutsideFixture("secrets.txt", "outside-secret\n")
         let linkPath = (tempDir as NSString).appendingPathComponent("secrets.txt")
         try FileManager.default.createSymbolicLink(atPath: linkPath, withDestinationPath: outsidePath)
 
-        let result = try await hostCall(makeServer(), "session.preread_read_many", [
-            "paths": .array([.string("secrets.txt")])
-        ])
+        let result = try await readFile("secrets.txt")
 
-        let results = result.objectValue ?? [:]
-        XCTAssertNil(results["secrets.txt"]?.stringValue, "should not preread through a symlink escape")
+        XCTAssertNil(result["content"]?.stringValue, "should not read through a symlink escape")
+        XCTAssertEqual(result["is_error"]?.boolValue, true)
     }
 
     func testNullsSurviveTheConversionToFoundationJSON() throws {

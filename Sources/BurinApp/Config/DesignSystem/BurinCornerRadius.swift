@@ -2,7 +2,7 @@
 //  BurinCornerRadius.swift
 //  burin
 //
-//  Continuous-corner view modifier. Radius tokens come from spec/design-metrics.json.
+//  Continuous-corner view modifier. Radii are in DesignMetrics.swift.
 //
 
 import SwiftUI

@@ -92,6 +92,7 @@ public struct HarnCanonicalSessionStore: Sendable {
     public func listSessions(limit: Int = 500) throws -> [HarnCanonicalSession] {
         guard exists else { return [] }
         return try withReadOnlyDatabase { database in
+            guard try Self.hasTables(database) else { return [] }
             let sql = """
                 SELECT id, title, cwd, model, session_type, project_scope,
                        parent_session_id, created_at_ms, updated_at_ms, status,
@@ -284,6 +285,24 @@ public struct HarnCanonicalSessionStore: Sendable {
         }
         sqlite3_busy_timeout(database, 250)
         return try body(database)
+    }
+
+    /// Harn creates the file first and all its tables in one later step, so a
+    /// file without any is a history still being set up. One that has others but
+    /// not ours is wrong, and the query on it says so.
+    private static func hasTables(_ database: OpaquePointer) throws -> Bool {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(database, "SELECT 1 FROM sqlite_master LIMIT 1", -1, &statement, nil) == SQLITE_OK,
+              let statement
+        else {
+            throw HarnCanonicalSessionStoreError.prepare(databaseMessage(database))
+        }
+        defer { sqlite3_finalize(statement) }
+        switch sqlite3_step(statement) {
+        case SQLITE_ROW: return true
+        case SQLITE_DONE: return false
+        default: throw HarnCanonicalSessionStoreError.query(databaseMessage(database))
+        }
     }
 
     private static func requiredText(_ statement: OpaquePointer, _ column: Int32) -> String {

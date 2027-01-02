@@ -263,7 +263,7 @@ enum NativeEditorSelectionEngine {
         textLength: Int,
         selections: [NSRange],
         replacements: [String],
-        caretsBeforeEnd: [Int] = []
+        endings: [(after: Int, selected: Int)] = []
     ) -> NativeEditorReplacementPlan? {
         let ranges = normalizedRanges(selections, textLength: textLength)
         guard !ranges.isEmpty, !replacements.isEmpty else { return nil }
@@ -279,8 +279,9 @@ enum NativeEditorSelectionEngine {
         var resultingSelections: [NSRange] = []
         for (index, (range, replacement)) in zip(ranges, replacementStrings).enumerated() {
             let replacementLength = (replacement as NSString).length
-            let location = range.location + delta + replacementLength - (caretsBeforeEnd.indices.contains(index) ? caretsBeforeEnd[index] : 0)
-            resultingSelections.append(NSRange(location: location, length: 0))
+            let ending = endings.indices.contains(index) ? endings[index] : (after: 0, selected: 0)
+            let location = range.location + delta + replacementLength - ending.after - ending.selected
+            resultingSelections.append(NSRange(location: location, length: ending.selected))
             delta += replacementLength - range.length
         }
 

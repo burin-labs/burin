@@ -141,8 +141,14 @@ enum TextMerge {
 
     /// What turns `old` into `new`, in order and apart.
     static func changes(from old: [UInt8], to new: [UInt8]) -> [Change] {
+        // Most often one key was typed in a long text, so only the lines around
+        // the stretch that differs are looked at one by one.
+        guard let stretch = change(from: old, 0..<old.count, to: new, 0..<new.count)?.range else { return [] }
+        let start = old[..<stretch.lowerBound].lastIndex(of: 0x0A).map { $0 + 1 } ?? 0
+        let oldEnd = old[stretch.upperBound...].firstIndex(of: 0x0A).map { $0 + 1 } ?? old.count
+        let newEnd = new.count - (old.count - oldEnd)
         var found: [Change] = []
-        match(old, lines(of: old)[...], old.count, new, lines(of: new)[...], new.count, into: &found)
+        match(old, lineStarts(in: old, start..<oldEnd)[...], oldEnd, new, lineStarts(in: new, start..<newEnd)[...], newEnd, into: &found)
         return found
     }
 
@@ -271,9 +277,9 @@ enum TextMerge {
         return text[index] & 0xC0 == 0x80 || (text[index] == 0x0A && text[index - 1] == 0x0D)
     }
 
-    private static func lines(of text: [UInt8]) -> [Int] {
-        var starts = text.isEmpty ? [] : [0]
-        for (index, byte) in text.enumerated() where byte == 0x0A && index + 1 < text.count { starts.append(index + 1) }
+    private static func lineStarts(in text: [UInt8], _ range: Range<Int>) -> [Int] {
+        var starts = range.isEmpty ? [] : [range.lowerBound]
+        for index in range where text[index] == 0x0A && index + 1 < range.upperBound { starts.append(index + 1) }
         return starts
     }
 }

@@ -7,8 +7,11 @@ import Foundation
 
 extension EditorView {
     func runFirstRunDemo(_ request: FirstRunDemoLaunchRequest) {
-        guard fileSystem.openFolder(at: request.projectPath) else { return }
+        // First the prepared answers, then the project: opening it starts work of its own.
+        let runs = TestbenchRunSettingsStore.shared
+        let earlier = runs.projectRoot
         FirstRunDemoProject.configureRunMode(for: request)
+        guard fileSystem.openFolder(at: request.projectPath) else { return runs.configure(projectRoot: earlier) }
         showLLMPanel = true
         conversation.chatMode = .agent
 

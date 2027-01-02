@@ -10,8 +10,6 @@ import Foundation
 extension L10n {
     enum FlowSliceReview {
         static let tabTitle = String(localized: "Slices")
-        static let panelTitle = String(localized: "Slice review")
-        static let panelSubtitle = String(localized: "Phase 0 — review Ship Captain proposals")
 
         static let emptyTitle = String(localized: "No slices to review")
         static let emptyMessage = String(localized: "When the Ship Captain proposes a candidate slice, it will appear here for ≤1-minute review.")
@@ -21,7 +19,6 @@ extension L10n {
         static let intentLabel = String(localized: "Intent")
         static let createdLabel = String(localized: "Opened")
         static let updatedLabel = String(localized: "Updated")
-        static let summaryStatLabel = String(localized: "Atoms / Conflicts / Invariants / Tests")
 
         static let conflictsSection = String(localized: "Conflicts")
         static let timelineSection = String(localized: "Timeline")
@@ -37,9 +34,10 @@ extension L10n {
         static let dismissButton = String(localized: "Dismiss")
         static let requestChangesPlaceholder = String(localized: "What needs to change before this can ship?")
 
-        static let blockedHint = String(localized: "Blocking invariants must be resolved before this slice can be accepted.")
+        static let blockedHint = String(localized: "Fix the blocked checks before you accept.")
         static let approvalGated = String(localized: "Captain has flagged this slice for human approval.")
-        static let conflictsBlockAcceptHint = String(localized: "Resolve typed Flow conflicts before accepting this slice.")
+        static let conflictsBlockAcceptHint = String(localized: "Resolve the open conflicts before you accept.")
+        static let testsBlockAcceptHint = String(localized: "A required test failed. Fix it before you accept.")
 
         static let conflictTitle = String(localized: "Typed atom conflict")
         static let conflictAtomA = String(localized: "Atom A")
@@ -99,7 +97,7 @@ extension L10n {
         static let stateBlocked = String(localized: "Blocked")
 
         static func atomCountSummary(_ count: Int) -> String {
-            String(localized: "Atoms: \(count)")
+            String(localized: "Edits: \(count)")
         }
         static func conflictCountSummary(_ count: Int) -> String {
             String(localized: "Conflicts: \(count)")

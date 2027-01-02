@@ -1,6 +1,6 @@
-//! `project.*` builtins: the gitignore-aware file index, MCP server config,
-//! the resolved SKILL.md catalog, per-directory metadata, and the peer
-//! presence / mailbox coordination ops.
+//! `project.*` builtins: MCP server config, the resolved SKILL.md catalog,
+//! per-directory metadata, and the peer presence / mailbox coordination ops.
+//! Also the gitignore-aware file list behind the composer's `@` picker.
 //!
 //! Split out of `lib.rs` (#6591).
 
@@ -18,7 +18,6 @@ use super::{
 impl BurinHostResponder {
     pub(super) fn dispatch_project(&self, op: &str, args: &Value) -> HostResponse {
         match op {
-            "file_index" => HostResponse::Ok(project_file_index(&self.project_root)),
             "mcp_config" => {
                 match mcp_config::runtime_server_configs(&self.project_root.to_string_lossy()) {
                     Ok(servers) => HostResponse::Ok(Value::Array(servers)),
@@ -37,6 +36,8 @@ impl BurinHostResponder {
             // before (this arm fell through to the `Value::Null` catch-all).
             "metadata_get" => directory_metadata::respond_get(&self.project_root, args),
             "metadata_set" => directory_metadata::respond_set(&self.project_root, args),
+            // Every `metadata_set` has already saved its change.
+            "metadata_save" => HostResponse::Ok(Value::Null),
             // Per-checkout live-presence coordination so two agents in ONE
             // working copy never silently clobber each other. The `op` arg
             // selects: `peers` (read-only scan), `claim` (scan + decide +
@@ -151,19 +152,9 @@ impl BurinHostResponder {
     }
 }
 
-fn project_file_index(project_root: &Path) -> Value {
-    Value::Array(
-        project_files(project_root)
-            .into_iter()
-            .map(|path| json!({ "path": path }))
-            .collect(),
-    )
-}
-
 /// Enumerate the live project with the same gitignore-aware walk policy as
 /// harn-hostlib's workspace search: sorted, `/`-separated, project-relative
-/// file paths. The pipeline's file index and the composer's `@` picker both
-/// read this one list, so neither surface offers a file the other hides.
+/// file paths. The composer's `@` picker reads this list.
 pub fn project_files(project_root: &Path) -> Vec<String> {
     let mut walker = WalkBuilder::new(project_root);
     walker

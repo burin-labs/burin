@@ -77,6 +77,7 @@ enum CommandLabel {
         case "burin.toggleDiffView": return String(localized: "Show or hide the diff")
         case "burin.cycleTranscriptDensity": return String(localized: "Show more or less of the transcript")
         case "burin.toggleSessionPane": return String(localized: "Show or hide agent sessions")
+        case "burin.toggleDebugSidebar": return String(localized: "Show Runs and Debugger")
         case "burin.showHarnLogs": return String(localized: "Show the run log")
         case "burin.togglePerformanceOverlay": return String(localized: "Show or hide the performance overlay")
         case "burin.openHarnNotebook": return String(localized: "Open the notebook")
@@ -153,6 +154,7 @@ enum CommandLabel {
         case "burin.toggleDiffView": return String(localized: "Toggle Diff View")
         case "burin.cycleTranscriptDensity": return String(localized: "Cycle Transcript Density")
         case "burin.toggleSessionPane": return String(localized: "Show Agent Sessions")
+        case "burin.toggleDebugSidebar": return String(localized: "Show Runs and Debugger")
         case "burin.showHarnLogs": return String(localized: "Show Output")
         case "burin.togglePerformanceOverlay": return String(localized: "Show Performance Overlay")
         case "burin.openHarnNotebook": return String(localized: "Pipeline Notebook")
@@ -241,6 +243,7 @@ enum CommandLabel {
         "burin.toggleDiffView",
         "burin.cycleTranscriptDensity",
         "burin.toggleSessionPane",
+        "burin.toggleDebugSidebar",
         "burin.showHarnLogs",
         "burin.togglePerformanceOverlay",
         "burin.openHarnNotebook",
@@ -308,6 +311,7 @@ enum CommandLabel {
         "burin.toggleDiffView": "burin.toggleDiffView",
         "burin.cycleTranscriptDensity": "burin.cycleTranscriptDensity",
         "burin.toggleSessionPane": "burin.toggleSessionPane",
+        "burin.toggleDebugSidebar": "burin.toggleDebugSidebar",
         "burin.showHarnLogs": "burin.showHarnLogs",
         "burin.togglePerformanceOverlay": "burin.togglePerformanceOverlay",
         "burin.openHarnNotebook": "burin.openHarnNotebook",

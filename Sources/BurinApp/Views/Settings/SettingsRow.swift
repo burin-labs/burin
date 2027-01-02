@@ -328,11 +328,11 @@ private extension SettingsRow {
         case .fontScaling:
             return SettingsRowCopy(
                 category: .accessibility,
-                title: String(localized: "Font scaling"),
+                title: String(localized: "Text sizes"),
                 synonyms: [
-                    String(localized: "UI chrome"),
-                    String(localized: "Agent transcript"),
-                    String(localized: "Reset font scaling")
+                    String(localized: "Whole app"),
+                    String(localized: "Chat text"),
+                    String(localized: "Reset text sizes")
                 ]
             )
         case .assistiveCommands:

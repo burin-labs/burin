@@ -6,8 +6,9 @@
 //  namespace-sharded metadata store under the Harn state root.
 //
 
-import Foundation
 import BurinHostCoreBindings
+import CSQLite
+import Foundation
 
 /// Default backend: stores metadata using Harn's namespace-sharded layout.
 ///
@@ -84,54 +85,135 @@ public struct ShardedMetadataStorage: MetadataStorageBackend {
             || fm.fileExists(atPath: singleFilePath(projectRoot: projectRoot))
     }
 
+    /// Another program holds one of the files, or changed it after this save read it. Worth another try.
+    static func isInUse(_ error: Error) -> Bool {
+        if error is FileChangedMeanwhile { return true }
+        guard case .unavailable(let code)? = error as? FileTransactionError else { return false }
+        return code & 0xFF == SQLITE_BUSY
+    }
+
+    private struct FileChangedMeanwhile: Error {}
+
+    /// One namespace's new file, written beside the current one.
+    private struct PreparedShard {
+        let url: URL
+        let prepared: URL
+        let before: Data?
+    }
+
+    /// Writes what changed in `store` since it was read, into all namespaces or into none.
+    ///
+    /// The new files are merged and written before any lock is taken. With all locks held, the save only checks
+    /// that no file changed meanwhile, and swaps them in.
     public func save(_ store: DirectoryMetadataStore, to projectRoot: String) throws {
         _ = prepareDefaultHarnStateDirectory(projectRoot: projectRoot)
-        let metaDir = Self.metadataDir(projectRoot: projectRoot)
-        try FileManager.default.createDirectory(atPath: metaDir, withIntermediateDirectories: true)
+        let metaDir = URL(fileURLWithPath: Self.metadataDir(projectRoot: projectRoot))
+        try FileManager.default.createDirectory(at: metaDir, withIntermediateDirectories: true)
 
-        let directoryEntries = namespaceEntries(for: store)
-        for namespace in directoryEntries.keys.sorted() {
-            let namespaceDir = (metaDir as NSString)
+        var shards: [PreparedShard] = []
+        defer {
+            for shard in shards { try? FileManager.default.removeItem(at: shard.prepared) }
+        }
+        let singleFile = URL(fileURLWithPath: Self.singleFilePath(projectRoot: projectRoot))
+        let hasSingleFile = FileManager.default.fileExists(atPath: singleFile.path)
+        // A missing file is filled from the old single file. Without one it gets only what changed here.
+        let all = hasSingleFile ? namespaceEntries(for: store) : [:]
+        let changes = changedFields(in: store)
+        for namespace in Set(all.keys).union(changes.keys).sorted() {
+            let url = metaDir
                 .appendingPathComponent(Self.namespacePathComponent(namespace))
-            let path = (namespaceDir as NSString).appendingPathComponent(Self.namespaceEntriesFile)
-            let transaction = FileTransaction(
-                resourceURL: URL(fileURLWithPath: path),
-                permissions: .inherited,
-                waitMilliseconds: Self.transactionWaitMilliseconds
-            )
-            try transaction.withLock {
-                let existing = try loadNamespaceShard(path: path, namespace: namespace)
-                var entries = existing?.entries ?? [:]
-                for (directory, fields) in directoryEntries[namespace] ?? [:] {
-                    entries[directory] = fields
-                }
-                let shard = HarnNamespaceShard(
-                    namespace: namespace,
-                    generatedAt: Date(),
-                    entries: entries,
-                    files: existing?.files
-                )
-                try FileManager.default.createDirectory(
-                    atPath: namespaceDir,
-                    withIntermediateDirectories: true
-                )
-                let data = try encoder.encode(shard)
-                try data.write(to: URL(fileURLWithPath: path), options: .atomic)
+                .appendingPathComponent(Self.namespaceEntriesFile)
+            let before = FileManager.default.contents(atPath: url.path)
+            guard before == nil || changes[namespace] != nil else { continue }
+            let existing = try before.map { try decodeShard($0, namespace: namespace) }
+            var entries = existing?.entries ?? all[namespace] ?? [:]
+            for (directory, change) in changes[namespace] ?? [:] {
+                var fields = entries[directory] ?? [:]
+                for key in change.removed { fields.removeValue(forKey: key) }
+                fields.merge(change.set) { _, new in new }
+                entries[directory] = fields.isEmpty ? nil : fields
             }
+            let data = try encoder.encode(HarnNamespaceShard(
+                namespace: namespace, generatedAt: Date(), entries: entries, files: existing?.files
+            ))
+            shards.append(try prepare(data, for: url, replacing: before))
         }
 
-        let singleFilePath = Self.singleFilePath(projectRoot: projectRoot)
-        if FileManager.default.fileExists(atPath: singleFilePath) {
-            let transaction = FileTransaction(
-                resourceURL: URL(fileURLWithPath: singleFilePath),
-                permissions: .inherited,
-                waitMilliseconds: Self.transactionWaitMilliseconds
-            )
-            try transaction.withLock {
-                try? FileManager.default.removeItem(atPath: singleFilePath)
+        try withLocks(on: ArraySlice((hasSingleFile ? [singleFile] : []) + shards.map(\.url))) {
+            for shard in shards where FileManager.default.contents(atPath: shard.url.path) != shard.before {
+                throw FileChangedMeanwhile()
             }
+            for shard in shards { try Self.swapIn(shard.prepared, for: shard.url) }
+            if hasSingleFile { try? FileManager.default.removeItem(at: singleFile) }
         }
         TemplateLibrary.ensureBurinGitignore(projectRoot: projectRoot)
+    }
+
+    /// The callers' order is always the same, so two saves can't wait for each other.
+    private func withLocks(on files: ArraySlice<URL>, _ operation: () throws -> Void) throws {
+        guard let first = files.first else { return try operation() }
+        try FileTransaction(
+            resourceURL: first, permissions: .inherited, waitMilliseconds: Self.transactionWaitMilliseconds
+        ).withLock { try withLocks(on: files.dropFirst(), operation) }
+    }
+
+    private func prepare(_ data: Data, for url: URL, replacing before: Data?) throws -> PreparedShard {
+        let manager = FileManager.default
+        let folder = url.deletingLastPathComponent()
+        try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+        let prepared = folder.appendingPathComponent(".\(url.lastPathComponent).tmp-\(UUID().uuidString)")
+        do {
+            try data.write(to: prepared, options: .withoutOverwriting)
+            if before != nil, let mode = try manager.attributesOfItem(atPath: url.path)[.posixPermissions] {
+                try manager.setAttributes([.posixPermissions: mode], ofItemAtPath: prepared.path)
+            }
+            // Otherwise a power cut after the swap could leave a file without its contents.
+            let handle = try FileHandle(forWritingTo: prepared)
+            defer { try? handle.close() }
+            try handle.synchronize()
+        } catch {
+            try? manager.removeItem(at: prepared)
+            throw error
+        }
+        return PreparedShard(url: url, prepared: prepared, before: before)
+    }
+
+    private static func swapIn(_ prepared: URL, for url: URL) throws {
+        #if os(Windows)
+        if FileManager.default.fileExists(atPath: url.path) {
+            _ = try FileManager.default.replaceItemAt(url, withItemAt: prepared)
+        } else {
+            try FileManager.default.moveItem(at: prepared, to: url)
+        }
+        #else
+        guard rename(prepared.path, url.path) == 0 else {
+            throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: url.path])
+        }
+        #endif
+    }
+
+    private struct FieldChanges {
+        var set: [String: MetadataValue]
+        var removed: Set<String>
+    }
+
+    /// What `store` changed since it was read, by namespace and directory. A directory that is gone from `store`
+    /// is not a change: another program may still learn about it.
+    private func changedFields(in store: DirectoryMetadataStore) -> [String: [String: FieldChanges]] {
+        var changes: [String: [String: FieldChanges]] = [:]
+        for (directory, metadata) in store.entries {
+            let now = diskNamespaces(for: metadata)
+            let saved = store.savedEntries[directory].map(diskNamespaces(for:)) ?? [:]
+            for namespace in Set(now.keys).union(saved.keys) {
+                let fields = now[namespace] ?? [:], old = saved[namespace] ?? [:]
+                guard fields != old else { continue }
+                changes[namespace, default: [:]][directory] = FieldChanges(
+                    set: fields.filter { old[$0.key] != $0.value },
+                    removed: Set(old.keys).subtracting(fields.keys)
+                )
+            }
+        }
+        return changes
     }
 
     public func load(from projectRoot: String) -> DirectoryMetadataStore? {
@@ -190,15 +272,13 @@ public struct ShardedMetadataStorage: MetadataStorageBackend {
         if let latestGeneratedAt {
             merged.generatedAt = latestGeneratedAt
         }
+        merged.markSaved(merged.entries)
         return merged.entries.isEmpty ? nil : merged
     }
 
     private static let namespaceEntriesFile = "entries.json"
 
-    private func loadNamespaceShard(path: String, namespace: String) throws -> HarnNamespaceShard? {
-        guard let data = FileManager.default.contents(atPath: path) else {
-            return nil
-        }
+    private func decodeShard(_ data: Data, namespace: String) throws -> HarnNamespaceShard {
         let shard = try decoder.decode(HarnNamespaceShard.self, from: data)
         guard shard.namespace == namespace else {
             throw CocoaError(.fileReadCorruptFile)

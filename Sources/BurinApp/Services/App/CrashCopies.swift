@@ -165,8 +165,7 @@ final class CrashCopies: @unchecked Sendable {
             }
             return RecoverableFile(
                 copy: url, originalPath: copy.path, cachedContent: copy.text, timestamp: copy.writtenAt,
-                originalFileExists: FileManager.default.fileExists(atPath: copy.path), isDraft: copy.isDraft,
-                changedOnDisk: !copy.isDraft && onDisk.map { Self.digest($0) != copy.savedText } == true, projectRoot: project
+                isDraft: copy.isDraft, savedText: copy.savedText, projectRoot: project
             )
         }
         .sorted { ($0.originalPath, $0.timestamp) < ($1.originalPath, $1.timestamp) }
@@ -190,7 +189,7 @@ final class CrashCopies: @unchecked Sendable {
         written[url] = nil
     }
 
-    private static func digest(_ text: String) -> String {
+    fileprivate static func digest(_ text: String) -> String {
         SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
@@ -207,14 +206,23 @@ struct RecoverableFile: Identifiable, Sendable {
     let originalPath: String
     let cachedContent: String
     let timestamp: Date
-    let originalFileExists: Bool
     /// An untitled file that was never saved.
     let isDraft: Bool
-    /// The file is no longer what the edits were made to.
-    let changedOnDisk: Bool
+    /// What the file held when the edits were made, as a digest.
+    fileprivate let savedText: String
     let projectRoot: String?
 
     var id: URL { copy }
+
+    // Both are looked up when asked: in agent mode the question waits until the
+    // person is back in the editor, and the agent can write files until then.
+    var originalFileExists: Bool { FileManager.default.fileExists(atPath: originalPath) }
+
+    /// The file is no longer what the edits were made to.
+    var changedOnDisk: Bool {
+        guard !isDraft, let onDisk = try? String(contentsOfFile: originalPath, encoding: .utf8) else { return false }
+        return CrashCopies.digest(onDisk) != savedText
+    }
 
     var fileName: String {
         URL(fileURLWithPath: originalPath).lastPathComponent

@@ -120,7 +120,8 @@ extension ConversationManager {
             providerName: provider.harnProviderName,
             modelName: provider.modelId,
             modelSource: modelSource,
-            projectRoot: ownerRoot
+            projectRoot: ownerRoot,
+            requestLimitSeconds: 180
         )
         guard ownsTurn() else { return }
 

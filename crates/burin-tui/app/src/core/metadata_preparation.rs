@@ -181,7 +181,7 @@ mod tests {
     /// The probe blocks inside `respond` until this test releases it. If the
     /// loop answers the request inline, the `Resize` input below is never read
     /// and no frame is drawn, so the `render_rx.recv()` never resolves and the
-    /// two-second timeout fires. `project.file_index` (a whole-project walk)
+    /// two-second timeout fires. `project.skills` (a walk over skill folders)
     /// stands in for every host call that is not the one snapshot request the
     /// loop used to special-case.
     async fn blocking_host_call_does_not_hold_the_input_render_loop(blocking_call: &'static str) {
@@ -255,8 +255,8 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn a_slow_project_walk_does_not_hold_the_input_render_loop() {
-        blocking_host_call_does_not_hold_the_input_render_loop("project.file_index").await;
+    async fn a_slow_skill_scan_does_not_hold_the_input_render_loop() {
+        blocking_host_call_does_not_hold_the_input_render_loop("project.skills").await;
     }
 
     #[tokio::test(flavor = "current_thread")]

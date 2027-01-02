@@ -28,7 +28,7 @@ final class CommandFailureTests: XCTestCase {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         // Git runs only in a trusted folder.
         WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: folder.path)
-        AccessibilityProbe.enable()
+        AccessibilityProbe.enable(for: self)
     }
 
     override func tearDown() async throws {
@@ -41,7 +41,7 @@ final class CommandFailureTests: XCTestCase {
     func testAFailedPushShowsItsReasonOnTheWindow() {
         let services = EditorServices()
         open(EditorView(
-            initialProjectPath: nil, launchOptions: FirstRunLaunchOptions(arguments: []), services: services
+            launchOptions: FirstRunLaunchOptions(arguments: []), services: services
         ))
         TestWait.steady("the window's texts", turns: 30) { texts() }
         // Not a repository, so Git refuses.
@@ -124,14 +124,6 @@ final class CommandFailureTests: XCTestCase {
     /// Before, it only raised the number at the bell. Another window, whose
     /// project has a command, stays as it is.
     func testRunWithoutAConfigurationOpensTheWindowThatMakesOne() {
-        let environment = ["BURIN_UI_AUTOMATION": "1", "BURIN_UI_TEST_PROJECT_PATH": folder.path]
-        let saved = ProcessInfo.processInfo.environment
-        for (key, value) in environment { setenv(key, value, 1) }
-        defer {
-            for key in environment.keys {
-                if let value = saved[key] { setenv(key, value, 1) } else { unsetenv(key) }
-            }
-        }
         let services = EditorServices()
         openProject(folder, services: services)
         let asked = window!
@@ -139,7 +131,6 @@ final class CommandFailureTests: XCTestCase {
         let otherFolder = folder.appendingPathComponent("other")
         XCTAssertNoThrow(try FileManager.default.createDirectory(at: otherFolder, withIntermediateDirectories: true))
         WorkspaceTrustStore.shared.setTrustLevel(.trusted, forProjectRoot: otherFolder.path)
-        setenv("BURIN_UI_TEST_PROJECT_PATH", otherFolder.path, 1)
         let otherServices = EditorServices()
         openProject(otherFolder, services: otherServices)
         let other = window!
@@ -168,8 +159,9 @@ final class CommandFailureTests: XCTestCase {
 
     private func openProject(_ folder: URL, services: EditorServices) {
         let fileSystem = FileSystemModel()
+        services.take(.openProject(path: folder.path))
         open(EditorView(
-            initialProjectPath: folder.path, launchOptions: FirstRunLaunchOptions(arguments: [], welcomesNewUsers: false),
+            launchOptions: FirstRunLaunchOptions(arguments: [], welcomesNewUsers: false),
             services: services, fileSystem: fileSystem
         ))
         TestWait.until("the project open") { fileSystem.rootPath == folder.path }

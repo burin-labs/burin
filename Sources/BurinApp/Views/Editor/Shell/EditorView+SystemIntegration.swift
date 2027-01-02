@@ -13,10 +13,7 @@ extension EditorView {
         if workspace == nil || root != configuredConversationRoot || conversation.openingWorkspace != nil {
             conversation.openingWorkspace = workspace
         }
-        if let pending = conversation.pendingSystemIntegrationAction, !pending.belongs(to: root) {
-            conversation.pendingSystemIntegrationAction = nil
-            conversation.deferredProjectPromptID = nil
-        }
+        services.handOverRequests(notFor: root, because: "Its window switched to another project.")
     }
 
     func finishProjectBinding(_ workspace: Workspace?) {
@@ -27,7 +24,7 @@ extension EditorView {
     }
 
     func registerSystemIntegrationHandler() {
-        SystemIntegrationActionHandler.shared.register { action in
+        services.startTakingRequests { action in
             handleSystemIntegrationAction(action)
         }
     }
@@ -42,17 +39,21 @@ extension EditorView {
         if let projectPath = action.requestedProjectPath,
            !projectPath.isEmpty,
            !isProjectReady(projectPath) {
+            if conversation.pendingSystemIntegrationAction?.isCurrent(generation: conversation.executionGeneration) == true {
+                return services.requests.append(action)
+            }
             conversation.pendingSystemIntegrationAction = PendingSystemIntegrationAction(
                 action: action, generation: conversation.executionGeneration
             )
             sayIfStillWaiting(action)
+            conversation.deferredProjectPromptID = nil
             if case .runAgentTask = action {
                 conversation.reserveProjectPrompt()
             }
             if !isCurrentProject(projectPath), !fileSystem.openFolder(at: projectPath) {
-                // The user stayed, so the request must not wait for that project.
+                // The folder is gone or may not be read, which a message says.
                 conversation.pendingSystemIntegrationAction = nil
-                if case .runAgentTask = action { conversation.deferredProjectPromptID = nil }
+                conversation.deferredProjectPromptID = nil
             }
             return
         }
@@ -72,11 +73,11 @@ extension EditorView {
     }
 
     func drainPendingSystemIntegrationAction() {
-        guard let pending = conversation.pendingSystemIntegrationAction else { return }
+        guard let pending = conversation.pendingSystemIntegrationAction else { return services.takeRequestsAgain() }
         guard pending.isCurrent(generation: conversation.executionGeneration) else {
             conversation.pendingSystemIntegrationAction = nil
             conversation.deferredProjectPromptID = nil
-            return
+            return services.takeRequestsAgain()
         }
         if let projectPath = pending.action.requestedProjectPath,
            !projectPath.isEmpty,
@@ -85,21 +86,15 @@ extension EditorView {
         }
         conversation.pendingSystemIntegrationAction = nil
         performSystemIntegrationAction(pending.action)
+        services.takeRequestsAgain()
     }
 
     private func performSystemIntegrationAction(_ action: SystemIntegrationAction) {
         switch action {
         case .openProject(let path):
-            fileSystem.openFolder(at: path)
+            if !isCurrentProject(path) { fileSystem.openFolder(at: path) }
 
-        case .openFile(let path, let projectPath):
-            if !isCurrentProject(projectPath) {
-                conversation.pendingSystemIntegrationAction = PendingSystemIntegrationAction(
-                    action: action, generation: conversation.executionGeneration
-                )
-                fileSystem.openFolder(at: projectPath)
-                return
-            }
+        case .openFile(let path, _):
             let normalizedPath = (path as NSString).standardizingPath
             openFile(at: normalizedPath)
             openToType(normalizedPath)
@@ -110,8 +105,6 @@ extension EditorView {
             performAgentTask(prompt: prompt, access: access)
 
         case .fillMessageBox(let text, _):
-            showLLMPanel = true
-            layoutPreference.showLLMPanel = true
             services.fillMessageBox(text)
 
         case .openConversation(let id, _):

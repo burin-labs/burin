@@ -2,6 +2,7 @@
 import AcceptanceSupport
 import AppKit
 import SwiftUI
+import ViewInspector
 import XCTest
 @testable import BurinApp
 
@@ -29,6 +30,19 @@ final class ProjectSidebarWidthTests: XCTestCase {
             }
             XCTAssertEqual(hosting.frame.width, narrowest, "\(tab.rawValue) needs a wider sidebar.")
             window.contentView = nil
+        }
+    }
+
+    /// This task is finished and kept no transcript, so nothing can be done with it.
+    func testATaskOffersNoControlsItCannotUse() throws {
+        let tasks = try longTask()
+        let task = try XCTUnwrap(tasks.selectedTask)
+        XCTAssertFalse(task.canCancel || task.isResumable)
+        let texts = try BackgroundTaskSidebarView(store: tasks).inspect()
+            .findAll(ViewType.Text.self).compactMap { try? $0.string() }
+        XCTAssertTrue(texts.contains(task.workerName))
+        for label in ["Controls", "Cancel", "Continue\u{2026}", "Retask\u{2026}"] {
+            XCTAssertFalse(texts.contains(label), label)
         }
     }
 
@@ -100,6 +114,46 @@ final class ProjectSidebarWidthTests: XCTestCase {
         XCTAssertEqual(table.selectionHighlightStyle, .none)
     }
 
+    func testAListIsAsTallAsItsRowsUntilThePersonDragsTheDivider() throws {
+        // Saved settings are shared by every test process running now, so the page is this one's own.
+        let page = "test-\(ProcessInfo.processInfo.processIdentifier)"
+        let key = SidebarListDetail<EmptyView, EmptyView>.heightKey(page)
+        defer { UserDefaults.standard.removeObject(forKey: key) }
+        let rows = ListRows()
+        func show(_ count: Int) { rows.count = count }
+        let hosting: NSView = NSHostingView(rootView: ListPage(name: page, rows: rows))
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 300, height: 800),
+                              styleMask: [.borderless], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = hosting
+        defer { window.contentView = nil }
+        func height() throws -> CGFloat {
+            for _ in 0..<3 { settle() }
+            return try XCTUnwrap(firstTable(in: hosting)?.enclosingScrollView).frame.height
+        }
+
+        let two = try height()
+        let table = try XCTUnwrap(firstTable(in: hosting))
+        XCTAssertGreaterThanOrEqual(two, table.rect(ofRow: 1).maxY, "A row is cut off.")
+        XCTAssertLessThan(two, table.rect(ofRow: 1).maxY + 40, "The list has empty space below its rows.")
+        show(4)
+        let four = try height()
+        XCTAssertGreaterThan(four, two)
+        show(60)
+        let many = try height()
+        XCTAssertGreaterThan(many, four)
+        XCTAssertLessThanOrEqual(many, 400)
+
+        UserDefaults.standard.set(210.0, forKey: key)
+        XCTAssertEqual(try height(), 210, accuracy: 1)
+        show(2)
+        XCTAssertEqual(try height(), 210, accuracy: 1, "New rows moved the divider the person placed.")
+    }
+
+    private func settle() {
+        for _ in 0..<4 { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+    }
+
     private func firstTable(in view: NSView) -> NSTableView? {
         (view as? NSTableView) ?? view.subviews.lazy.compactMap(firstTable).first
     }
@@ -123,6 +177,22 @@ final class ProjectSidebarWidthTests: XCTestCase {
     func testBadgeSaysWhenThereAreMoreThanItCanShow() {
         XCTAssertEqual(sidebarBadgeText(99), "99")
         XCTAssertEqual(sidebarBadgeText(100), "99+")
+    }
+}
+
+private final class ListRows: ObservableObject {
+    @Published var count = 2
+}
+
+private struct ListPage: View {
+    let name: String
+    @ObservedObject var rows: ListRows
+    var body: some View {
+        SidebarListDetail(page: name) {
+            List(0..<rows.count, id: \.self) { Text(verbatim: "Run \($0)") }
+        } detail: {
+            Color.clear
+        }
     }
 }
 #endif

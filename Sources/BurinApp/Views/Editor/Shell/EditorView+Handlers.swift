@@ -268,7 +268,7 @@ extension EditorView {
         }
         .onWindowCommand(.runLastBuildCommand, when: fileSystem.rootPath != nil) { _ in
             if fileSystem.rootPath != nil, canLaunchProjectCommand() {
-                conversation.sendMessage("Run the build command for this project and report any errors.")
+                conversation.sendMessage(EditorServices.buildRequest)
             }
         }
         .onWindowCommand(.editorSelectionResult) { notification in
@@ -350,31 +350,17 @@ extension EditorView {
         .onWindowCommand(.openFileInEditor, perform: handleAgentModeOpenFile)
     }
 
-    private var agentModePresentationContent: some View {
-        agentModeNavigationContent
-        .preferredColorScheme(themeManager.activeScheme.swiftUIColorScheme)
-        .onWindowCommand(.openFolder) { _ in
-            fileSystem.openFolderDialog()
-        }
-        .onWindowCommand(.openRecentProject) { notification in
-            if let path = notification.userInfo?["path"] as? String { fileSystem.openFolder(at: path) }
-        }
-        .onWindowCommand(.newProject) { _ in
-            showNewProjectWizard = true
-        }
-    }
-
     private var agentModeLifecycleContent: some View {
-        agentModePresentationContent
+        agentModeNavigationContent
         .onReceive(fileSystem.$workspace) { workspace in
             observeProjectBinding(workspace)
             submitAutomationPromptOnProjectOpen(workspace)
         }
         .onChange(of: fileSystem.workspace) { oldWorkspace, newWorkspace in
-            Task { await handleWorkspaceChange(from: oldWorkspace, to: newWorkspace) }
+            Task { await handleWorkspaceChanged(oldWorkspace: oldWorkspace, newWorkspace: newWorkspace) }
         }
         .onChange(of: fileSystem.workspaceTrustLevel) { _, _ in
-            Task { await handleWorkspaceChange(from: fileSystem.workspace, to: fileSystem.workspace) }
+            Task { await handleWorkspaceTrustChanged() }
         }
         .onChange(in: secrets, of: \.anthropicAPIKey) { _ in configureConversation() }
         .onChange(in: modelRegistry, of: \.selectedModelId) { _ in configureConversation() }
@@ -385,7 +371,7 @@ extension EditorView {
         isAgentMode = SettingsRegistry.bool(for: SettingsRegistry.agentModeEnabled)
     }
 
-    private func disableAgentMode() {
+    func disableAgentMode() {
         UserDefaults.standard.set(false, forKey: SettingsRegistry.agentModeEnabled.key)
         isAgentMode = false
     }
@@ -414,9 +400,6 @@ extension EditorView {
         if root != configuredConversationRoot {
             configuredConversationRoot = root
             configureConversation()
-        }
-        if let path = initialProjectPath, fileSystem.rootPath == nil {
-            fileSystem.openFolder(at: path)
         }
         registerSystemIntegrationHandler()
     }
