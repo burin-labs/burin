@@ -284,6 +284,18 @@ final class MountedAssistantPane {
         settle()
     }
 
+    /// A far jump lands on guessed row heights. SwiftUI then measures the rows it
+    /// reached and may move the list again, on a busy Mac most of a second later.
+    func waitUntilListRests() throws {
+        let list = try scrollView()
+        let content = try XCTUnwrap(list.documentView)
+        waitForAnimations()
+        TestWait.steady("the chat list at rest", turns: 30, limit: 10) {
+            settle(passes: 1)
+            return [list.contentView.bounds.minY, content.frame.height]
+        }
+    }
+
     private func step() {
         RunLoop.main.run(mode: .default, before: Date())
         host.layoutSubtreeIfNeeded()
