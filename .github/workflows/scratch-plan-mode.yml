@@ -73,7 +73,7 @@ jobs:
           - code: the change without the caret repair
             commit: 17978009
           - code: the whole change
-            commit: f7cbcfaf426fb94a5ab9e82b1b850037a430f4d7
+            commit: 0b232efb4284f393178b1b521332193e6afc2758
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
