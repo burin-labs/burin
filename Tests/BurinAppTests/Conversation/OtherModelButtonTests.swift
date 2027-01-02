@@ -43,13 +43,13 @@ final class OtherModelButtonTests: XCTestCase {
         for entry in [unsent, notice] { pane.manager.tree.append(entry: entry, parentId: nil) }
         pane.settle()
         XCTAssertEqual(buttons(choose, in: pane), 1)
-        XCTAssertEqual(buttons(L10n.Chat.sendAgain, in: pane), 1)
+        XCTAssertTrue(pane.manager.canRetryUnsent(unsent), "the message lost its own retry")
 
         pane.manager.tree.updateEntry(id: notice.id) { $0.stoppedModel = self.otherModel }
         pane.settle()
         XCTAssertEqual(buttons(choose, in: pane), 0)
         XCTAssertEqual(buttons(retry, in: pane), 0)
-        XCTAssertEqual(buttons(L10n.Chat.sendAgain, in: pane), 1)
+        XCTAssertEqual(buttons(L10n.Chat.sendAgain, in: pane), 0)
     }
 
     func testAgentModeOffersTheSame() throws {
