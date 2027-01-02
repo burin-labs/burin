@@ -254,10 +254,9 @@ final class ReviewOnRealFilesTests: XCTestCase {
         chat.finalizeAgentRun()
         let left = file
         let tab = OpenDocuments()
-        let document = DocumentModel(filePath: path)
-        tab[path] = document
-        defer { tab[path] = nil }
-        document.content += "mine"
+        let document = try tab.open(path)
+        defer { tab.close(path) }
+        document.change(to: document.content + "mine", basedOn: document.content)
         XCTAssertTrue(document.hasUnsavedChanges)
         review.rejectAll()
         XCTAssertEqual(file, left)
